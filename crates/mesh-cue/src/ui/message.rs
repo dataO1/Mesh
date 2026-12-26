@@ -407,8 +407,10 @@ pub enum Message {
     GraphSeedSelected(i64),
     /// Node hover changed
     GraphNodeHovered(Option<i64>),
-    /// Energy direction slider changed in graph view
-    GraphSliderChanged(f32),
+    /// Suggestion dimension slider changed in graph view (index into GRAPH_DIMENSIONS, value)
+    GraphDimChanged(usize, f32),
+    /// Suggestion dimension toggled on/off in graph view (index into GRAPH_DIMENSIONS)
+    GraphDimToggled(usize, bool),
     /// Pan/zoom changed in graph view
     GraphPanZoom { pan: (f32, f32), zoom: f32 },
     /// Navigate back in seed history
@@ -441,7 +443,7 @@ pub enum Message {
     GraphSuggestionsReady {
         seed_id: i64,
         suggestions: std::sync::Arc<Vec<mesh_core::suggestions::query::SuggestedTrack>>,
-        /// Energy direction at query time (for debounce detection)
-        queried_energy: f32,
+        /// Dimension values and toggles at query time (for debounce detection)
+        queried: ([f32; 3], [bool; 3]),
     },
 }

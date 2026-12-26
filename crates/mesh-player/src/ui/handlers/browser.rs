@@ -2,7 +2,7 @@
 //!
 //! Handles collection browser navigation, track selection, and USB device events.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use iced::Task;
@@ -11,11 +11,14 @@ use mesh_core::playlist::NodeId;
 use mesh_core::usb::UsbMessage as UsbMsg;
 use mesh_widgets::{parse_hex_color, scroll_to_centered_selection, TrackRow, TrackTag};
 use mesh_core::types::PlayState;
+use mesh_core::suggestions::config::SuggestionDimension;
+use mesh_core::suggestions::query::DimensionBiases;
 use crate::history::SuggestionContext;
 use crate::suggestions::{query_suggestions, DbSource, SplitSuggestions, SuggestedTrack};
 use crate::ui::app::MeshApp;
 use crate::ui::collection_browser::CollectionBrowserMessage;
 use crate::ui::message::Message;
+use crate::ui::seed_tracker::{silence_window, DeckObservation};
 
 /// Handle collection browser messages
 pub fn handle_browser(app: &mut MeshApp, browser_msg: CollectionBrowserMessage) -> Task<Message> {
@@ -25,9 +28,10 @@ pub fn handle_browser(app: &mut MeshApp, browser_msg: CollectionBrowserMessage) 
             let was_enabled = app.collection_browser.is_suggestions_enabled();
             app.collection_browser.set_suggestions_enabled(!was_enabled);
             if !was_enabled {
-                // Just turned on — trigger query if seeds available
-                if active_seed_paths(app).is_empty() {
-                    log::info!("Suggestions enabled but no audible seeds (need playing deck with volume > 0)");
+                // Just turned on — bring the active set up to date, then query if seeds available
+                refresh_seed_tracker(app);
+                if app.seed_tracker.active_paths().is_empty() {
+                    log::info!("Suggestions enabled but no active seeds (need playing deck with volume > 0)");
                     app.collection_browser.set_suggestion_loading(false);
                 } else {
                     app.collection_browser.set_suggestion_loading(true);
@@ -38,7 +42,7 @@ pub fn handle_browser(app: &mut MeshApp, browser_msg: CollectionBrowserMessage) 
         }
         CollectionBrowserMessage::RefreshSuggestions => {
             if app.collection_browser.is_suggestions_enabled() {
-                if !active_seed_paths(app).is_empty() {
+                if !app.seed_tracker.active_paths().is_empty() {
                     app.collection_browser.set_suggestion_loading(true);
                     return trigger_suggestion_query(app);
                 }
@@ -49,24 +53,8 @@ pub fn handle_browser(app: &mut MeshApp, browser_msg: CollectionBrowserMessage) 
             // Weight tuning only available in mesh-cue
             return Task::none();
         }
-        CollectionBrowserMessage::SetEnergyDirection(value) => {
-            // Auto-enable suggestions when energy direction is adjusted
-            if !app.collection_browser.is_suggestions_enabled() {
-                app.collection_browser.set_suggestions_enabled(true);
-            }
-            let changed = app.collection_browser.set_energy_direction(*value);
-            if changed {
-                // Trailing-edge debounce: bump generation and start a timer.
-                // Only the last timer (matching current gen) will fire the query.
-                app.energy_debounce_gen = app.energy_debounce_gen.wrapping_add(1);
-                let gen = app.energy_debounce_gen;
-                app.collection_browser.set_suggestion_loading(true);
-                return Task::perform(
-                    async move { tokio::time::sleep(std::time::Duration::from_millis(300)).await },
-                    move |_| Message::CheckEnergyDebounce(gen),
-                );
-            }
-            return Task::none();
+        CollectionBrowserMessage::SetSuggestionSlot(slot, value) => {
+            return set_suggestion_slot(app, *slot, *value);
         }
         CollectionBrowserMessage::OpenSearch => {
             let current = app.collection_browser.browser.table_state.search_query.clone();
@@ -231,7 +219,7 @@ pub fn handle_suggestions_ready(
             let mut tracks = Vec::with_capacity(capacity);
             let mut paths = HashMap::new();
             let mut contexts = HashMap::new();
-            let energy_direction = app.collection_browser.energy_direction();
+            let energy_direction = app.collection_browser.energy_slot_value();
 
             // Playlist suggestions — prepend per-track playlist pills, no row tint
             for (i, s) in split.playlist_suggestions.iter().enumerate() {
@@ -255,7 +243,7 @@ pub fn handle_suggestions_ready(
 
             // Update graph highlighting with suggestion data
             // Resolve seed track IDs via DB path lookup (before mutable graph borrow)
-            let seed_paths_for_graph = active_seed_paths(app);
+            let seed_paths_for_graph = app.seed_tracker.active_paths();
             let db = app.collection_browser.db_service_arc();
             let seed_ids: Vec<i64> = seed_paths_for_graph.iter()
                 .filter_map(|p| {
@@ -318,7 +306,7 @@ fn suggestion_to_row(
     idx: usize,
     reason_tags: Vec<(String, Option<String>)>,
     is_global: bool,
-    energy_direction: f32,
+    energy_direction: Option<f32>,
     paths: &mut HashMap<NodeId, PathBuf>,
     contexts: &mut HashMap<String, SuggestionContext>,
 ) -> TrackRow<NodeId> {
@@ -357,105 +345,114 @@ fn suggestion_to_row(
     row
 }
 
-/// Collect the current set of active seed paths (playing + volume > 0).
+/// Set a suggestion slot fader value (from the browser header or a hardware control).
 ///
-/// A deck contributes as a seed only if it has a loaded track, is playing,
-/// and its mixer volume is above zero. This prevents silent or paused decks
-/// from influencing suggestions.
-pub fn active_seed_paths(app: &MeshApp) -> Vec<String> {
-    (0..4)
-        .filter(|&i| {
-            app.deck_views[i].play_state() == PlayState::Playing
-                && app.mixer_view.channel_volume(i) > 0.0
-        })
-        .filter_map(|i| app.deck_views[i].loaded_track_path().map(String::from))
-        .collect()
+/// Moving an assigned slot switches suggestions on and queries after a 300 ms
+/// trailing-edge debounce. Moving a slot set to Off only stores the value.
+pub fn set_suggestion_slot(app: &mut MeshApp, slot: usize, value: f32) -> Task<Message> {
+    let changed = app.collection_browser.set_slot_value(slot, value);
+    let assigned = app.collection_browser.suggestion_slots()
+        .get(slot)
+        .map_or(false, |d| *d != SuggestionDimension::Off);
+    if !assigned {
+        return Task::none();
+    }
+    if !app.collection_browser.is_suggestions_enabled() {
+        app.collection_browser.set_suggestions_enabled(true);
+    }
+    if changed {
+        // Trailing-edge debounce: bump generation and start a timer.
+        // Only the last timer (matching current gen) will fire the query.
+        app.slot_debounce_gen = app.slot_debounce_gen.wrapping_add(1);
+        let gen = app.slot_debounce_gen;
+        app.collection_browser.set_suggestion_loading(true);
+        return Task::perform(
+            async move { tokio::time::sleep(std::time::Duration::from_millis(300)).await },
+            move |_| Message::CheckSlotDebounce(gen),
+        );
+    }
+    Task::none()
 }
 
-/// When bias is high (|bias| > 0.6) and multiple decks are playing, seed suggestions from the
-/// deck most likely to stay (highest mixer volume). The next track needs to work with what's
-/// staying, not what's being faded out.
-fn staying_seed_path(app: &MeshApp, seed_paths: &[String]) -> Vec<String> {
-    if seed_paths.len() <= 1 { return seed_paths.to_vec(); }
-    let best = (0..4)
-        .filter(|&i| {
-            app.deck_views[i].loaded_track_path()
-                .map(|p| seed_paths.contains(&p.to_string()))
-                .unwrap_or(false)
-        })
-        .max_by(|&a, &b| {
-            app.mixer_view.channel_volume(a)
-                .partial_cmp(&app.mixer_view.channel_volume(b))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-    best.and_then(|i| app.deck_views[i].loaded_track_path().map(|p| vec![p.to_string()]))
-        .unwrap_or_else(|| seed_paths.to_vec())
-}
-
-/// When the slider is near center (|bias| < 0.3) and 2+ decks are playing, compute an
-/// averaged embedding so the HNSW query finds tracks that bridge both sonic spaces.
-/// Prefers PCA-128 vectors; falls back to ML-1280. Returns None if fewer than 2 available.
-fn compute_blend_vec(app: &MeshApp, seed_paths: &[String], bias_abs: f32) -> Option<Vec<f64>> {
-    if seed_paths.len() < 2 || bias_abs > 0.6 { return None; }
-
-    let local_db = app.domain.local_db_arc();
-
-    let vecs: Vec<Vec<f64>> = seed_paths.iter()
-        .filter_map(|path| {
-            local_db.get_track_by_path(path).ok().flatten()
-                .and_then(|t| t.id)
-                .and_then(|id| {
-                    local_db.get_pca_embedding_raw(id).ok().flatten()
-                        .or_else(|| local_db.get_ml_embedding_raw(id).ok().flatten())
-                        .map(|v| v.iter().map(|&x| x as f64).collect::<Vec<f64>>())
-                })
-        })
-        .collect();
-
-    if vecs.len() < 2 { return None; }
-
-    let dim = vecs[0].len();
-    let avg: Vec<f64> = (0..dim)
-        .map(|i| vecs.iter().map(|v| v[i]).sum::<f64>() / vecs.len() as f64)
-        .collect();
-
-    // L2-normalise: geodesic midpoint on the unit hypersphere
-    let norm = avg.iter().map(|x| x * x).sum::<f64>().sqrt();
-    if norm < 1e-9 { return None; }
-    let blend: Vec<f64> = avg.iter().map(|x| x / norm).collect();
-
-    log::debug!(
-        "[SUGGESTIONS] dual-deck blend: {} vecs averaged (dim={}, bias_abs={:.2})",
-        vecs.len(), dim, bias_abs
+/// Draw a new random roll for the suggestion offset.
+pub fn new_suggestion_roll() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
     );
-    Some(blend)
+    h.finish()
 }
 
-/// Build and dispatch a background suggestion query from current deck seeds.
+/// Feed the current deck states into the seed tracker. When the active set
+/// changes, a new roll is drawn. Returns true when the set changed.
+pub fn refresh_seed_tracker(app: &mut MeshApp) -> bool {
+    let paths: [Option<String>; 4] =
+        std::array::from_fn(|i| app.deck_views[i].loaded_track_path().map(String::from));
+    let obs: [DeckObservation<'_>; 4] = std::array::from_fn(|i| DeckObservation {
+        playing: app.deck_views[i].play_state() == PlayState::Playing,
+        volume: app.mixer_view.channel_volume(i),
+        track: paths[i].as_deref(),
+    });
+    let window = silence_window(app.domain.global_bpm());
+    let changed = app.seed_tracker.update(&obs, std::time::Instant::now(), window);
+    if changed {
+        app.suggestion_roll = new_suggestion_roll();
+        log::info!(
+            "[SUGGESTIONS] active seeds changed → {:?} (new roll {})",
+            app.seed_tracker.active_paths(), app.suggestion_roll,
+        );
+    }
+    changed
+}
+
+/// Record a channel volume crossing 0 for the seed tracker. When the volume
+/// reaches 0, starts the 16-bar silence timer for that deck.
+pub fn note_seed_volume(app: &mut MeshApp, deck: usize, silent: bool) -> Task<Message> {
+    let now = std::time::Instant::now();
+    let gen = app.seed_tracker.note_volume(deck, silent, now);
+    if !silent {
+        return Task::none();
+    }
+    schedule_silence_check(deck, gen, silence_window(app.domain.global_bpm()))
+}
+
+fn schedule_silence_check(deck: usize, gen: u64, after: std::time::Duration) -> Task<Message> {
+    Task::perform(
+        async move { tokio::time::sleep(after + std::time::Duration::from_millis(20)).await },
+        move |_| Message::CheckSeedSilence(deck, gen),
+    )
+}
+
+/// Handle `CheckSeedSilence`: re-check the active set when a deck's silence
+/// timer fires. Outdated timers (volume came back in between) are ignored.
+/// If the BPM dropped meanwhile and the window is not over yet, re-arms.
+pub fn check_seed_silence(app: &mut MeshApp, deck: usize, gen: u64) -> Task<Message> {
+    if gen != app.seed_tracker.silence_gen(deck) {
+        return Task::none();
+    }
+    let window = silence_window(app.domain.global_bpm());
+    if let Some(remaining) = app.seed_tracker.silence_remaining(deck, std::time::Instant::now(), window) {
+        if !remaining.is_zero() {
+            return schedule_silence_check(deck, gen, remaining);
+        }
+    }
+    check_suggestion_seeds(app)
+}
+
+/// Build and dispatch a background suggestion query from the active seeds.
 ///
-/// When no decks are playing, delegates to opener mode which scores candidates
-/// on-the-fly by intro quality. When 2+ decks are playing:
-/// - Slider near center (|bias| < 0.3): blend mode — averaged embedding query
-/// - Slider at edge (|bias| > 0.6): staying mode — seed from highest-volume deck
+/// When no deck is active, delegates to opener mode which scores candidates
+/// on-the-fly by intro quality.
 pub fn trigger_suggestion_query(app: &mut MeshApp) -> Task<Message> {
-    let seed_paths = active_seed_paths(app);
-    let energy_direction = app.collection_browser.energy_direction();
-    let energy_bias = (energy_direction - 0.5) * 2.0;
-    let bias_abs = energy_bias.abs();
-
-    // Compute blend vec before any seed mutation (needs all seed paths)
-    let blend_query_vec = compute_blend_vec(app, &seed_paths, bias_abs);
-
-    // Biased with multiple decks: reduce to the staying deck
-    let seed_paths = if bias_abs > 0.6 && seed_paths.len() > 1 {
-        let staying = staying_seed_path(app, &seed_paths);
-        log::debug!("[SUGGESTIONS] biased mode: reduced to staying deck {:?}", staying);
-        staying
-    } else {
-        seed_paths
-    };
-
-    // Opener mode (no playing decks) is handled inside query_suggestions — don't bail here
+    let seed_paths = app.seed_tracker.active_paths();
+    let slots = app.collection_browser.suggestion_slots();
+    let values = app.collection_browser.slot_values();
+    let biases = DimensionBiases::from_slots(&slots, &values);
+    let roll = Some(app.suggestion_roll);
 
     // Collect all available database sources: local collection + all mounted USBs
     let mut sources = vec![DbSource {
@@ -476,14 +473,10 @@ pub fn trigger_suggestion_query(app: &mut MeshApp) -> Task<Message> {
     let key_model = app.config.display.key_scoring_model;
     let played = app.history.played_paths().clone();
 
-    // Build suggestion algorithm config from display settings + dynamic community thresholds
-    let community_thresholds = app.collection_browser.community_thresholds.clone();
-    let mut suggestion_config = crate::suggestions::SuggestionConfig::from_display(
-        app.config.display.suggestion_blend_mode,
+    let suggestion_config = crate::suggestions::SuggestionConfig::from_display(
         app.config.display.suggestion_key_filter,
         app.config.display.suggestion_stem_complement,
         app.config.display.suggestion_transition_reach,
-        community_thresholds.as_ref(),
     );
     // Snapshot current playlist context for the split logic
     let playlist_paths = app.collection_browser.playlist_track_paths().map(|(p, _)| p);
@@ -511,25 +504,25 @@ pub fn trigger_suggestion_query(app: &mut MeshApp) -> Task<Message> {
                 if playlist_split && playlist_paths.as_ref().map_or(false, |p| !p.is_empty()) {
                     let pl_paths = playlist_paths.as_ref().expect("checked above");
                     let playlist = query_suggestions(
-                        &sources, seed_paths.clone(), energy_direction, key_model,
+                        &sources, seed_paths.clone(), biases, roll, key_model,
                         suggestion_config, 10_000, PLAYLIST_LIMIT, &played,
-                        Some(pl_paths), blend_query_vec.clone(),
+                        Some(pl_paths),
                         Some(CandidateFilter::Include(pl_paths)),
                         false,
                     )?;
                     let global = query_suggestions(
-                        &sources, seed_paths, energy_direction, key_model,
+                        &sources, seed_paths, biases, roll, key_model,
                         suggestion_config, 10_000, GLOBAL_LIMIT, &played,
-                        None, blend_query_vec,
+                        None,
                         Some(CandidateFilter::Exclude(pl_paths)),
                         false,
                     )?;
                     (playlist, global)
                 } else {
                     let global = query_suggestions(
-                        &sources, seed_paths, energy_direction, key_model,
+                        &sources, seed_paths, biases, roll, key_model,
                         suggestion_config, 10_000, GLOBAL_LIMIT + PLAYLIST_LIMIT, &played,
-                        playlist_paths.as_ref(), blend_query_vec,
+                        playlist_paths.as_ref(),
                         None,
                         false,
                     )?;
@@ -596,8 +589,9 @@ pub fn trigger_suggestion_query(app: &mut MeshApp) -> Task<Message> {
 /// Called from event handlers (play/pause, volume threshold, track load) when the
 /// active seed set may have changed. Only one timer runs at a time — if a refresh
 /// is already pending, additional events are coalesced into the same window.
+/// Runs even while suggestions are off, so the active set (and its roll) stays current.
 pub fn schedule_suggestion_refresh(app: &mut MeshApp) -> Task<Message> {
-    if app.suggestion_refresh_pending || !app.collection_browser.is_suggestions_enabled() {
+    if app.suggestion_refresh_pending {
         return Task::none();
     }
     app.suggestion_refresh_pending = true;
@@ -607,19 +601,13 @@ pub fn schedule_suggestion_refresh(app: &mut MeshApp) -> Task<Message> {
     )
 }
 
-/// Handle `CheckSuggestionSeeds`: debounce timer expired, compute seeds and retrigger.
-///
-/// Compares the current active seed set against the last query's seeds.
-/// Only dispatches a new suggestion query if the set actually changed.
+/// Handle `CheckSuggestionSeeds`: debounce timer expired, update the active
+/// set and re-query only if it changed.
 pub fn check_suggestion_seeds(app: &mut MeshApp) -> Task<Message> {
     app.suggestion_refresh_pending = false;
 
-    if !app.collection_browser.is_suggestions_enabled() {
-        return Task::none();
-    }
-
-    let current_seeds = active_seed_paths(app);
-    if app.collection_browser.update_seed_paths(current_seeds) {
+    let changed = refresh_seed_tracker(app);
+    if changed && app.collection_browser.is_suggestions_enabled() {
         app.collection_browser.set_suggestion_loading(true);
         trigger_suggestion_query(app)
     } else {
@@ -627,13 +615,13 @@ pub fn check_suggestion_seeds(app: &mut MeshApp) -> Task<Message> {
     }
 }
 
-/// Handle `CheckEnergyDebounce`: trailing-edge debounce for energy direction slider.
+/// Handle `CheckSlotDebounce`: trailing-edge debounce for the suggestion slot faders.
 ///
 /// Each fader movement bumps a generation counter and starts a 300ms timer carrying
 /// that generation. When the timer fires, if no newer movement has occurred (gen matches),
 /// the fader has stopped — fire the suggestion query.
-pub fn check_energy_debounce(app: &mut MeshApp, gen: u64) -> Task<Message> {
-    if gen != app.energy_debounce_gen {
+pub fn check_slot_debounce(app: &mut MeshApp, gen: u64) -> Task<Message> {
+    if gen != app.slot_debounce_gen {
         // A newer movement happened — this timer is stale, ignore it
         return Task::none();
     }

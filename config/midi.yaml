@@ -109,10 +109,11 @@ devices:
       protocol: hid
       device_id: B2220F4E
       name: fader_4
-    action: deck.suggestion_energy
+    action: global.suggestion_slot
     physical_deck: null
-    deck_index: 0
-    params: {}
+    deck_index: null
+    params:
+      slot: 0
     behavior: continuous
     shift_action: null
     encoder_mode: absolute
@@ -1609,10 +1610,11 @@ devices:
       protocol: hid
       device_id: E82DF2FC
       name: fader_4
-    action: deck.suggestion_energy
+    action: global.suggestion_slot
     physical_deck: null
-    deck_index: 1
-    params: {}
+    deck_index: null
+    params:
+      slot: 1
     behavior: continuous
     shift_action: null
     encoder_mode: absolute

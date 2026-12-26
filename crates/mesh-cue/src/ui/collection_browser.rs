@@ -283,15 +283,37 @@ fn view_graph<'a>(state: &'a CollectionState) -> Element<'a, Message> {
             // Breadcrumb trail
             let breadcrumbs = view_breadcrumbs(graph_state);
 
-            // Controls row: energy slider + normalize toggle
+            // Dimension row: one slider + on/off toggle per suggestion dimension
+            // (Key, Energy, Style). Off = not scored, like an unassigned slot.
+            let mut dims = row![].spacing(12).align_y(Alignment::Center);
+            for (idx, dim) in mesh_widgets::GRAPH_DIMENSIONS.iter().enumerate() {
+                let value = graph_state.dim_values[idx];
+                let enabled = graph_state.dim_enabled[idx];
+                let label = if enabled {
+                    dim.position_label(value).unwrap_or("")
+                } else {
+                    dim.display_name()
+                };
+                dims = dims.push(
+                    row![
+                        toggler(enabled)
+                            .on_toggle(move |on| Message::GraphDimToggled(idx, on))
+                            .size(sz(14.0)),
+                        text(label).size(sz(10.0)).width(Length::Fixed(62.0)),
+                        slider(0.0..=1.0, value, move |v| Message::GraphDimChanged(idx, v))
+                            .step(0.01)
+                            .width(Length::Fill),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .width(Length::FillPortion(1)),
+                );
+            }
+            let dim_row = container(dims.padding([2, 8])).width(Length::Fill);
+
+            // Controls row: reach, key filter, model, whitening, normalize, algorithms
             let controls = container(
                 row![
-                    text("Drop").size(sz(11.0)),
-                    slider(0.0..=1.0, graph_state.energy_direction, Message::GraphSliderChanged)
-                        .step(0.01)
-                        .width(Length::Fill),
-                    text("Peak").size(sz(11.0)),
-                    Space::new().width(12.0),
                     text("Reach").size(sz(10.0)),
                     {
                         let idx = graph_state.transition_reach_index;
@@ -392,7 +414,7 @@ fn view_graph<'a>(state: &'a CollectionState) -> Element<'a, Message> {
             let status_or_help = if let Some(ref msg) = graph_state.status_message {
                 text(msg.clone()).size(sz(10.0))
             } else {
-                text("Drop \u{2190} Intent \u{2192} Peak | Reach: transition distance | Norm: t-SNE mode").size(sz(10.0))
+                text("Toggle off: dimension not scored | Reach: Energy/Style distance | Norm: t-SNE mode").size(sz(10.0))
             };
             let legend = container(
                 row![
@@ -418,11 +440,11 @@ fn view_graph<'a>(state: &'a CollectionState) -> Element<'a, Message> {
             let graph_canvas: Element<'a, Message> = graph_canvas.map(|gvm| match gvm {
                 mesh_widgets::GraphViewMessage::SeedSelected(id) => Message::GraphSeedSelected(id),
                 mesh_widgets::GraphViewMessage::NodeHovered(id) => Message::GraphNodeHovered(id),
-                mesh_widgets::GraphViewMessage::SliderChanged(v) => Message::GraphSliderChanged(v),
                 mesh_widgets::GraphViewMessage::PanZoomChanged { pan, zoom } => Message::GraphPanZoom { pan, zoom },
             });
 
             let right_panel = column![
+                dim_row,
                 controls,
                 weight_row,
                 legend,

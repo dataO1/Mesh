@@ -182,7 +182,6 @@ impl MeshCueApp {
             .collect();
 
         self.collection.graph_state = Some(state);
-        self.collection.community_thresholds = Some(data.cluster_result.thresholds.clone());
         log::info!("[GRAPH] Graph ready — {} nodes, {} clusters",
             data.positions.len(),
             data.cluster_result.colors.len());
@@ -393,14 +392,32 @@ impl MeshCueApp {
         Task::none()
     }
 
-    /// Energy direction slider changed — debounced re-query.
-    pub fn handle_graph_slider_changed(&mut self, value: f32) -> Task<Message> {
+    /// Suggestion dimension slider changed — debounced re-query.
+    pub fn handle_graph_dim_changed(&mut self, idx: usize, value: f32) -> Task<Message> {
         if let Some(ref mut state) = self.collection.graph_state {
-            state.energy_direction = value;
+            if let Some(v) = state.dim_values.get_mut(idx) {
+                *v = value.clamp(0.0, 1.0);
+            }
         }
+        self.requery_graph_suggestions()
+    }
 
-        // Debounce: if a query is already in flight, just update the value.
-        // The query result handler checks if the slider moved and re-queries.
+    /// Suggestion dimension toggled on/off — debounced re-query.
+    pub fn handle_graph_dim_toggled(&mut self, idx: usize, on: bool) -> Task<Message> {
+        if let Some(ref mut state) = self.collection.graph_state {
+            if let Some(e) = state.dim_enabled.get_mut(idx) {
+                *e = on;
+            }
+        }
+        self.requery_graph_suggestions()
+    }
+
+    /// Re-run the suggestion query for the current seed.
+    ///
+    /// Debounce: if a query is already in flight, do nothing. The result
+    /// handler compares the queried dimension state with the current one and
+    /// re-queries if anything changed meanwhile.
+    pub fn requery_graph_suggestions(&mut self) -> Task<Message> {
         if self.collection.graph_building {
             return Task::none();
         }
@@ -437,7 +454,7 @@ impl MeshCueApp {
                 return Task::none();
             }
         };
-        let energy_direction = state.energy_direction;
+        let queried = (state.dim_values, state.dim_enabled);
         let seed_path = db.get_track(seed_id).ok().flatten()
             .map(|t| t.path.to_string_lossy().to_string());
 
@@ -452,34 +469,26 @@ impl MeshCueApp {
         use mesh_core::suggestions::query::*;
         use mesh_core::suggestions::config::*;
 
-        // Use Off filter to score ALL tracks (no key filtering)
-        // The top 30 will be highlighted as suggestions
         let reach_idx = state.transition_reach_index;
         let reach = SuggestionTransitionReach::ALL[reach_idx.min(2)];
         let key_filter = SuggestionKeyFilter::ALL[self.collection.graph_key_filter_index.min(2)];
         let key_scoring_model = [KeyScoringModel::Krumhansl, KeyScoringModel::Camelot]
             [self.collection.graph_key_scoring_model_index.min(1)];
-        let (harmonic_floor, blended_threshold) = key_filter.thresholds();
-        let config = SuggestionConfig {
-            blend_crossover: SuggestionBlendMode::Balanced.crossover(),
-            harmonic_floor,
-            blended_threshold,
-            key_filter,
-            stem_complement: false,
-            transition_target: reach.target_distance(self.collection.community_thresholds.as_ref()),
-            transition_width: reach.bell_width(self.collection.community_thresholds.as_ref()),
-            custom_weights: {
-                let w = self.collection.suggestion_weights;
-                let third = 1.0_f32 / 3.0;
-                if (w[0] - third).abs() > 0.01 || (w[1] - third).abs() > 0.01 || (w[2] - third).abs() > 0.01 {
-                    Some(w)
-                } else {
-                    None
-                }
-            },
-            intensity_reach: reach.intensity_reach(),
-            pca_whitening_alpha: self.collection.pca_whitening_alpha,
+        // Same config as the player (stem complement off here), plus the tuner weights.
+        let mut config = SuggestionConfig::from_display(key_filter, false, reach);
+        config.custom_weights = {
+            let w = self.collection.suggestion_weights;
+            let third = 1.0_f32 / 3.0;
+            if (w[0] - third).abs() > 0.01 || (w[1] - third).abs() > 0.01 || (w[2] - third).abs() > 0.01 {
+                Some(w)
+            } else {
+                None
+            }
         };
+        config.pca_whitening_alpha = self.collection.pca_whitening_alpha;
+
+        // Enabled dimensions act like assigned slots; disabled ones are not scored.
+        let biases = graph_dimension_biases(&state.dim_values, &state.dim_enabled);
 
         let sources = vec![DbSource {
             db: db.clone(),
@@ -495,35 +504,35 @@ impl MeshCueApp {
                     let suggestions = query_suggestions(
                         &sources,
                         vec![seed_path],
-                        energy_direction,
+                        biases,
+                        None, // no random offset: show the plain scores
                         key_scoring_model,
                         config,
                         10_000,     // per_seed_limit (unused — brute-force scores all tracks)
                         usize::MAX, // total_limit — don't truncate, we need all scores
                         &played,
                         None,
-                        None,
                         None, // candidate_filter — score everything
                         true, // emit_components
                     )?;
 
-                    Ok::<_, String>((suggestions, energy_direction))
+                    Ok::<_, String>(suggestions)
                 })
                 .await
                 .map_err(|e| format!("{e}"))?
             },
             move |result| match result {
-                Ok((suggestions, queried_energy)) => Message::GraphSuggestionsReady {
+                Ok(suggestions) => Message::GraphSuggestionsReady {
                     seed_id,
                     suggestions: Arc::new(suggestions),
-                    queried_energy,
+                    queried,
                 },
                 Err(e) => {
                     log::error!("[GRAPH] Suggestion query failed: {}", e);
                     Message::GraphSuggestionsReady {
                         seed_id,
                         suggestions: Arc::new(Vec::new()),
-                        queried_energy: 0.5,
+                        queried,
                     }
                 }
             },
@@ -535,7 +544,7 @@ impl MeshCueApp {
         &mut self,
         _seed_id: i64,
         suggestions: Arc<Vec<mesh_core::suggestions::query::SuggestedTrack>>,
-        queried_energy: f32,
+        queried: ([f32; 3], [bool; 3]),
     ) -> Task<Message> {
         use mesh_core::playlist::NodeId;
         use mesh_widgets::TrackRow;
@@ -604,68 +613,37 @@ impl MeshCueApp {
             let comps: Vec<&mesh_core::suggestions::query::ComponentScores> =
                 suggestions.iter().filter_map(|s| s.component_scores.as_ref()).collect();
             if !comps.is_empty() {
-                let stats = |extract: fn(&mesh_core::suggestions::query::ComponentScores) -> f32| -> (f32, f32, f32, f32) {
-                    let mut vals: Vec<f32> = comps.iter().map(|c| extract(c)).collect();
+                type Extract = fn(&mesh_core::suggestions::query::ComponentScores) -> Option<f32>;
+                // Inactive dimensions are None and are skipped.
+                let log_component = |name: &str, extract: Extract| {
+                    let mut vals: Vec<f32> = comps.iter().filter_map(|c| extract(c)).collect();
+                    if vals.is_empty() {
+                        log::info!("[GRAPH STATS] {name:<15}: off");
+                        return;
+                    }
                     vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                     let cn = vals.len();
                     let mean: f32 = vals.iter().sum::<f32>() / cn as f32;
-                    (vals[0], vals[cn / 2], vals[cn - 1], mean)
+                    log::info!(
+                        "[GRAPH STATS] {name:<15}: min={:.3} med={:.3} max={:.3} mean={:.3} | ≥0.5: {} | ≥0.8: {}",
+                        vals[0], vals[cn / 2], vals[cn - 1], mean,
+                        vals.iter().filter(|&&v| v >= 0.5).count(),
+                        vals.iter().filter(|&&v| v >= 0.8).count(),
+                    );
                 };
-                let count_above = |extract: fn(&mesh_core::suggestions::query::ComponentScores) -> f32, t: f32| -> usize {
-                    comps.iter().filter(|c| extract(c) >= t).count()
-                };
-                let (vmin, vmed, vmax, vmean) = stats(|c| c.hnsw_component);
-                let (kmin, kmed, kmax, kmean) = stats(|c| c.key_score);
-                let (amin, amed, amax, amean) = stats(|c| c.intensity_penalty);
-                log::info!(
-                    "[GRAPH STATS] vec component  : min={:.3} med={:.3} max={:.3} mean={:.3} | ≥0.5: {} | ≥0.8: {}",
-                    vmin, vmed, vmax, vmean,
-                    count_above(|c| c.hnsw_component, 0.5),
-                    count_above(|c| c.hnsw_component, 0.8),
-                );
-                log::info!(
-                    "[GRAPH STATS] key component  : min={:.3} med={:.3} max={:.3} mean={:.3} | ≥0.5: {} | ≥0.8: {}",
-                    kmin, kmed, kmax, kmean,
-                    count_above(|c| c.key_score, 0.5),
-                    count_above(|c| c.key_score, 0.8),
-                );
-                log::info!(
-                    "[GRAPH STATS] aggr component : min={:.3} med={:.3} max={:.3} mean={:.3} | ≥0.5: {} | ≥0.8: {}",
-                    amin, amed, amax, amean,
-                    count_above(|c| c.intensity_penalty, 0.5),
-                    count_above(|c| c.intensity_penalty, 0.8),
-                );
-                let triple_05 = comps.iter()
-                    .filter(|c| c.hnsw_component >= 0.5 && c.key_score >= 0.5 && c.intensity_penalty >= 0.5)
-                    .count();
-                let triple_08 = comps.iter()
-                    .filter(|c| c.hnsw_component >= 0.8 && c.key_score >= 0.8 && c.intensity_penalty >= 0.8)
-                    .count();
-                log::info!(
-                    "[GRAPH STATS] balanced cohort: all three ≥0.5: {} | all three ≥0.8: {}",
-                    triple_05, triple_08,
-                );
-
-                // Aggregator internals: how the geometric mean treats the
-                // population. min_adj distribution shows how many tracks land
-                // in the balance-gate's "punished" region.
-                let (mvmin, mvmed, mvmax, mvmean) = stats(|c| c.min_adj);
-                log::info!(
-                    "[GRAPH STATS] min_adj (gate) : min={:.3} med={:.3} max={:.3} mean={:.3} | ≥0.4 (full scale): {} / {}",
-                    mvmin, mvmed, mvmax, mvmean,
-                    count_above(|c| c.min_adj, 0.4),
-                    comps.len(),
-                );
+                log_component("style component", |c| c.style_reward);
+                log_component("key component", |c| c.key_reward);
+                log_component("energy component", |c| c.energy_reward);
+                log_component("min_adj (gate)", |c| Some(c.min_adj));
 
                 // Top-3 full breakdown for at-a-glance inspection
                 for (i, s) in suggestions.iter().take(3).enumerate() {
                     if let Some(cs) = &s.component_scores {
                         log::info!(
-                            "[GRAPH STATS] top#{} score={:.3} | vec={:.2} key={:.2} aggr={:.2} | adj=({:.2},{:.2},{:.2}) min={:.2} | geo={:.2} bal_scale={:.2} | {}",
+                            "[GRAPH STATS] top#{} score={:.3} | style={:?} key={:?} energy={:?} | min_adj={:.2} | geo={:.2} bal_scale={:.2} | {}",
                             i + 1, s.score,
-                            cs.hnsw_component, cs.key_score, cs.intensity_penalty,
-                            cs.v_adj, cs.k_adj, cs.i_adj, cs.min_adj,
-                            cs.geo_mean, cs.balance_scale,
+                            cs.style_reward, cs.key_reward, cs.energy_reward,
+                            cs.min_adj, cs.geo_mean, cs.balance_scale,
                             s.track.title,
                         );
                     }
@@ -741,9 +719,10 @@ impl MeshCueApp {
 
             // Score component breakdown
             if let Some(ref cs) = s.component_scores {
-                row.hnsw_dist = Some(cs.hnsw_distance);
-                row.key_score = Some(cs.key_score);
-                row.energy_match = Some(cs.intensity_penalty); // actually reward now
+                // Inactive dimensions are None and show as a dash
+                row.hnsw_dist = cs.style_reward;
+                row.key_score = cs.key_reward;
+                row.energy_match = cs.energy_reward;
                 row.coplay_count = Some(cs.coplay_score);
             }
 
@@ -752,14 +731,49 @@ impl MeshCueApp {
         }
         self.collection.graph_suggestion_rows = rows;
 
-        // Debounce check: if slider moved while query was in flight, re-query
-        let current_energy = state.energy_direction;
-        if (current_energy - queried_energy).abs() > 0.02 {
+        // Debounce check: if a slider or toggle changed while the query was in flight, re-query
+        let current = (state.dim_values, state.dim_enabled);
+        let moved = current.0.iter().zip(queried.0.iter()).any(|(a, b)| (a - b).abs() > 0.02);
+        if moved || current.1 != queried.1 {
             if let Some(seed_id) = current_seed {
                 return self.run_graph_suggestion_query(seed_id);
             }
         }
 
         Task::none()
+    }
+}
+
+/// Fader biases for the graph view's enabled dimensions (disabled = not scored).
+/// `values` and `enabled` are in `mesh_widgets::GRAPH_DIMENSIONS` order.
+pub fn graph_dimension_biases(
+    values: &[f32; 3],
+    enabled: &[bool; 3],
+) -> mesh_core::suggestions::query::DimensionBiases {
+    use mesh_core::suggestions::config::SuggestionDimension;
+    let mut slots = [SuggestionDimension::Off; 3];
+    for (i, dim) in mesh_widgets::GRAPH_DIMENSIONS.iter().enumerate() {
+        if enabled[i] {
+            slots[i] = *dim;
+        }
+    }
+    mesh_core::suggestions::query::DimensionBiases::from_slots(&slots, values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mesh_core::suggestions::config::SuggestionDimension::*;
+    use mesh_core::suggestions::query::DimensionBiases;
+
+    #[test]
+    fn graph_biases_match_player_slots() {
+        // Same dimensions and values as a player slot assignment → same biases,
+        // so the graph view scores like the player without the roll.
+        let graph = graph_dimension_biases(&[0.2, 0.7, 0.5], &[true, true, false]);
+        let player = DimensionBiases::from_slots(&[Energy, Key, Off], &[0.7, 0.2, 0.9]);
+        assert_eq!(graph, player);
+        let all_off = graph_dimension_biases(&[0.2, 0.7, 0.5], &[false, false, false]);
+        assert_eq!(all_off, DimensionBiases::default());
     }
 }

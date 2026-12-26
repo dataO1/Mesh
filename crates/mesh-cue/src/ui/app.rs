@@ -684,7 +684,8 @@ impl MeshCueApp {
             Message::GraphEdgesReady(data) => return self.handle_graph_edges_ready(data),
             Message::GraphSeedSelected(id) => return self.handle_graph_seed_selected(id),
             Message::GraphNodeHovered(id) => return self.handle_graph_node_hovered(id),
-            Message::GraphSliderChanged(value) => return self.handle_graph_slider_changed(value),
+            Message::GraphDimChanged(idx, value) => return self.handle_graph_dim_changed(idx, value),
+            Message::GraphDimToggled(idx, on) => return self.handle_graph_dim_toggled(idx, on),
             Message::GraphPanZoom { pan, zoom } => return self.handle_graph_pan_zoom(pan, zoom),
             Message::GraphSeedBack => return self.handle_graph_seed_back(),
             Message::GraphSeedForward => return self.handle_graph_seed_forward(),
@@ -693,22 +694,15 @@ impl MeshCueApp {
             Message::GraphWeightsChanged(weights) => {
                 self.collection.suggestion_weights = weights;
                 eprintln!("[WEIGHTS] similarity={:.2}, key={:.2}, intensity={:.2}", weights[0], weights[1], weights[2]);
-                // Re-query via slider changed (which handles the debounced re-query)
-                let energy = self.collection.graph_state.as_ref()
-                    .map(|s| s.energy_direction).unwrap_or(0.5);
-                return self.handle_graph_slider_changed(energy);
+                return self.requery_graph_suggestions();
             }
             Message::GraphCycleKeyFilter => {
                 self.collection.graph_key_filter_index = (self.collection.graph_key_filter_index + 1) % 3;
-                let energy = self.collection.graph_state.as_ref()
-                    .map(|s| s.energy_direction).unwrap_or(0.5);
-                return self.handle_graph_slider_changed(energy);
+                return self.requery_graph_suggestions();
             }
             Message::GraphCycleKeyScoringModel => {
                 self.collection.graph_key_scoring_model_index = (self.collection.graph_key_scoring_model_index + 1) % 2;
-                let energy = self.collection.graph_state.as_ref()
-                    .map(|s| s.energy_direction).unwrap_or(0.5);
-                return self.handle_graph_slider_changed(energy);
+                return self.requery_graph_suggestions();
             }
             Message::GraphWhiteningAlpha(alpha) => {
                 self.collection.pca_whitening_alpha = alpha;
@@ -757,8 +751,8 @@ impl MeshCueApp {
                     _ => {}
                 }
             }
-            Message::GraphSuggestionsReady { seed_id, suggestions, queried_energy } => {
-                return self.handle_graph_suggestions_ready(seed_id, suggestions, queried_energy);
+            Message::GraphSuggestionsReady { seed_id, suggestions, queried } => {
+                return self.handle_graph_suggestions_ready(seed_id, suggestions, queried);
             }
         }
 

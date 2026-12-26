@@ -187,9 +187,6 @@ pub enum DeckAction {
         /// Normalized value (0.0-1.0)
         value: f32,
     },
-
-    /// Set suggestion energy direction (0.0-1.0)
-    SetSuggestionEnergy(f32),
 }
 
 /// Mixer actions
@@ -254,6 +251,13 @@ pub enum GlobalAction {
     },
     /// Toggle settings modal open/close
     SettingsToggle,
+    /// Set a suggestion slot fader value
+    SetSuggestionSlot {
+        /// Slot index (0-2)
+        slot: usize,
+        /// Normalized value (0.0-1.0)
+        value: f32,
+    },
 }
 
 impl MidiMessage {

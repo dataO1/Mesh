@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use mesh_widgets::MultibandEditorMessage;
 
-use crate::config::{AppFont, FontSize, KeyScoringModel, SuggestionBlendMode, SuggestionKeyFilter, SuggestionTransitionReach, WaveformAbstraction, WaveformLayout};
+use crate::config::{AppFont, FontSize, KeyScoringModel, SuggestionDimension, SuggestionKeyFilter, SuggestionTransitionReach, WaveformAbstraction, WaveformLayout};
 use crate::history::SuggestionContext;
 use crate::suggestions::SplitSuggestions;
 use super::collection_browser::CollectionBrowserMessage;
@@ -78,8 +78,9 @@ pub enum SettingsMessage {
     UpdateSuggestionPlaylistSplit(bool),
     /// Toggle browser analytics panel (energy arc + similarity graph)
     UpdateShowBrowserAnalytics(bool),
-    /// Update blend mode (Layering/Balanced/Transition)
-    UpdateSuggestionBlendMode(SuggestionBlendMode),
+    /// Assign a dimension to a suggestion slot (slot index, dimension).
+    /// Choosing a dimension another slot has swaps the two slots.
+    UpdateSuggestionSlot(usize, SuggestionDimension),
     /// Update transition reach (Tight/Medium/Open)
     UpdateSuggestionTransitionReach(SuggestionTransitionReach),
     /// Update harmonic filter strictness (Strict/Relaxed/Off)
@@ -162,8 +163,10 @@ pub enum Message {
     ScheduleSuggestionRefresh,
     /// Debounce timer expired — compute active seeds and retrigger if changed.
     CheckSuggestionSeeds,
-    /// Energy direction debounce timer expired — query if generation still matches.
-    CheckEnergyDebounce(u64),
+    /// Suggestion slot debounce timer expired — query if generation still matches.
+    CheckSlotDebounce(u64),
+    /// Silence timer for a deck expired (deck, silence generation) — re-check the active seeds.
+    CheckSeedSilence(usize, u64),
 
     /// Hide the browser overlay (click-away backdrop)
     HideBrowserOverlay,
@@ -207,6 +210,4 @@ pub struct GraphData {
     pub confidence: std::collections::HashMap<i64, f32>,
     pub colors: std::collections::HashMap<i32, [f32; 3]>,
     pub track_meta: std::collections::HashMap<i64, mesh_core::graph_compute::TrackMeta>,
-    /// Dynamic community thresholds for suggestion scoring
-    pub thresholds: mesh_core::graph_compute::CommunityThresholds,
 }

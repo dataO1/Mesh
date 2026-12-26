@@ -427,6 +427,16 @@ pub fn load_midi_config(path: &Path) -> MidiConfig {
                         device.mappings.len(),
                         device.feedback.len()
                     );
+                    let legacy = device.mappings.iter()
+                        .filter(|m| m.action == "deck.suggestion_energy")
+                        .count();
+                    if legacy > 0 {
+                        log::warn!(
+                            "  - {}: {} mapping(s) use the old 'deck.suggestion_energy' action; \
+                             they now drive suggestion slot 1. Remap them to 'global.suggestion_slot'.",
+                            device.name, legacy
+                        );
+                    }
                 }
                 config
             }

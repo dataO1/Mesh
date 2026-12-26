@@ -148,7 +148,7 @@ pub use keyboard::{
 };
 
 // Graph view widget for suggestion network visualization
-pub use graph_view::{GraphViewState, GraphViewMessage, TrackMeta, graph_view};
+pub use graph_view::{GraphViewState, GraphViewMessage, TrackMeta, graph_view, GRAPH_DIMENSIONS};
 
 // Energy arc widget for playlist intensity + key transition visualization
 pub use energy_arc::{energy_arc, ArcPoint, ArcTransition, EnergyArcState};

@@ -14,6 +14,7 @@ pub mod midi_learn;
 pub mod midi_learn_tree;
 pub mod mixer_view;
 pub mod player_canvas;
+pub mod seed_tracker;
 pub mod settings;
 pub mod state;
 

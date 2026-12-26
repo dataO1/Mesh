@@ -397,47 +397,11 @@ pub fn key_direction_penalty(tt: TransitionType, energy_bias: f32) -> f32 {
     0.5 - 0.5 * alignment.clamp(-1.0, 1.0)
 }
 
-// ─── Intensity Reward + Penalty Functions ───────────────────────────────
+// ─── Energy + Style Rewards ─────────────────────────────────────────────
 //
 // Intensity inputs are per-track V18.X scalars projected at analysis time
 // and stored in the `intensity_score` relation (see
-// `documents/intensity-axis-pipeline-runbook.md`). The pre-V15 DSP-component
-// composite (composite_intensity_v2) and the never-called per-component
-// reward functions were removed in the V15 migration.
-
-/// Intensity reward [0, 1] that matches energy level at center and steers direction at extremes.
-///
-/// - **Center** (`bias=0`): rewards candidates at similar intensity to the seed.
-///   Same intensity → 1.0, opposite intensity → 0.0.
-/// - **High extreme** (`bias=+1`): rewards candidates MORE aggressive than the seed.
-///   Much more aggressive → 1.0, much less → 0.0.
-/// - **Low extreme** (`bias=-1`): rewards candidates LESS aggressive than the seed.
-///   Much less aggressive → 1.0, much more → 0.0.
-/// - **Intermediate**: smooth linear blend between match and direction behaviours.
-/// `blend_crossover`: from `SuggestionBlendMode` — controls how far the slider
-/// must move before switching from relative (layering) to absolute (transition).
-/// Coupled with the vector similarity crossover for consistent behavior.
-pub fn intensity_reward(cand_intensity: f32, seed_intensity: f32, energy_bias: f32, blend_crossover: f32) -> f32 {
-    let blend_t = (energy_bias.abs() / blend_crossover).clamp(0.0, 1.0);
-    // Match component (center): 1.0 when same intensity as seed, 0.0 when opposite.
-    // Used for layering — you want tracks at the same energy level.
-    let match_reward = 1.0 - (cand_intensity - seed_intensity).abs();
-    // Absolute component (extremes): rewards ABSOLUTE intensity level, ignoring seed.
-    //   Peak (bias>0): high intensity = high reward (aggressive tracks)
-    //   Drop (bias<0): low intensity = high reward (calm tracks)
-    // This avoids the "already at max intensity, nowhere to go up" problem.
-    let abs_reward = if energy_bias >= 0.0 {
-        cand_intensity       // peak: more intense = better
-    } else {
-        1.0 - cand_intensity // drop: less intense = better
-    };
-    match_reward * (1.0 - blend_t) + abs_reward * blend_t
-}
-
-/// Intensity penalty (legacy wrapper, used by generate_reason_tags).
-pub fn intensity_penalty(cand_intensity: f32, seed_intensity: f32, energy_bias: f32) -> f32 {
-    1.0 - intensity_reward(cand_intensity, seed_intensity, energy_bias, 0.6)
-}
+// `documents/intensity-axis-pipeline-runbook.md`).
 
 /// PCA aggression reward — directional scoring using the library's aggression axis.
 ///
@@ -473,31 +437,26 @@ pub fn aggression_reward(cand_aggr: f32, seed_aggr: f32, energy_bias: f32, inten
     FLOOR + (1.0 - FLOOR) * bell
 }
 
-/// PCA similarity reward — ring in percentile-rank distance space around the seed.
+/// Target style distance for a Style slot bias.
 ///
-/// At center, the ring sits at a small fixed radius from the seed (similar but
-/// not identical). As the slider moves toward peak or drop, the ring's radius
-/// slides linearly toward `reach` (the configured transition target distance),
-/// letting the user dial controlled dissimilarity. Width and floor are constant
-/// so the shape doesn't change with the slider — only the centre slides.
+/// `reach * (1 + style_bias)`: 0 at the bottom of the fader (most similar),
+/// `reach` in the middle, `2 * reach` at the top (most different).
+pub fn style_target(reach: f32, style_bias: f32) -> f32 {
+    reach * (1.0 + style_bias.clamp(-1.0, 1.0))
+}
+
+/// PCA similarity reward — bell around a target distance from the seed.
 ///
-/// - `hnsw_dist`: percentile-rank normalised PCA distance to seed [0, 1]
-/// - `energy_bias`: slider position [-1, 1]; only `|bias|` matters here (distance is unsigned)
-/// - `reach`: target ring radius at full slider (Tight=0.15, Medium=0.25, Open=0.40)
-pub fn similarity_reward(hnsw_dist: f32, energy_bias: f32, reach: f32) -> f32 {
+/// - `hnsw_dist`: percentile-rank normalised PCA distance to the seed [0, 1]
+/// - `target`: target distance, see [`style_target`]
+pub fn similarity_reward(hnsw_dist: f32, target: f32) -> f32 {
     // Generalised Gaussian bell: rounded peak with wider high-reward zone
     // than a linear tent, but a faster (super-linear) falloff once past
-    // the shoulder. SIGMA widened so the bell catches more "near the
-    // focal" candidates — the downstream geometric-mean balance gate is
-    // strict, so the per-axis bells need to be generous enough to keep
-    // good candidates from getting crushed.
-    const CENTER_RADIUS: f32 = 0.05; // small fixed radius at center
-    const SIGMA: f32 = 0.18;         // bell width (was 0.12 — widened)
-    const POW:   f32 = 3.0;          // shoulder steepness
-    const FLOOR: f32 = 0.20;         // soft floor for off-target tracks
+    // the shoulder.
+    const SIGMA: f32 = 0.18;
+    const POW:   f32 = 3.0;
+    const FLOOR: f32 = 0.20;
 
-    let bias_abs = energy_bias.abs().min(1.0);
-    let target = CENTER_RADIUS + (reach - CENTER_RADIUS) * bias_abs;
     let delta = (hnsw_dist - target).abs();
     let bell = (-(delta / SIGMA).powf(POW)).exp();
     FLOOR + (1.0 - FLOOR) * bell
@@ -604,8 +563,8 @@ pub fn penalty_color(penalty: f32) -> &'static str {
 #[allow(clippy::too_many_arguments)]
 pub fn generate_reason_tags(
     transition_type: TransitionType,
-    // Raw cosine similarity [0, 1] — higher = more similar to seed
-    raw_similarity: f32,
+    // 1 - style distance [0, 1] — higher = more similar. None when Style is not scored.
+    raw_similarity: Option<f32>,
     // Energy delta: candidate_intensity - seed_intensity, positive = more energy
     energy_delta: f32,
     // Stem complement scores (0=clashing, 0.5=neutral, 1=complementary)
@@ -625,8 +584,10 @@ pub fn generate_reason_tags(
 
     // --- Similarity tag: raw cosine similarity relative to seed ---
     // Green = very similar, amber = moderate, red = dissimilar
-    let sim_color = reward_color(raw_similarity);
-    tags.push(("Similarity".to_string(), Some(sim_color.to_string()), raw_similarity.abs()));
+    if let Some(sim) = raw_similarity {
+        let sim_color = reward_color(sim);
+        tags.push(("Similarity".to_string(), Some(sim_color.to_string()), sim.abs()));
+    }
 
     // --- Energy tag: relative energy shift from seed ---
     // Good = more energy, moderate = roughly same, poor = less energy
@@ -1191,31 +1152,32 @@ mod tests {
     }
 
     #[test]
-    fn test_similarity_reward_center_targets_small_radius() {
-        // At center the ring sits at CENTER_RADIUS = 0.05, width 0.15.
-        // A track at distance 0.05 should peak; far-off tracks land on the floor.
-        let peak = similarity_reward(0.05, 0.0, 0.40);
-        let floor = similarity_reward(0.50, 0.0, 0.40);
-        assert!(peak > 0.95, "center peak should be near 1.0: {peak}");
-        assert!(floor < 0.25, "far track should be near floor 0.20: {floor}");
-        assert!(floor >= 0.20, "soft floor should hold at 0.20: {floor}");
+    fn test_style_target_spans_zero_to_twice_reach() {
+        assert!((style_target(0.20, -1.0) - 0.0).abs() < 1e-6);
+        assert!((style_target(0.20, 0.0) - 0.20).abs() < 1e-6);
+        assert!((style_target(0.20, 1.0) - 0.40).abs() < 1e-6);
     }
 
     #[test]
-    fn test_similarity_reward_extreme_shifts_to_reach() {
-        // At full slider with reach=0.40, the ring centre slides to 0.40.
-        let peak_extreme = similarity_reward(0.40, 1.0, 0.40);
-        let center_extreme = similarity_reward(0.05, 1.0, 0.40);
-        assert!(peak_extreme > 0.95, "extreme should peak at reach: {peak_extreme}");
-        assert!(center_extreme < peak_extreme, "near-seed should score below ring at extreme: {center_extreme} vs {peak_extreme}");
+    fn test_similarity_reward_peaks_at_target() {
+        let peak = similarity_reward(0.05, 0.05);
+        let floor = similarity_reward(0.50, 0.05);
+        assert!(peak > 0.99, "peak at target: {peak}");
+        assert!(floor < 0.25, "far track near floor: {floor}");
+        assert!(floor >= 0.20, "soft floor holds at 0.20: {floor}");
     }
 
     #[test]
-    fn test_similarity_reward_symmetric_in_bias_sign() {
-        // Distance is unsigned, so peak (+0.7) and drop (-0.7) score identically.
-        let plus = similarity_reward(0.30, 0.7, 0.40);
-        let minus = similarity_reward(0.30, -0.7, 0.40);
-        assert!((plus - minus).abs() < 1e-6, "symmetric in sign: {plus} vs {minus}");
+    fn test_similarity_reward_follows_target() {
+        // Top of the fader with reach 0.20 targets distance 0.40.
+        let target = style_target(0.20, 1.0);
+        let at_target = similarity_reward(0.40, target);
+        let near_seed = similarity_reward(0.05, target);
+        assert!(at_target > 0.99, "{at_target}");
+        assert!(near_seed < at_target, "{near_seed} vs {at_target}");
+        // Bottom of the fader targets the most similar tracks.
+        let bottom = style_target(0.20, -1.0);
+        assert!(similarity_reward(0.0, bottom) > similarity_reward(0.10, bottom));
     }
 
     #[test]
@@ -1241,12 +1203,11 @@ mod tests {
     #[test]
     fn test_similarity_reward_bell_shape_wider_top_steeper_shoulder() {
         // Bell curve (σ=0.18) for the similarity ring.
-        let bias = 0.0_f32;
-        let reach = 0.20;
-        let center = similarity_reward(0.05, bias, reach); // at focal
-        let near   = similarity_reward(0.08, bias, reach); // +0.03 from focal
-        let mid    = similarity_reward(0.23, bias, reach); // +0.18 from focal
-        let far    = similarity_reward(0.40, bias, reach); // +0.35 from focal
+        let target = 0.05;
+        let center = similarity_reward(0.05, target); // at focal
+        let near   = similarity_reward(0.08, target); // +0.03 from focal
+        let mid    = similarity_reward(0.23, target); // +0.18 from focal
+        let far    = similarity_reward(0.40, target); // +0.35 from focal
 
         assert!(center > 0.99, "centre = focal → 1.0: {center}");
         assert!(near   > 0.95, "near (±0.03) ≥0.95: {near}");
@@ -1257,13 +1218,12 @@ mod tests {
     }
 
     #[test]
-    fn test_similarity_reward_tight_reach_still_moves() {
-        // Tight reach=0.15 must still produce visible movement from centre to extreme.
-        let center = similarity_reward(0.05, 0.0, 0.15); // peak at 0.05
-        let extreme = similarity_reward(0.05, 1.0, 0.15); // ring shifted to 0.15
-        assert!(center > extreme, "centre should outrank near-seed track at extreme: {center} vs {extreme}");
-        let extreme_at_target = similarity_reward(0.15, 1.0, 0.15);
-        assert!(extreme_at_target > extreme, "ring shift should reward target distance at extreme: {extreme_at_target} vs {extreme}");
+    fn test_energy_reward_open_reach_top_targets_seed_plus_reach() {
+        // Reach Open, seed at 0.5, fader at the top: a track at 0.8 scores highest.
+        let reach = crate::suggestions::config::SuggestionTransitionReach::Open.reach();
+        let best = aggression_reward(0.8, 0.5, 1.0, reach);
+        for cand in [0.5_f32, 0.6, 0.7, 0.75, 0.85, 0.9, 1.0] {
+            assert!(best > aggression_reward(cand, 0.5, 1.0, reach), "0.8 beats {cand}");
+        }
     }
-
 }

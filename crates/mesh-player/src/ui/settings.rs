@@ -11,7 +11,7 @@ use super::midi_learn::MidiLearnMessage;
 use super::network::NetworkState;
 use super::system_update::UpdateState;
 use crate::audio::{get_available_stereo_pairs, StereoPair};
-use crate::config::{AppFont, FontSize, LOOP_LENGTH_OPTIONS, KeyScoringModel, SuggestionBlendMode, SuggestionKeyFilter, SuggestionTransitionReach, WaveformAbstraction, WaveformLayout};
+use crate::config::{AppFont, FontSize, LOOP_LENGTH_OPTIONS, KeyScoringModel, SuggestionDimension, SuggestionKeyFilter, SuggestionTransitionReach, SUGGESTION_SLOT_COUNT, WaveformAbstraction, WaveformLayout};
 use iced::widget::{button, column, container, pick_list, row, scrollable, text, toggler, Id, Space};
 use iced::{Alignment, Color, Element, Length};
 use mesh_widgets::sz;
@@ -342,13 +342,31 @@ pub fn build_settings_items(state: &SettingsState) -> Vec<SettingsItem> {
             .hint("Show up to 15 results from selected playlist + 15 global; off = 30 from any playlist"),
 
         SettingsItem::new("", SettingsBehavior::ButtonGroup {
-            options: SuggestionBlendMode::ALL.iter().map(|t| t.display_name().to_string()).collect(),
-            selected: SuggestionBlendMode::ALL.iter().position(|&t| t == state.draft_suggestion_blend_mode).unwrap_or(1),
-            on_select: |idx| SettingsMessage::UpdateSuggestionBlendMode(SuggestionBlendMode::ALL[idx.min(SuggestionBlendMode::ALL.len() - 1)]),
+            options: SuggestionDimension::ALL.iter().map(|d| d.display_name().to_string()).collect(),
+            selected: SuggestionDimension::ALL.iter().position(|&d| d == state.draft_suggestion_slots[0]).unwrap_or(0),
+            on_select: |idx| SettingsMessage::UpdateSuggestionSlot(0, SuggestionDimension::ALL[idx.min(SuggestionDimension::ALL.len() - 1)]),
         })
-            .subsection("Blend Mode")
-            .subsection_hint("When the intent slider flips from similar (layering) to dissimilar (transition) — Layering: late flip · Transition: early flip")
-            .button_width(ButtonWidth::Fixed(90.0)),
+            .subsection("Slot 1")
+            .subsection_hint("What the first suggestion control steers. Choosing a dimension used by another slot swaps them.")
+            .button_width(ButtonWidth::Fixed(72.0)),
+
+        SettingsItem::new("", SettingsBehavior::ButtonGroup {
+            options: SuggestionDimension::ALL.iter().map(|d| d.display_name().to_string()).collect(),
+            selected: SuggestionDimension::ALL.iter().position(|&d| d == state.draft_suggestion_slots[1]).unwrap_or(0),
+            on_select: |idx| SettingsMessage::UpdateSuggestionSlot(1, SuggestionDimension::ALL[idx.min(SuggestionDimension::ALL.len() - 1)]),
+        })
+            .subsection("Slot 2")
+            .subsection_hint("What the second suggestion control steers")
+            .button_width(ButtonWidth::Fixed(72.0)),
+
+        SettingsItem::new("", SettingsBehavior::ButtonGroup {
+            options: SuggestionDimension::ALL.iter().map(|d| d.display_name().to_string()).collect(),
+            selected: SuggestionDimension::ALL.iter().position(|&d| d == state.draft_suggestion_slots[2]).unwrap_or(0),
+            on_select: |idx| SettingsMessage::UpdateSuggestionSlot(2, SuggestionDimension::ALL[idx.min(SuggestionDimension::ALL.len() - 1)]),
+        })
+            .subsection("Slot 3")
+            .subsection_hint("What the third suggestion control steers. Off: not scored.")
+            .button_width(ButtonWidth::Fixed(72.0)),
 
         SettingsItem::new("", SettingsBehavior::ButtonGroup {
             options: SuggestionTransitionReach::ALL.iter().map(|t| t.display_name().to_string()).collect(),
@@ -356,7 +374,7 @@ pub fn build_settings_items(state: &SettingsState) -> Vec<SettingsItem> {
             on_select: |idx| SettingsMessage::UpdateSuggestionTransitionReach(SuggestionTransitionReach::ALL[idx.min(SuggestionTransitionReach::ALL.len() - 1)]),
         })
             .subsection("Transition Reach")
-            .subsection_hint("How far transitions reach at extreme slider — Tight: same genre · Medium: adjacent · Open: cross-genre")
+            .subsection_hint("How far the Energy and Style slots reach at the fader ends — Tight: 10% · Medium: 20% · Open: 30% of the library")
             .button_width(ButtonWidth::Fixed(72.0)),
 
         SettingsItem::new("", SettingsBehavior::ButtonGroup {
@@ -372,7 +390,7 @@ pub fn build_settings_items(state: &SettingsState) -> Vec<SettingsItem> {
             value: state.draft_suggestion_stem_complement,
             on_toggle: |v| SettingsMessage::UpdateSuggestionStemComplement(v),
         })
-            .hint("Boost candidates that fill vocal/melodic gaps in the seed deck (center intent only)"),
+            .hint("Penalise candidates whose vocals or melodies clash with the playing decks"),
 
         SettingsItem::new("", SettingsBehavior::ButtonGroup {
             options: KeyScoringModel::ALL.iter().map(|m| m.display_name().to_string()).collect(),
@@ -477,7 +495,7 @@ pub struct SettingsState {
     pub draft_persistent_browse: bool,
     pub draft_show_browser_analytics: bool,
     pub draft_suggestion_playlist_split: bool,
-    pub draft_suggestion_blend_mode: SuggestionBlendMode,
+    pub draft_suggestion_slots: [SuggestionDimension; SUGGESTION_SLOT_COUNT],
     pub draft_suggestion_transition_reach: SuggestionTransitionReach,
     pub draft_suggestion_key_filter: SuggestionKeyFilter,
     pub draft_suggestion_stem_complement: bool,
@@ -540,7 +558,7 @@ impl SettingsState {
             draft_persistent_browse: config.display.persistent_browse,
             draft_show_browser_analytics: config.display.show_browser_analytics,
             draft_suggestion_playlist_split: config.display.suggestion_playlist_split,
-            draft_suggestion_blend_mode: config.display.suggestion_blend_mode,
+            draft_suggestion_slots: config.display.suggestion_slots,
             draft_suggestion_transition_reach: config.display.suggestion_transition_reach,
             draft_suggestion_key_filter: config.display.suggestion_key_filter,
             draft_suggestion_stem_complement: config.display.suggestion_stem_complement,
@@ -580,7 +598,7 @@ impl SettingsState {
             persistent_browse: self.draft_persistent_browse,
             show_browser_analytics: self.draft_show_browser_analytics,
             suggestion_playlist_split: self.draft_suggestion_playlist_split,
-            suggestion_blend_mode: self.draft_suggestion_blend_mode,
+            suggestion_slots: self.draft_suggestion_slots,
             suggestion_transition_reach: self.draft_suggestion_transition_reach,
             suggestion_key_filter: self.draft_suggestion_key_filter,
             suggestion_stem_complement: self.draft_suggestion_stem_complement,
@@ -611,7 +629,7 @@ impl SettingsState {
             || self.draft_persistent_browse != snap.persistent_browse
             || self.draft_show_browser_analytics != snap.show_browser_analytics
             || self.draft_suggestion_playlist_split != snap.suggestion_playlist_split
-            || self.draft_suggestion_blend_mode != snap.suggestion_blend_mode
+            || self.draft_suggestion_slots != snap.suggestion_slots
             || self.draft_suggestion_transition_reach != snap.suggestion_transition_reach
             || self.draft_suggestion_key_filter != snap.suggestion_key_filter
             || self.draft_suggestion_stem_complement != snap.suggestion_stem_complement
@@ -650,7 +668,7 @@ struct SettingsSnapshot {
     persistent_browse: bool,
     show_browser_analytics: bool,
     suggestion_playlist_split: bool,
-    suggestion_blend_mode: SuggestionBlendMode,
+    suggestion_slots: [SuggestionDimension; SUGGESTION_SLOT_COUNT],
     suggestion_transition_reach: SuggestionTransitionReach,
     suggestion_key_filter: SuggestionKeyFilter,
     suggestion_stem_complement: bool,

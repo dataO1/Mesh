@@ -12,7 +12,8 @@ pub use mesh_widgets::{AppFont, FontSize};
 
 // Re-export suggestion config enums from mesh-core (shared with mesh-cue)
 pub use mesh_core::suggestions::config::{
-    KeyScoringModel, SuggestionBlendMode, SuggestionKeyFilter, SuggestionTransitionReach,
+    KeyScoringModel, SuggestionDimension, SuggestionKeyFilter, SuggestionTransitionReach,
+    DEFAULT_SUGGESTION_SLOTS, SUGGESTION_SLOT_COUNT,
 };
 
 /// Waveform layout orientation
@@ -234,8 +235,10 @@ pub struct DisplayConfig {
     /// Split suggestion results: up to 15 from the selected playlist + up to 15 global.
     /// When false, show 30 results from any playlist (no split).
     pub suggestion_playlist_split: bool,
-    /// Vector similarity blend mode (Layering/Balanced/Transition)
-    pub suggestion_blend_mode: SuggestionBlendMode,
+    /// Dimension assigned to each suggestion slot (Off/Key/Energy/Style).
+    /// Duplicates are removed on load: the first slot keeps the dimension.
+    #[serde(deserialize_with = "deserialize_suggestion_slots")]
+    pub suggestion_slots: [SuggestionDimension; SUGGESTION_SLOT_COUNT],
     /// Harmonic filter strictness (Strict/Relaxed/Off)
     pub suggestion_key_filter: SuggestionKeyFilter,
     /// Transition reach at extreme slider (Tight/Medium/Open)
@@ -244,6 +247,15 @@ pub struct DisplayConfig {
     pub suggestion_stem_complement: bool,
     /// Show browser analytics panel (energy arc ribbon + similarity graph)
     pub show_browser_analytics: bool,
+}
+
+/// Deserialize slot assignments and drop duplicates (first slot wins).
+fn deserialize_suggestion_slots<'de, D>(d: D) -> Result<[SuggestionDimension; SUGGESTION_SLOT_COUNT], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let slots = <[SuggestionDimension; SUGGESTION_SLOT_COUNT]>::deserialize(d)?;
+    Ok(mesh_core::suggestions::config::normalize_slots(slots))
 }
 
 /// Loop length options in beats (matches mesh-core/deck.rs LOOP_LENGTHS)
@@ -265,7 +277,7 @@ impl Default for DisplayConfig {
             font_size: FontSize::default(), // Small
             persistent_browse: false,           // Auto-hide browser overlay by default
             suggestion_playlist_split: true,     // Split playlist/global results by default
-            suggestion_blend_mode: SuggestionBlendMode::default(),   // Balanced
+            suggestion_slots: DEFAULT_SUGGESTION_SLOTS,   // Key, Energy, Off
             suggestion_transition_reach: SuggestionTransitionReach::default(), // Medium
             suggestion_key_filter: SuggestionKeyFilter::default(),               // Strict
             suggestion_stem_complement: true,    // On by default (matches previous behaviour)
@@ -415,5 +427,29 @@ mod tests {
         // No LUFS = no gain
         assert!(config.calculate_gain_db(None).is_none());
         assert_eq!(config.calculate_gain_linear(None), 1.0);
+    }
+
+    #[test]
+    fn test_config_without_slots_uses_default() {
+        let parsed: DisplayConfig = serde_yaml::from_str("grid_bars: 16\n").unwrap();
+        assert_eq!(parsed.suggestion_slots, DEFAULT_SUGGESTION_SLOTS);
+    }
+
+    #[test]
+    fn test_config_with_removed_blend_mode_loads() {
+        let yaml = "suggestion_blend_mode: transition\nsuggestion_key_filter: relaxed\n";
+        let parsed: DisplayConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(parsed.suggestion_key_filter, SuggestionKeyFilter::Relaxed);
+        assert_eq!(parsed.suggestion_slots, DEFAULT_SUGGESTION_SLOTS);
+    }
+
+    #[test]
+    fn test_config_duplicate_slots_keep_first() {
+        let yaml = "suggestion_slots: [energy, style, energy]\n";
+        let parsed: DisplayConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(
+            parsed.suggestion_slots,
+            [SuggestionDimension::Energy, SuggestionDimension::Style, SuggestionDimension::Off],
+        );
     }
 }

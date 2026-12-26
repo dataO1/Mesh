@@ -32,71 +32,21 @@ impl KeyScoringModel {
     }
 }
 
-/// Controls when the vector similarity component flips from rewarding similarity
-/// (layering mode) to rewarding dissimilarity (transition mode) as the intent
-/// slider moves away from center.
+/// How far the Energy and Style slots reach from the middle of the fader to
+/// either end, in library rank (0.30 = 30% of the library).
 ///
-/// The blend formula is: `similarity * (1 - t) + dissimilarity * t`
-/// where `t = (|bias| / crossover).clamp(0, 1)`.
-///
-/// Lower crossover = flips earlier (small slider movement switches to transition mode).
-/// Higher crossover = stays in similarity mode longer (slider must move further).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SuggestionBlendMode {
-    /// Similarity dominates until slider is nearly at extreme (crossover at 0.9).
-    /// Best for sets where most mixing is layering with occasional transitions.
-    Layering,
-    /// Balanced crossover at 0.6 — moderate slider movement starts favoring transitions.
-    #[default]
-    Balanced,
-    /// Early crossover at 0.3 — even small slider movement favors dissimilar tracks.
-    /// Best for sets with frequent energy changes and transitions.
-    Transition,
-}
-
-impl SuggestionBlendMode {
-    pub const ALL: [SuggestionBlendMode; 3] = [
-        SuggestionBlendMode::Layering,
-        SuggestionBlendMode::Balanced,
-        SuggestionBlendMode::Transition,
-    ];
-
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            SuggestionBlendMode::Layering   => "Layering",
-            SuggestionBlendMode::Balanced   => "Balanced",
-            SuggestionBlendMode::Transition => "Transition",
-        }
-    }
-
-    /// Crossover threshold: |bias| at which similarity fully transitions to dissimilarity.
-    pub fn crossover(self) -> f32 {
-        match self {
-            SuggestionBlendMode::Layering   => 0.9,
-            SuggestionBlendMode::Balanced   => 0.6,
-            SuggestionBlendMode::Transition => 0.3,
-        }
-    }
-}
-
-/// Controls how far from the seed the vector similarity component reaches
-/// at extreme slider positions (transitions). Instead of rewarding the MOST
-/// dissimilar tracks (which produces jarring genre jumps), a bell curve
-/// targets tracks at a specific distance — "adjacent community" territory.
-///
-/// - Tight: target 0.25 — transitions stay close, same genre but different style
-/// - Medium: target 0.40 — adjacent community, slight genre bridge
-/// - Open: target 0.60 — cross-genre, bold transitions
+/// - Tight: 0.10
+/// - Medium: 0.20
+/// - Open: 0.30
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SuggestionTransitionReach {
-    /// Stay close: transitions within the same genre cluster
+    /// Stay close
     #[default]
     Tight,
-    /// Adjacent community: bridge to neighboring styles
+    /// Moderate reach
     Medium,
-    /// Cross-genre: bold transitions to different genres
+    /// Wide reach
     Open,
 }
 
@@ -115,55 +65,13 @@ impl SuggestionTransitionReach {
         }
     }
 
-    /// Target normalized distance for the transition bell curve.
-    /// Uses dynamic thresholds if available, otherwise falls back to hardcoded defaults.
-    pub fn target_distance(self, dynamic: Option<&crate::graph_compute::CommunityThresholds>) -> f32 {
-        // Reach values were halved to give the slider a more conservative
-        // "throw" — Tight now reaches percentile-rank distance 0.075 from
-        // seed at full slider, Medium 0.125, Open 0.20. The dynamic
-        // community-threshold values are also scaled by 0.5 so the same
-        // halving applies regardless of whether dynamic thresholds are
-        // available.
-        let raw = match dynamic {
-            Some(t) => match self {
-                SuggestionTransitionReach::Tight  => t.tight_target,
-                SuggestionTransitionReach::Medium => t.medium_target,
-                SuggestionTransitionReach::Open   => t.open_target,
-            },
-            None => match self {
-                SuggestionTransitionReach::Tight  => 0.15,
-                SuggestionTransitionReach::Medium => 0.25,
-                SuggestionTransitionReach::Open   => 0.40,
-            },
-        };
-        raw * 0.5
-    }
-
-    /// Target intensity shift at full peak/drop slider.
-    /// Expressed as percentile-rank delta from seed.
-    /// Halved from the previous values (Tight 0.15→0.075, Medium 0.30→0.15,
-    /// Open 0.50→0.25) for a more conservative slider commitment.
-    pub fn intensity_reach(self) -> f32 {
+    /// Distance from the fader middle to either end, in library rank.
+    /// Shared by the Energy and Style slots.
+    pub fn reach(self) -> f32 {
         match self {
-            SuggestionTransitionReach::Tight  => 0.075,
-            SuggestionTransitionReach::Medium => 0.15,
-            SuggestionTransitionReach::Open   => 0.25,
-        }
-    }
-
-    /// Width (2σ²) of the bell curve around the target distance.
-    pub fn bell_width(self, dynamic: Option<&crate::graph_compute::CommunityThresholds>) -> f32 {
-        match dynamic {
-            Some(t) => match self {
-                SuggestionTransitionReach::Tight  => t.tight_width,
-                SuggestionTransitionReach::Medium => t.medium_width,
-                SuggestionTransitionReach::Open   => t.open_width,
-            },
-            None => match self {
-                SuggestionTransitionReach::Tight  => 0.05,
-                SuggestionTransitionReach::Medium => 0.08,
-                SuggestionTransitionReach::Open   => 0.12,
-            },
+            SuggestionTransitionReach::Tight  => 0.10,
+            SuggestionTransitionReach::Medium => 0.20,
+            SuggestionTransitionReach::Open   => 0.30,
         }
     }
 }
@@ -201,15 +109,140 @@ impl SuggestionKeyFilter {
         }
     }
 
-    /// Returns `(harmonic_floor, blended_threshold)`.
-    ///
-    /// `harmonic_floor`: minimum `base_score(TransitionType)` required to enter scoring.
-    /// `blended_threshold`: minimum energy-direction-blended key score.
-    pub fn thresholds(self) -> (f32, f32) {
+    /// Minimum `base_score(TransitionType)` a candidate needs against a deck
+    /// to enter scoring.
+    pub fn harmonic_floor(self) -> f32 {
         match self {
-            SuggestionKeyFilter::Strict  => (0.45, 0.65),
-            SuggestionKeyFilter::Relaxed => (0.20, 0.45),
-            SuggestionKeyFilter::Off     => (0.00, 0.00),
+            SuggestionKeyFilter::Strict  => 0.45,
+            SuggestionKeyFilter::Relaxed => 0.20,
+            SuggestionKeyFilter::Off     => 0.00,
         }
+    }
+}
+
+/// What a suggestion slot scores. Hardware controls map to slots, and each
+/// slot is assigned one dimension in the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestionDimension {
+    /// Slot unused: nothing is scored for it.
+    #[default]
+    Off,
+    /// Key direction (falls / same key / rises).
+    Key,
+    /// Stored intensity score (calmer / same / harder).
+    Energy,
+    /// Audio similarity (most similar / somewhat different / most different).
+    Style,
+}
+
+/// Number of suggestion slots.
+pub const SUGGESTION_SLOT_COUNT: usize = 3;
+
+/// Default slot assignment: Key, Energy, Off.
+pub const DEFAULT_SUGGESTION_SLOTS: [SuggestionDimension; SUGGESTION_SLOT_COUNT] = [
+    SuggestionDimension::Key,
+    SuggestionDimension::Energy,
+    SuggestionDimension::Off,
+];
+
+impl SuggestionDimension {
+    pub const ALL: [SuggestionDimension; 4] = [
+        SuggestionDimension::Off,
+        SuggestionDimension::Key,
+        SuggestionDimension::Energy,
+        SuggestionDimension::Style,
+    ];
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            SuggestionDimension::Off    => "Off",
+            SuggestionDimension::Key    => "Key",
+            SuggestionDimension::Energy => "Energy",
+            SuggestionDimension::Style  => "Style",
+        }
+    }
+
+    /// Short label for a fader position (0.0..=1.0), e.g. "NRG HOLD".
+    /// Returns `None` for `Off`.
+    pub fn position_label(&self, value: f32) -> Option<&'static str> {
+        let zone = if value < 0.35 { 0 } else if value <= 0.65 { 1 } else { 2 };
+        let labels = match self {
+            SuggestionDimension::Off    => return None,
+            SuggestionDimension::Key    => ["KEY FALL", "KEY HOLD", "KEY RISE"],
+            SuggestionDimension::Energy => ["NRG CALM", "NRG HOLD", "NRG HARD"],
+            SuggestionDimension::Style  => ["STYLE NEAR", "STYLE MID", "STYLE FAR"],
+        };
+        Some(labels[zone])
+    }
+}
+
+/// Remove duplicate dimensions: the first slot keeps it, later slots become Off.
+pub fn normalize_slots(
+    slots: [SuggestionDimension; SUGGESTION_SLOT_COUNT],
+) -> [SuggestionDimension; SUGGESTION_SLOT_COUNT] {
+    let mut out = slots;
+    for i in 0..SUGGESTION_SLOT_COUNT {
+        if out[i] == SuggestionDimension::Off { continue; }
+        for j in (i + 1)..SUGGESTION_SLOT_COUNT {
+            if out[j] == out[i] { out[j] = SuggestionDimension::Off; }
+        }
+    }
+    out
+}
+
+/// Assign `dim` to `slot`. If another slot already has `dim`, the two slots swap.
+pub fn assign_slot(
+    slots: [SuggestionDimension; SUGGESTION_SLOT_COUNT],
+    slot: usize,
+    dim: SuggestionDimension,
+) -> [SuggestionDimension; SUGGESTION_SLOT_COUNT] {
+    let mut out = slots;
+    if slot >= SUGGESTION_SLOT_COUNT { return out; }
+    if dim != SuggestionDimension::Off {
+        if let Some(other) = (0..SUGGESTION_SLOT_COUNT).find(|&j| j != slot && out[j] == dim) {
+            out[other] = out[slot];
+        }
+    }
+    out[slot] = dim;
+    out
+}
+
+/// Fader value (0.0..=1.0) of the slot assigned to `dim`, if any.
+pub fn slot_value_for(
+    slots: &[SuggestionDimension; SUGGESTION_SLOT_COUNT],
+    values: &[f32; SUGGESTION_SLOT_COUNT],
+    dim: SuggestionDimension,
+) -> Option<f32> {
+    slots.iter().position(|&d| d == dim).map(|i| values[i])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SuggestionDimension::*;
+
+    #[test]
+    fn assign_swaps_when_dimension_is_in_another_slot() {
+        let slots = [Key, Energy, Off];
+        assert_eq!(assign_slot(slots, 0, Energy), [Energy, Key, Off]);
+        assert_eq!(assign_slot(slots, 2, Key), [Off, Energy, Key]);
+        assert_eq!(assign_slot(slots, 2, Style), [Key, Energy, Style]);
+        assert_eq!(assign_slot(slots, 1, Off), [Key, Off, Off]);
+    }
+
+    #[test]
+    fn normalize_keeps_first_duplicate() {
+        assert_eq!(normalize_slots([Key, Key, Energy]), [Key, Off, Energy]);
+        assert_eq!(normalize_slots([Style, Energy, Style]), [Style, Energy, Off]);
+        assert_eq!(normalize_slots([Off, Off, Off]), [Off, Off, Off]);
+    }
+
+    #[test]
+    fn position_labels() {
+        assert_eq!(Key.position_label(0.1), Some("KEY FALL"));
+        assert_eq!(Energy.position_label(0.5), Some("NRG HOLD"));
+        assert_eq!(Style.position_label(0.9), Some("STYLE FAR"));
+        assert_eq!(Off.position_label(0.5), None);
     }
 }

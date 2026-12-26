@@ -200,8 +200,8 @@ pub enum HighlightTarget {
     // Deck load buttons
     DeckLoad(usize),
 
-    // Suggestion energy direction slider (one per side: 0=left, 1=right)
-    SuggestionEnergy(usize),
+    // Suggestion slot fader (global, slot 0-2)
+    SuggestionSlot(usize),
 
     // Settings toggle button (global)
     SettingsButton,
@@ -309,9 +309,8 @@ impl HighlightTarget {
             HighlightTarget::DeckLoad(d) => {
                 format!("Press the LOAD button for deck {}", d + 1)
             }
-            HighlightTarget::SuggestionEnergy(side) => {
-                let s = if *side == 0 { "LEFT" } else { "RIGHT" };
-                format!("Move the {} SUGGESTION ENERGY slider/knob", s)
+            HighlightTarget::SuggestionSlot(slot) => {
+                format!("Move the SUGGESTION SLOT {} slider/knob (or skip)", slot + 1)
             }
             HighlightTarget::SettingsButton => "Press SETTINGS button (or skip)".to_string(),
         }
@@ -377,7 +376,7 @@ pub fn highlight_for_mapping(
             Some(HighlightTarget::DeckFxMacro(d, m))
         }
         ("deck.load_selected", _, _) => Some(HighlightTarget::DeckLoad(d)),
-        ("deck.suggestion_energy", _, _) => Some(HighlightTarget::SuggestionEnergy(d)),
+        ("global.suggestion_slot", Some("slot"), Some(s)) => Some(HighlightTarget::SuggestionSlot(s)),
         ("global.settings_toggle", _, _) => Some(HighlightTarget::SettingsButton),
         // Special actions (_shift, _layer_toggle) don't have UI highlights
         _ => None,

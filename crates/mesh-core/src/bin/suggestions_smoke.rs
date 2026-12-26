@@ -2,7 +2,8 @@
 //!
 //! Opens the local collection, picks a seed track (by title substring or,
 //! by default, the track closest to median stored intensity), then runs
-//! `query_suggestions` at energy slider centre / full peak / full drop and
+//! `query_suggestions` with the default slots (Key, Energy) at energy fader
+//! centre / full peak / full drop (key held, no random offset) and
 //! prints the top results with their stored intensity scalars + pooled
 //! percentiles. Use after any scoring or intensity-pipeline change to
 //! eyeball that the slider actually steers intensity.
@@ -15,9 +16,9 @@ use std::path::PathBuf;
 
 use mesh_core::db::DatabaseService;
 use mesh_core::suggestions::config::{
-    KeyScoringModel, SuggestionBlendMode, SuggestionKeyFilter, SuggestionTransitionReach,
+    KeyScoringModel, SuggestionKeyFilter, SuggestionTransitionReach,
 };
-use mesh_core::suggestions::query::{query_suggestions, DbSource, SuggestionConfig};
+use mesh_core::suggestions::query::{query_suggestions, DbSource, DimensionBiases, SuggestionConfig};
 
 fn main() {
     let mut collection: Option<PathBuf> = None;
@@ -103,11 +104,9 @@ fn main() {
         name: "Local".to_string(),
     }];
     let config = SuggestionConfig::from_display(
-        SuggestionBlendMode::Balanced,
         SuggestionKeyFilter::Strict,
         false,
         SuggestionTransitionReach::Medium,
-        None,
     );
 
     for (label, energy_direction) in [("CENTRE", 0.5f32), ("FULL PEAK", 1.0), ("FULL DROP", 0.0)] {
@@ -115,13 +114,17 @@ fn main() {
         let results = query_suggestions(
             &sources,
             vec![seed.path.to_string_lossy().to_string()],
-            energy_direction,
+            DimensionBiases {
+                key: Some(0.0),
+                energy: Some((energy_direction - 0.5) * 2.0),
+                style: None,
+            },
+            None,
             KeyScoringModel::Krumhansl,
             config,
             10_000,
             10,
             &HashSet::new(),
-            None,
             None,
             None,
             true,

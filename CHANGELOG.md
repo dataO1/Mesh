@@ -8,6 +8,23 @@ All notable changes to Mesh are documented in this file.
 
 ### Added
 
+- **Configurable suggestion slots** — Three suggestion slots, each set to
+  Key, Energy, Style or Off in Settings > Suggestions (default: Key,
+  Energy, Off). Only assigned dimensions are scored, so suggestions are no
+  longer forced to match on everything at once. Hardware controls map to
+  slots (`global.suggestion_slot`, `slot: 0..2`), and the browser header
+  shows one labelled slider per assigned slot (e.g. KEY HOLD, NRG HARD,
+  STYLE NEAR). Choosing a dimension another slot has swaps the two.
+
+- **Suggestion variety** — Each track gets a small fixed random offset, so
+  tracks with similar scores trade places between sets of playing tracks
+  while clearly better matches still win. The offset changes only when the
+  playing tracks change, never when a fader moves.
+
+- **Mesh-cue graph view: Key, Energy and Style sliders** — The single
+  Drop/Peak slider is split into three, each with an on/off toggle.
+  Inactive dimensions show as a dash in the score columns.
+
 - **Mesh-cue graph view: key-scoring model toggle** — A new "Model"
   button in the graph controls row cycles between Krumhansl (continuous
   perceptual correlations, default) and Camelot (DJ-curated categorical
@@ -142,6 +159,29 @@ All notable changes to Mesh are documented in this file.
 
 ### Changed
 
+- **Suggestions consider all playing decks** — A candidate must be
+  key-compatible with every active deck (falling back to any deck when
+  nothing passes), the key reward is the average over all decks, style
+  distance is measured to the combined sound of all decks, and stem
+  clashes use the worst deck. The "staying deck" switch at strong fader
+  positions is gone.
+
+- **Short volume kills no longer change suggestions** — A deck leaves the
+  active set only when it stops, loads another track, or stays silent for
+  16 bars at the global BPM. Killing the only playing deck no longer jumps
+  to opener suggestions.
+
+- **Transition Reach applies to Energy and Style equally** — Tight / Medium
+  / Open now mean 10% / 20% / 30% of the library for both.
+
+- **Tracks without audio embeddings appear in suggestions** unless the
+  Style slot is assigned.
+
+- **MIDI learn asks for Suggestion Slot 1-3 once** under Global Controls
+  instead of Suggestion Energy per deck. The shipped Kontrol F1 mappings
+  drive slots 1 and 2. Old `deck.suggestion_energy` mappings drive slot 1
+  and log a warning.
+
 - **Calibration previews load much faster** — Each calibration question
   now decodes only the ~16 bars around the drop instead of the whole
   track. Previews start playing almost instantly.
@@ -174,6 +214,13 @@ All notable changes to Mesh are documented in this file.
 - **Default audio buffer size 512 → 1024 frames** (~21ms latency). Avoids
   underruns on PipeWire-ALSA bridge with concurrent streams on newer Intel
   ACE-style audio chips.
+
+### Removed
+
+- **Blend Mode setting** — It had no effect on suggestion scoring. Config
+  files that still contain it load without error.
+- **Co-play bonus in suggestion scores** — Play history is still recorded
+  and still highlights proven follow-up rows.
 
 ### Fixed
 

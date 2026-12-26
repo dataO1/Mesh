@@ -51,7 +51,8 @@ impl LoadSource {
 pub struct SuggestionContext {
     pub score: f32,
     pub reason_tags: Vec<(String, Option<String>)>,
-    pub energy_direction: f32,
+    /// Energy slot value at load time, or None when Energy is not assigned
+    pub energy_direction: Option<f32>,
 }
 
 // ============================================================================
@@ -191,7 +192,7 @@ impl HistoryManager {
             load_source: source.as_str().to_string(),
             suggestion_score: suggestion.map(|s| s.score),
             suggestion_tags_json,
-            suggestion_energy_dir: suggestion.map(|s| s.energy_direction),
+            suggestion_energy_dir: suggestion.and_then(|s| s.energy_direction),
         };
 
         self.write_to_all_bg(move |db| {
@@ -211,7 +212,7 @@ impl HistoryManager {
             load_source: source,
             suggestion_score: suggestion.map(|s| s.score),
             suggestion_tags_json: suggestion_tags_json_copy,
-            suggestion_energy_dir: suggestion.map(|s| s.energy_direction),
+            suggestion_energy_dir: suggestion.and_then(|s| s.energy_direction),
             play_started_at: None,
             play_start_sample: None,
             hot_cues_used: Vec::new(),

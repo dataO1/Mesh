@@ -109,7 +109,9 @@ impl ActionRegistry {
         actions.insert("side.browse_mode".to_string(), ActionInfo { deck_targetable: false, value_range: ControlRange::Unit });
         actions.insert("side.loop_size".to_string(), ActionInfo { deck_targetable: false, value_range: ControlRange::Unit });
 
-        // Suggestion energy direction (per-deck routed, controls global slider)
+        // Suggestion slot faders (global, param `slot: 0..=2`)
+        actions.insert("global.suggestion_slot".to_string(), ActionInfo { deck_targetable: false, value_range: ControlRange::Unit });
+        // Legacy: old mappings send this; treated as suggestion slot 1
         actions.insert("deck.suggestion_energy".to_string(), ActionInfo { deck_targetable: true, value_range: ControlRange::Unit });
 
         Self { actions }
@@ -846,13 +848,16 @@ impl MappingEngine {
                 })
             }
 
-            // Suggestion energy direction (per-deck routed, controls global slider)
+            // Suggestion slot faders (global)
+            "global.suggestion_slot" => {
+                let slot = mapping.params.get("slot").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let normalized = self.extract_continuous_value(event, action, mapping, None);
+                normalized.map(|value| MidiMessage::Global(GlobalAction::SetSuggestionSlot { slot, value }))
+            }
+            // Legacy action from old mappings: drives suggestion slot 1
             "deck.suggestion_energy" => {
                 let normalized = self.extract_continuous_value(event, action, mapping, None);
-                normalized.map(|v| MidiMessage::Deck {
-                    deck,
-                    action: DeckAction::SetSuggestionEnergy(v),
-                })
+                normalized.map(|value| MidiMessage::Global(GlobalAction::SetSuggestionSlot { slot: 0, value }))
             }
 
             // Global actions
@@ -1107,8 +1112,12 @@ pub fn learn_mode_dispatch(
         "global.settings_toggle" => {
             if is_press { Some(MidiMessage::Global(GlobalAction::SettingsToggle)) } else { None }
         }
+        "global.suggestion_slot" => {
+            Some(MidiMessage::Global(GlobalAction::SetSuggestionSlot { slot: get_param(), value: normalized }))
+        }
+        // Legacy action from old mappings: drives suggestion slot 1
         "deck.suggestion_energy" => {
-            Some(MidiMessage::Deck { deck, action: DeckAction::SetSuggestionEnergy(normalized) })
+            Some(MidiMessage::Global(GlobalAction::SetSuggestionSlot { slot: 0, value: normalized }))
         }
 
         _ => None,
@@ -1131,5 +1140,38 @@ mod tests {
 
         let filter = registry.get("mixer.filter").unwrap();
         assert_eq!(filter.value_range, ControlRange::Bipolar);
+    }
+
+    #[test]
+    fn test_suggestion_slot_dispatch() {
+        use crate::config::HardwareType;
+        let msg = learn_mode_dispatch("global.suggestion_slot", 0, 127, HardwareType::Fader, Some("slot"), Some(2));
+        assert!(matches!(
+            msg,
+            Some(MidiMessage::Global(GlobalAction::SetSuggestionSlot { slot: 2, value })) if (value - 1.0).abs() < 1e-6
+        ));
+    }
+
+    #[test]
+    fn test_legacy_suggestion_energy_drives_slot_one() {
+        use crate::config::HardwareType;
+        let msg = learn_mode_dispatch("deck.suggestion_energy", 1, 0, HardwareType::Fader, None, None);
+        assert!(matches!(
+            msg,
+            Some(MidiMessage::Global(GlobalAction::SetSuggestionSlot { slot: 0, value })) if value == 0.0
+        ));
+        assert!(ActionRegistry::new().get("deck.suggestion_energy").is_some());
+    }
+
+    #[test]
+    fn test_shipped_config_loads_with_suggestion_slots() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/midi.yaml");
+        let config = crate::config::load_midi_config(&path);
+        let slots: Vec<u64> = config.devices.iter()
+            .flat_map(|d| d.mappings.iter())
+            .filter(|m| m.action == "global.suggestion_slot")
+            .filter_map(|m| m.params.get("slot").and_then(|v| v.as_u64()))
+            .collect();
+        assert_eq!(slots, vec![0, 1]);
     }
 }

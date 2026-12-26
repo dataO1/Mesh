@@ -12,9 +12,16 @@ use crate::ui::mixer_view::MixerMessage;
 pub fn handle(app: &mut MeshApp, mixer_msg: MixerMessage) -> Task<Message> {
     use MixerMessage::*;
 
-    // Detect volume 0↔nonzero threshold crossing before updating state
-    let seed_changed = matches!(&mixer_msg, SetChannelVolume(deck, volume)
-        if (app.mixer_view.channel_volume(*deck) > 0.0) != (*volume > 0.0));
+    // Detect volume 0↔nonzero threshold crossing before updating state:
+    // (deck, now silent)
+    let crossing = match &mixer_msg {
+        SetChannelVolume(deck, volume)
+            if (app.mixer_view.channel_volume(*deck) > 0.0) != (*volume > 0.0) =>
+        {
+            Some((*deck, *volume <= 0.0))
+        }
+        _ => None,
+    };
 
     // Send mixer commands to audio engine via domain
     match &mixer_msg {
@@ -52,9 +59,11 @@ pub fn handle(app: &mut MeshApp, mixer_msg: MixerMessage) -> Task<Message> {
     // Always update local UI state
     app.mixer_view.handle_local_message(mixer_msg);
 
-    if seed_changed {
-        Task::done(Message::ScheduleSuggestionRefresh)
-    } else {
-        Task::none()
+    match crossing {
+        Some((deck, silent)) => Task::batch([
+            super::browser::note_seed_volume(app, deck, silent),
+            Task::done(Message::ScheduleSuggestionRefresh),
+        ]),
+        None => Task::none(),
     }
 }

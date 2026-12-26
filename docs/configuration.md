@@ -74,6 +74,18 @@ These options appear only when Mesh is running on a NixOS-based embedded device.
 |---------|-------------|
 | Key Scoring Model | **Camelot** -- the classic DJ key wheel used in most DJ software. **Krumhansl** -- a perceptual music psychology model that measures tonal similarity. This affects the smart suggestion ranking and the harmonic compatibility indicators throughout the interface. |
 
+### Suggestions
+
+| Setting | Description |
+|---------|-------------|
+| Playlist Split | Show up to 15 results from the selected playlist plus global results, or one list from any playlist. |
+| Slot 1 / Slot 2 / Slot 3 | What each suggestion slot steers: **Off**, **Key**, **Energy** or **Style**. Defaults: Key, Energy, Off. Choosing a dimension another slot already has swaps the two slots. Unassigned dimensions are not scored. Stored as `suggestion_slots` in `player-config.yaml`. |
+| Transition Reach | How far the Energy and Style slots reach at the fader ends. **Tight** 10%, **Medium** 20%, **Open** 30% of the library. |
+| Key Filter | **Strict** -- only compatible keys. **Relaxed** -- also semitone and cross-key moves. **Off** -- no harmonic filter. |
+| Stem Complement | Penalise candidates whose vocals or melodies clash with the playing decks. |
+
+The former **Blend Mode** setting was removed. Config files that still contain `suggestion_blend_mode` load without error. See [Smart Suggestions](smart-suggestions.md).
+
 ### Loudness
 
 | Setting | Description |

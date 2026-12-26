@@ -167,8 +167,6 @@ pub struct CollectionState {
     pub graph_key_scoring_model_index: usize,
     /// PCA whitening alpha: 0.0 = off, 1.0 = full whitening
     pub pca_whitening_alpha: f32,
-    /// Dynamic community thresholds for suggestion scoring
-    pub community_thresholds: Option<mesh_core::graph_compute::CommunityThresholds>,
     /// Suggestion tracks for graph left panel (populated on seed select)
     pub graph_suggestion_rows: Vec<TrackRow<NodeId>>,
     /// Table state for the graph suggestion list
@@ -303,7 +301,6 @@ impl Default for CollectionState {
             graph_key_filter_index: 0, // Strict by default
             graph_key_scoring_model_index: 0, // Krumhansl by default
             pca_whitening_alpha: 0.0,
-            community_thresholds: None,
             graph_suggestion_rows: Vec::new(),
             graph_table_state: {
                 let mut ts = mesh_widgets::TrackTableState::new();

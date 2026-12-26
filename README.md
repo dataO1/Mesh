@@ -49,7 +49,7 @@ Most DJ software treats stems as an afterthought — mute or solo, maybe a basic
 
 **ML-powered library** — During import, neural networks classify genre (400 Discogs categories), detect vocal presence (96% accuracy), and extract audio fingerprints for similarity search. Beat detection uses the [Beat This!](https://github.com/CPJKU/beat_this) model (ISMIR 2024) — eliminates half-tempo errors common with DnB and fast tempos.
 
-**Smart track suggestions** — Recommendations based on audio fingerprint similarity, harmonic compatibility, BPM proximity, and perceptual arousal. An energy direction fader steers suggestions toward higher or lower energy. Two key matching algorithms: classic Camelot wheel or [Krumhansl](https://en.wikipedia.org/wiki/Carol_L._Krumhansl) perceptual model. All processing is local — no cloud, no subscription.
+**Smart track suggestions** — Recommendations based on key, energy and audio style. Three configurable slots, each steered by a fader or hardware control, decide which of these count and in which direction. Two key matching algorithms: classic Camelot wheel or [Krumhansl](https://en.wikipedia.org/wiki/Carol_L._Krumhansl) perceptual model. All processing is local — no cloud, no subscription.
 
 **Stem linking** — Prepare mashups by linking stems across tracks. Vocals from track A over instrumentals of track B, pre-aligned and time-stretched. Links persist in your library for instant recall during performance.
 
@@ -169,7 +169,7 @@ Launch **mesh-player**, browse your collection, and load tracks onto the 4 decks
 | Loop | Quantized loops from 1/8 beat to 256 beats |
 | Hot cues | 8 instant-jump points per track |
 | Slicer | Real-time stem slice resequencing |
-| Suggestions | AI track recommendations with energy direction control |
+| Suggestions | Track recommendations steered by three slots (Key, Energy, Style) |
 
 ---
 
@@ -245,13 +245,12 @@ See [docs/effects.md](docs/effects.md) for details on creating PD patches, CLAP 
 
 Toggle suggestions in the collection browser to get track recommendations based on what's currently playing.
 
-**Scoring factors:**
-- Audio fingerprint similarity (HNSW vector search on 16-dimensional audio features)
-- Harmonic key compatibility (Camelot wheel or Krumhansl perceptual model)
-- BPM proximity
-- Energy direction alignment (arousal, danceability, genre-normalized aggression)
+**Suggestion slots** — Assign up to three dimensions in Settings > Suggestions, each steered by a slider in the browser header or a mapped hardware control:
+- **Key** — falls / same key / rises (Camelot wheel or Krumhansl perceptual model)
+- **Energy** — calmer / same energy / harder (stored intensity score)
+- **Style** — most similar / somewhat different / most different (audio embedding distance)
 
-**Energy direction fader** — Steer suggestions toward higher-energy or cooler tracks. At center, audio similarity dominates for safe harmonic matches. At extremes, energy-aware scoring takes over with relaxed harmonic filtering, rewarding bolder key transitions.
+Only assigned dimensions are scored. Tempo is not scored, since mesh time-stretches. A small random offset, redrawn when the playing tracks change, varies tracks with similar scores. Short volume kills don't change the list: a deck only drops out after 16 bars of silence.
 
 **Key scoring models** (selectable in Settings):
 - **Camelot** — Classic DJ wheel with hand-tuned transition scores
@@ -289,7 +288,7 @@ Detailed guides for each area of mesh:
 | **[Collection & Import](docs/collection.md)** | Folder structure, import workflows, USB export/sync, database, set recordings |
 | **[MIDI Controllers](docs/midi-controllers.md)** | Learn wizard, deck layers, LED feedback, shift modes, compact 4-deck mapping |
 | **[Effects System](docs/effects.md)** | Multiband container, CLAP plugins, Pure Data patches, RAVE neural effects, presets |
-| **[Smart Suggestions](docs/smart-suggestions.md)** | Scoring pipeline, energy fader, key matching, transition types, reason tags |
+| **[Smart Suggestions](docs/smart-suggestions.md)** | Suggestion slots, scoring, key matching, transition types, reason tags |
 | **[Intensity Scoring Research](docs/intensity-scoring-research.md)** | How intensity scoring works, model evolution, verification methodology |
 | **[Configuration](docs/configuration.md)** | All settings (player & cue), themes, audio device setup, CLI arguments |
 | **[Embedded Standalone](docs/embedded.md)** | Orange Pi hardware, DAC wiring, SD image, WiFi, OTA updates, troubleshooting |

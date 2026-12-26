@@ -129,7 +129,6 @@ The tree contains the following sections. Per-deck sections repeat once per phys
 | Beat Jump Forward | Button | Jump forward by the current beat jump size |
 | Slip Mode | Button | Enable slip -- playback continues underneath loops and scratches |
 | Key Match | Button | Transpose this deck's pitch to match the master deck |
-| Suggestion Energy | Knob | Bias track suggestions toward higher or lower energy |
 | Browser Toggle | Button | Toggle the track browser on this side |
 | Deck Load | Button | Load the selected browser track into this deck |
 
@@ -187,7 +186,10 @@ FX macros follow layers -- when you switch layers, the macros control the newly 
 | Cue Volume | Knob | Headphone output level |
 | Cue Mix | Knob | Balance between cue (preview) and master in headphones |
 | BPM | Knob | Adjust the global tempo |
+| Suggestion Slot 1 / 2 / 3 | Knob or Fader | Steer suggestions with the dimension assigned to that slot in Settings > Suggestions (Key, Energy or Style). Asked once each, not per deck |
 | Settings Button | Button | Open or close the settings panel |
+
+Suggestion slots map to the action `global.suggestion_slot` with a `slot` parameter (`0`, `1` or `2`). Mappings from older versions that use `deck.suggestion_energy` still work and drive Slot 1; mesh logs a warning asking you to remap them. See [Smart Suggestions](smart-suggestions.md).
 
 ### Phase 4: Review
 

@@ -1,114 +1,125 @@
 //! Query orchestration for the smart suggestion engine.
 //!
-//! Contains the main `query_suggestions()` function that coordinates HNSW search,
-//! multi-factor scoring, harmonic filtering, and result ranking.
+//! `query_suggestions()` loads seeds and candidates from the database sources,
+//! builds per-candidate features, and hands them to [`rank_candidates`], the
+//! pure scoring core. Only dimensions assigned to a slot are scored.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use crate::db::{DatabaseService, Track};
 use crate::music::MusicalKey;
-use super::config::KeyScoringModel;
+use super::config::{KeyScoringModel, SuggestionDimension, SUGGESTION_SLOT_COUNT};
 use super::scoring::*;
 
+/// Amplitude of the per-track random offset added to the ranking value.
+/// Tracks whose scores differ by less than about twice this value can trade
+/// places between rolls; a clearly better match still wins.
+pub const SIMILAR_SCORE_SPREAD: f32 = 0.15;
+
 /// Scoring configuration passed into `query_suggestions`.
-/// Groups the user-adjustable algorithm parameters so the function signature stays clean.
 #[derive(Debug, Clone, Copy)]
 pub struct SuggestionConfig {
-    /// Crossover threshold [0, 1]: how far the intent slider must move from center
-    /// before the vector component flips from similarity to dissimilarity.
-    /// Lower = switches to transition mode earlier. See `SuggestionBlendMode`.
-    pub blend_crossover: f32,
-    /// Minimum `base_score(TransitionType)` required to enter scoring (key filter layer 1).
+    /// Minimum `base_score(TransitionType)` a candidate needs against every
+    /// active deck to enter scoring.
     pub harmonic_floor: f32,
-    /// Minimum energy-blended key score required (key filter layer 2).
-    pub blended_threshold: f32,
-    /// Key strictness preset (Strict / Relaxed / Off). In addition to controlling
-    /// the harmonic_floor filter, this also controls how far the key-ring focal
-    /// point reaches at full slider: Strict → EnergyBoost zone, Relaxed/Off →
-    /// SemitoneUp zone.
+    /// Key strictness preset (Strict / Relaxed / Off). Also controls where the
+    /// key-ring focal point lands at the fader ends.
     pub key_filter: super::config::SuggestionKeyFilter,
     /// Enable stem complement penalty (clashing vocals/lead reduce score).
     pub stem_complement: bool,
-    /// Target distance for the transition bell curve at extreme slider.
-    pub transition_target: f32,
-    /// Width (2σ²) of the transition bell curve.
-    pub transition_width: f32,
-    /// Custom weights [similarity, key, intensity]. If None, uses defaults (0.40, 0.25, 0.35).
+    /// Energy and Style reach from fader middle to either end, in library rank.
+    pub reach: f32,
+    /// Custom weights [style, key, energy]. If None, all equal.
+    /// Weights of inactive dimensions are ignored.
     pub custom_weights: Option<[f32; 3]>,
-    /// Target intensity shift at full peak/drop (percentile-rank delta from seed).
-    /// Derived from SuggestionTransitionReach: Tight=0.15, Medium=0.30, Open=0.50.
-    pub intensity_reach: f32,
     /// PCA whitening alpha: 0.0 = off (default), 1.0 = full whitening.
-    /// Equalizes per-component variance so subtle PCA dimensions contribute equally.
     pub pca_whitening_alpha: f32,
 }
 
 impl SuggestionConfig {
-    /// Build a SuggestionConfig from the suggestion config enum values.
+    /// Build a SuggestionConfig from the suggestion settings.
     pub fn from_display(
-        blend_mode: super::config::SuggestionBlendMode,
         key_filter: super::config::SuggestionKeyFilter,
         stem_complement: bool,
         transition_reach: super::config::SuggestionTransitionReach,
-        community_thresholds: Option<&crate::graph_compute::CommunityThresholds>,
     ) -> Self {
-        let (harmonic_floor, blended_threshold) = key_filter.thresholds();
         Self {
-            blend_crossover: blend_mode.crossover(),
-            harmonic_floor,
-            blended_threshold,
+            harmonic_floor: key_filter.harmonic_floor(),
             key_filter,
             stem_complement,
-            transition_target: transition_reach.target_distance(community_thresholds),
-            transition_width: transition_reach.bell_width(community_thresholds),
+            reach: transition_reach.reach(),
             custom_weights: None,
-            intensity_reach: transition_reach.intensity_reach(),
             pca_whitening_alpha: 0.0,
         }
+    }
+}
+
+/// Fader biases (-1..=1) of the assigned dimensions. `None` = not assigned.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DimensionBiases {
+    pub key: Option<f32>,
+    pub energy: Option<f32>,
+    pub style: Option<f32>,
+}
+
+impl DimensionBiases {
+    /// Build from slot assignments and slot fader values (0..=1).
+    pub fn from_slots(
+        slots: &[SuggestionDimension; SUGGESTION_SLOT_COUNT],
+        values: &[f32; SUGGESTION_SLOT_COUNT],
+    ) -> Self {
+        let mut b = Self::default();
+        for (dim, &v) in slots.iter().zip(values.iter()) {
+            let bias = Some(((v - 0.5) * 2.0).clamp(-1.0, 1.0));
+            match dim {
+                SuggestionDimension::Key => b.key = bias,
+                SuggestionDimension::Energy => b.energy = bias,
+                SuggestionDimension::Style => b.style = bias,
+                SuggestionDimension::Off => {}
+            }
+        }
+        b
     }
 }
 
 /// Per-component score breakdown for a suggested track.
 ///
 /// Populated when `emit_components: true` (graph view / inspection).
-/// `None` on the hot path (player) to avoid allocation overhead.
+/// Inactive dimensions are `None`.
 #[derive(Debug, Clone)]
 pub struct ComponentScores {
-    /// Raw PCA-128 cosine distance [0, max_pool]
-    pub hnsw_distance: f32,
-    /// Goldilocks-transformed value fed into the composite score
-    pub hnsw_component: f32,
-    /// Best energy-blended key score across seeds [0, 1] (1 = perfect)
-    pub key_score: f32,
-    /// Key direction penalty [0, 1] (0 = aligned with fader)
-    pub key_direction: f32,
-    /// Intensity penalty [0, 1]
-    pub intensity_penalty: f32,
-    /// Time-decayed co-play weight [0, 1]
+    /// Percentile-rank style distance to the seed blend [0, 1]
+    pub style_distance: Option<f32>,
+    /// Style reward [0, 1]
+    pub style_reward: Option<f32>,
+    /// Key reward averaged over active decks [0, 1]
+    pub key_reward: Option<f32>,
+    /// Energy reward [0, 1]
+    pub energy_reward: Option<f32>,
+    /// Time-decayed co-play weight [0, 1] (display only, not scored)
     pub coplay_score: f32,
-    /// Vocal stem complement [0, 1] (1 = complementary)
+    /// Vocal stem complement [0, 1] (1 = complementary), worst deck
     pub vocal_complement: f32,
-    /// Other stem complement [0, 1]
+    /// Other stem complement [0, 1], worst deck
     pub other_complement: f32,
-    /// Classified transition type for this candidate
+    /// Transition type against the deck with the lowest key reward
     pub transition_type: TransitionType,
-    // ─── Aggregator internals (populated when emit_components=true) ───
-    /// Floor-subtracted similarity component (input to geometric mean)
-    pub v_adj: f32,
-    /// Floor-subtracted key component
-    pub k_adj: f32,
-    /// Floor-subtracted aggression component
-    pub i_adj: f32,
-    /// Weighted geometric mean of (v_adj, k_adj, i_adj) — pre balance gate
+    /// Floor-subtracted components (inputs to the geometric mean)
+    pub style_adj: Option<f32>,
+    pub key_adj: Option<f32>,
+    pub energy_adj: Option<f32>,
+    /// Weighted geometric mean over active components — pre balance gate
     pub geo_mean: f32,
-    /// Min of (v_adj, k_adj, i_adj) — drives the balance gate
+    /// Min of active adjusted components — drives the balance gate
     pub min_adj: f32,
     /// Balance gate scale factor applied on top of geo_mean
     pub balance_scale: f32,
+    /// Random offset added for ranking
+    pub offset: f32,
 }
 
-/// A suggested track with its computed score (lower = better match)
+/// A suggested track with its computed score (higher = better match)
 #[derive(Debug, Clone)]
 pub struct SuggestedTrack {
     pub track: Track,
@@ -125,11 +136,9 @@ pub struct SuggestedTrack {
 
 /// Pre-filter for the candidate pool when scoring suggestions.
 ///
-/// Used by the playlist-split feature: instead of post-filtering a single
-/// global ranking into "playlist members" vs "everything else" (which loses
-/// playlist tracks that don't beat the global top-N), the caller runs two
-/// separate queries with `Include` and `Exclude` filters so each list shows
-/// the best of its own restricted candidate set.
+/// Used by the playlist-split feature: the caller runs two separate queries
+/// with `Include` and `Exclude` filters so each list shows the best of its
+/// own restricted candidate set.
 pub enum CandidateFilter<'a> {
     /// Score only tracks whose absolute path is in this set.
     Include(&'a HashSet<String>),
@@ -149,8 +158,6 @@ impl<'a> CandidateFilter<'a> {
 /// A database source for suggestion queries.
 ///
 /// Each source represents a separate track library (local collection or USB device).
-/// Seeds are resolved per-source, and HNSW vector search runs across all sources
-/// to find the best matches regardless of which library they're in.
 pub struct DbSource {
     pub db: Arc<DatabaseService>,
     pub collection_root: PathBuf,
@@ -160,11 +167,6 @@ pub struct DbSource {
 
 /// Result of a split suggestion query separating playlist-local from global results.
 #[derive(Debug)]
-///
-/// When a playlist is selected in the browser, the top section shows tracks that
-/// exist in that playlist (scored identically to global results), and the bottom
-/// section shows global cross-collection candidates. When no playlist is selected,
-/// all results land in `global_suggestions` and `playlist_suggestions` is empty.
 pub struct SplitSuggestions {
     /// Tracks found within the currently selected playlist/folder (shown first, no tint)
     pub playlist_suggestions: Vec<SuggestedTrack>,
@@ -172,45 +174,310 @@ pub struct SplitSuggestions {
     pub global_suggestions: Vec<SuggestedTrack>,
 }
 
-/// Query the database for track suggestions based on loaded deck seeds.
+// ════════════════════════════════════════════════════════════════════════════
+// Random offset
+// ════════════════════════════════════════════════════════════════════════════
+
+/// Lower-case "artist\0title" key used for deduplication and the random offset.
+pub fn track_key(track: &Track) -> String {
+    let artist = track.artist.as_deref().unwrap_or("").to_lowercase();
+    let title = track.title.to_lowercase();
+    format!("{}\x00{}", artist, title)
+}
+
+/// Fixed hash of (roll, track key) mapped to -1.0..=1.0.
+/// FNV-1a over the bytes, finished with SplitMix64.
+pub fn roll_unit(roll: u64, track_key: &str) -> f32 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut h = FNV_OFFSET;
+    for b in roll.to_le_bytes().iter().chain(track_key.as_bytes()) {
+        h ^= *b as u64;
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    // SplitMix64 finish
+    h = h.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 31;
+    let unit = (h >> 11) as f64 / ((1u64 << 53) - 1) as f64; // 0..=1
+    (unit * 2.0 - 1.0) as f32
+}
+
+/// Ranking offset for a track: `SIMILAR_SCORE_SPREAD * u`, or 0 without a roll.
+pub fn roll_offset(roll: Option<u64>, track_key: &str) -> f32 {
+    roll.map_or(0.0, |r| SIMILAR_SCORE_SPREAD * roll_unit(r, track_key))
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// Pure scoring core
+// ════════════════════════════════════════════════════════════════════════════
+
+/// Neutral stem densities (vocals, drums, bass, other) when none are stored.
+const NEUTRAL_STEMS: (f32, f32, f32, f32) = (0.5, 0.4, 0.1, 0.2);
+
+/// Seed-side inputs for [`rank_candidates`]. One entry per active deck.
+#[derive(Debug, Clone)]
+pub struct SeedFeatures {
+    pub key: Option<MusicalKey>,
+    pub stems: Option<(f32, f32, f32, f32)>,
+}
+
+/// Candidate-side inputs for [`rank_candidates`].
+#[derive(Debug, Clone)]
+pub struct CandidateFeatures {
+    pub key: Option<MusicalKey>,
+    /// Library-ranked intensity [0, 1]; 0.5 when unknown
+    pub energy: f32,
+    /// Library-ranked style distance to the seed blend [0, 1]
+    pub style_distance: Option<f32>,
+    pub stems: Option<(f32, f32, f32, f32)>,
+    /// Tracks from the selected playlist get a 50% lower key floor
+    pub preferred: bool,
+    /// Lower-case artist/title key (random offset)
+    pub track_key: String,
+    /// Stable tie-break key (track key + path)
+    pub tie_key: String,
+}
+
+/// Result of scoring one candidate.
+#[derive(Debug, Clone)]
+pub struct CandidateScore {
+    /// Index into the candidate slice
+    pub index: usize,
+    /// Score before offset (may be outside 0..1)
+    pub base: f32,
+    /// `base + offset`, the value the list is sorted by
+    pub rank_value: f32,
+    pub components: ComponentScores,
+}
+
+/// Which dimensions are scored for one query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveDimensions {
+    pub key: bool,
+    pub energy: bool,
+    pub style: bool,
+}
+
+impl ActiveDimensions {
+    pub fn any(&self) -> bool { self.key || self.energy || self.style }
+}
+
+/// Decide which assigned dimensions can be scored.
+/// Key needs at least one seed key; Style needs a seed blend vector.
+pub fn active_dimensions(biases: &DimensionBiases, any_seed_key: bool, style_available: bool) -> ActiveDimensions {
+    ActiveDimensions {
+        key: biases.key.is_some() && any_seed_key,
+        energy: biases.energy.is_some(),
+        style: biases.style.is_some() && style_available,
+    }
+}
+
+const EPS: f32 = 0.05;
+const BALANCE_THRESHOLD: f32 = 0.4;
+const STYLE_FLOOR: f32 = 0.20;
+const KEY_FLOOR: f32 = 0.20;
+const ENERGY_FLOOR: f32 = 0.25;
+const W_VOCAL_PEN: f32 = 0.08;
+const W_OTHER_PEN: f32 = 0.05;
+/// Key reward for a candidate without a key (only reachable with Key Filter Off).
+const UNKEYED_KEY_REWARD: f32 = 0.3;
+
+fn floor_sub(x: f32, floor: f32) -> f32 {
+    ((x - floor + EPS).max(0.0) / (1.0 - floor + EPS)).clamp(0.0, 1.0)
+}
+
+/// Score and sort candidates. Pure: no database access.
+///
+/// - Key filter: a candidate must pass the harmonic floor against every seed
+///   that has a key. If nobody passes, falls back to passing against at least one.
+/// - Only `active` dimensions enter the geometric mean, weights and balance gate.
+/// - With no active dimension the order is decided by the roll alone.
+/// - Sorted by `rank_value` descending, ties broken by `tie_key`.
+#[allow(clippy::too_many_arguments)]
+pub fn rank_candidates(
+    seeds: &[SeedFeatures],
+    seed_energy: f32,
+    candidates: &[CandidateFeatures],
+    biases: &DimensionBiases,
+    active: ActiveDimensions,
+    config: &SuggestionConfig,
+    model: KeyScoringModel,
+    roll: Option<u64>,
+) -> Vec<CandidateScore> {
+    let seed_keys: Vec<MusicalKey> = seeds.iter().filter_map(|s| s.key).collect();
+    let key_bias = biases.key.unwrap_or(0.0);
+    let energy_bias = biases.energy.unwrap_or(0.0);
+    let style_bias = biases.style.unwrap_or(0.0);
+
+    // ── Key filter ──
+    let passes = |c: &CandidateFeatures, require_all: bool| -> bool {
+        if seed_keys.is_empty() { return true; }
+        let floor = if c.preferred { config.harmonic_floor * 0.5 } else { config.harmonic_floor };
+        let ok = |sk: &MusicalKey| {
+            let tt = match c.key {
+                Some(ck) => classify_transition(sk, &ck),
+                None => TransitionType::FarStep(6),
+            };
+            base_score(tt) >= floor
+        };
+        if require_all { seed_keys.iter().all(ok) } else { seed_keys.iter().any(ok) }
+    };
+    let mut allowed: Vec<usize> = (0..candidates.len())
+        .filter(|&i| passes(&candidates[i], true))
+        .collect();
+    if allowed.is_empty() && seed_keys.len() > 1 {
+        allowed = (0..candidates.len()).filter(|&i| passes(&candidates[i], false)).collect();
+        if !allowed.is_empty() {
+            log::info!(
+                "[SUGGESTIONS] No candidate is key-compatible with all {} decks — falling back to any deck ({} candidates)",
+                seed_keys.len(), allowed.len(),
+            );
+        }
+    }
+
+    // ── Weights over active dimensions ──
+    let (ws, wk, we) = match config.custom_weights {
+        Some([s, k, e]) => (s, k, e),
+        None => (1.0, 1.0, 1.0),
+    };
+    let weight_sum = (if active.style { ws } else { 0.0 })
+        + (if active.key { wk } else { 0.0 })
+        + (if active.energy { we } else { 0.0 });
+
+    let seed_stems: Vec<(f32, f32, f32, f32)> = seeds.iter()
+        .map(|s| s.stems.unwrap_or(NEUTRAL_STEMS))
+        .collect();
+
+    let mut out: Vec<CandidateScore> = allowed.into_iter().filter_map(|i| {
+        let c = &candidates[i];
+        if active.style && c.style_distance.is_none() { return None; }
+
+        // Key: average reward over decks with a key; tag = deck with the lowest reward.
+        let (key_reward_avg, tag_tt) = match c.key {
+            Some(ck) if !seed_keys.is_empty() => {
+                let mut sum = 0.0;
+                let mut worst: Option<(f32, TransitionType)> = None;
+                for sk in &seed_keys {
+                    let r = key_ring_reward(sk, &ck, key_bias, model, config.key_filter);
+                    sum += r;
+                    let tt = classify_transition(sk, &ck);
+                    if worst.map_or(true, |(w, _)| r < w) { worst = Some((r, tt)); }
+                }
+                (sum / seed_keys.len() as f32, worst.map(|w| w.1).unwrap_or(TransitionType::FarStep(6)))
+            }
+            _ => (UNKEYED_KEY_REWARD, TransitionType::FarStep(6)),
+        };
+        let key_reward = active.key.then_some(key_reward_avg);
+        let energy_reward = active.energy
+            .then(|| aggression_reward(c.energy, seed_energy, energy_bias, config.reach));
+        let style_reward = if active.style {
+            c.style_distance.map(|d| similarity_reward(d, style_target(config.reach, style_bias)))
+        } else {
+            None
+        };
+
+        let style_adj = style_reward.map(|r| floor_sub(r, STYLE_FLOOR));
+        let key_adj = key_reward.map(|r| floor_sub(r, KEY_FLOOR));
+        let energy_adj = energy_reward.map(|r| floor_sub(r, ENERGY_FLOOR));
+
+        // Stem clash: highest clash over all decks, separately per stem.
+        let cand_stems = c.stems.unwrap_or(NEUTRAL_STEMS);
+        let (mut vocal_comp, mut other_comp) = (1.0f32, 1.0f32);
+        for s in &seed_stems {
+            vocal_comp = vocal_comp.min(stem_complement_component(s.0, cand_stems.0));
+            other_comp = other_comp.min(stem_complement_component(s.3, cand_stems.3));
+        }
+        if seed_stems.is_empty() {
+            vocal_comp = stem_complement_component(NEUTRAL_STEMS.0, cand_stems.0);
+            other_comp = stem_complement_component(NEUTRAL_STEMS.3, cand_stems.3);
+        }
+
+        let offset = roll_offset(roll, &c.track_key);
+
+        let (geo, min_adj, balance_scale, base) = if active.any() && weight_sum > 0.0 {
+            let terms = [(style_adj, ws), (key_adj, wk), (energy_adj, we)];
+            let mut geo = 1.0f32;
+            let mut min_adj = f32::MAX;
+            for (adj, w) in terms {
+                if let Some(a) = adj {
+                    geo *= a.max(1e-6).powf(w / weight_sum);
+                    min_adj = min_adj.min(a);
+                }
+            }
+            let balance_scale = 0.7 + 0.3 * (min_adj / BALANCE_THRESHOLD).clamp(0.0, 1.0);
+            let stem_penalty = if config.stem_complement {
+                W_VOCAL_PEN * (1.0 - vocal_comp) + W_OTHER_PEN * (1.0 - other_comp)
+            } else {
+                0.0
+            };
+            (geo, min_adj, balance_scale, geo * balance_scale - stem_penalty)
+        } else {
+            // All slots off (or nothing scorable): the roll alone decides.
+            (0.0, 0.0, 0.0, 0.0)
+        };
+
+        Some(CandidateScore {
+            index: i,
+            base,
+            rank_value: base + offset,
+            components: ComponentScores {
+                style_distance: if active.style { c.style_distance } else { None },
+                style_reward,
+                key_reward,
+                energy_reward,
+                coplay_score: 0.0,
+                vocal_complement: vocal_comp,
+                other_complement: other_comp,
+                transition_type: tag_tt,
+                style_adj,
+                key_adj,
+                energy_adj,
+                geo_mean: geo,
+                min_adj,
+                balance_scale,
+                offset,
+            },
+        })
+    }).collect();
+
+    out.sort_by(|a, b| {
+        b.rank_value.partial_cmp(&a.rank_value)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| candidates[a.index].tie_key.cmp(&candidates[b.index].tie_key))
+    });
+    out
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// Database pipeline
+// ════════════════════════════════════════════════════════════════════════════
+
+/// Query the database for track suggestions based on the active deck seeds.
 ///
 /// This runs on a background thread via `Task::perform()`.
 ///
-/// # Algorithm
-/// 1. Resolve each seed path to a track ID
-/// 2. For each seed, find similar tracks via HNSW index
-/// 3. Merge results keeping the best (minimum) distance per candidate
-/// 4. Score using unified formula: hnsw_blend + key + key_dir + bpm + energy signals
-///    The HNSW component is normalised within the pool and flips direction with the fader:
-///    centre → rewards similarity, extreme → rewards spectral diversity.
-/// 5. Filter by fixed harmonic threshold (0.50) — the energy-blended key score is
-///    naturally energy-direction-aware so no adaptive relaxation is needed
-/// 6. Sort and return the top results
+/// - `biases`: fader biases of the assigned dimensions; unassigned ones are not scored.
+/// - `roll`: random offset seed; `None` = no offset (plain scores).
+/// - With no seeds, falls back to opener mode.
 ///
 /// When `emit_components` is true, each result includes a full `ComponentScores`
-/// breakdown for inspection/debugging (graph view). This adds minor allocation
-/// overhead so the player path passes `false`.
+/// breakdown (graph view).
+#[allow(clippy::too_many_arguments)]
 pub fn query_suggestions(
     sources: &[DbSource],
     seed_paths: Vec<String>,
-    energy_direction: f32,
+    biases: DimensionBiases,
+    roll: Option<u64>,
     key_scoring_model: KeyScoringModel,
     suggestion_config: SuggestionConfig,
     _per_seed_limit: usize,
     total_limit: usize,
     played_paths: &HashSet<String>,
-    // Tracks whose absolute path is in this set are treated as "preferred" —
-    // they receive a 50% more lenient key filter threshold so that user-curated
-    // playlist tracks appear even when their key relationship is less ideal.
+    // Tracks in this set get a 50% more lenient key filter threshold.
     preferred_paths: Option<&HashSet<String>>,
-    // Pre-computed blend vector for dual-deck mode (average of both seeds' PCA/ML embeddings,
-    // L2-normalised). When `Some`, the per-seed HNSW routing is skipped and a single
-    // vector query is issued per source instead.
-    blend_query_vec: Option<Vec<f64>>,
-    // Restrict candidate scoring to tracks whose absolute path is in this set
-    // (when `Some`) or exclude tracks in this set (when path-based and called
-    // for the global bucket; the caller decides which set to pass). When
-    // `None`, all candidates are scored.
+    // Restrict (Include) or exclude (Exclude) candidates by absolute path.
     candidate_filter: Option<CandidateFilter<'_>>,
     emit_components: bool,
 ) -> Result<Vec<SuggestedTrack>, String> {
@@ -220,12 +487,8 @@ pub fn query_suggestions(
 
     // Opener mode: no seeds playing → score candidates on-the-fly from intro quality
     if seed_paths.is_empty() {
-        return query_opener_suggestions(sources, energy_direction, total_limit, played_paths);
-    }
-
-    // Diagnostic: log track count per source
-    for (idx, source) in sources.iter().enumerate() {
-        log::debug!("[SUGGESTIONS] Source {} ({})", idx, source.name);
+        let energy_value = biases.energy.map(|b| (b + 1.0) / 2.0);
+        return query_opener_suggestions(sources, energy_value, total_limit, played_paths);
     }
 
     // Step 1: Resolve seed paths to tracks across all database sources.
@@ -263,265 +526,177 @@ pub fn query_suggestions(
         "[SUGGESTIONS] Resolved {}/{} seeds across {} sources",
         seed_tracks.len(), seed_paths.len(), sources.len()
     );
-    for (src_idx, track) in &seed_tracks {
-        log::debug!(
-            "[SUGGESTIONS]   seed: src={} id={:?} path={:?}",
-            sources[*src_idx].name, track.id, track.path
-        );
-    }
 
     if seed_tracks.is_empty() {
         log::debug!("[SUGGESTIONS] No seeds resolved in any DB — returning empty");
         return Ok(Vec::new());
     }
 
-    // Seed artist-titles for cross-DB deduplication (same track may exist in multiple DBs)
-    let seed_keys: HashSet<String> = seed_tracks
-        .iter()
-        .map(|(_, t)| {
-            let artist = t.artist.as_deref().unwrap_or("").to_lowercase();
-            let title = t.title.to_lowercase();
-            format!("{}\x00{}", artist, title)
-        })
+    let seed_keys_set: HashSet<String> = seed_tracks.iter().map(|(_, t)| track_key(t)).collect();
+    let seed_music_keys: Vec<Option<MusicalKey>> = seed_tracks.iter()
+        .map(|(_, t)| t.key.as_deref().and_then(MusicalKey::parse))
         .collect();
+    let any_seed_key = seed_music_keys.iter().any(|k| k.is_some());
 
-    // Step 2: Brute-force candidate selection via PCA cosine distance.
-    // Loads ALL tracks with PCA embeddings and computes exact distances.
-    // This replaces the HNSW approximate search — exact and scores every track.
-    let mut candidates: HashMap<(usize, i64), (Track, f32)> = HashMap::new();
-
-    // Build seed PCA vectors (for cosine distance computation)
-    let seed_pca_vecs: Vec<(usize, Vec<f32>)> = seed_tracks
-        .iter()
-        .filter_map(|(src_idx, track)| {
-            let id = track.id?;
-            let vec = sources[*src_idx].db.get_pca_embedding_raw(id).ok().flatten()?;
-            Some((*src_idx, vec))
-        })
-        .collect();
-
-    // If blend vector provided, use that instead of per-seed vectors.
-    let blend_pca: Option<Vec<f32>> = blend_query_vec.as_ref().map(|v| {
-        v.iter().map(|&x| x as f32).collect()
-    });
-
+    // Step 2: Style blend vector — averaged, L2-normalised PCA vector of all
+    // seeds, each read from its own source. Only built when Style is assigned.
     let whiten_alpha = suggestion_config.pca_whitening_alpha;
-
-    // PCA whitening: precompute per-component scaling factors from first source's library.
-    // Applied on-the-fly to each vector during distance computation.
-    let whiten_scales: Option<Vec<f32>> = if whiten_alpha > 1e-6 {
-        // Load the first source's PCA to compute stds (library-wide statistics)
-        let lib_pca: Vec<Vec<f32>> = sources.first()
-            .and_then(|s| s.db.get_all_pca_with_tracks().ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, v)| v)
+    let mut whiten_scales: Option<Vec<f32>> = None;
+    let mut blend: Option<Vec<f32>> = None;
+    if biases.style.is_some() {
+        if whiten_alpha > 1e-6 {
+            let lib_pca: Vec<Vec<f32>> = sources.first()
+                .and_then(|s| s.db.get_all_pca_with_tracks().ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect();
+            if lib_pca.len() > 10 {
+                let dim = lib_pca[0].len();
+                let n = lib_pca.len() as f32;
+                let mut means = vec![0.0f32; dim];
+                for v in &lib_pca { for (k, &val) in v.iter().enumerate() { means[k] += val; } }
+                for m in &mut means { *m /= n; }
+                let mut stds = vec![0.0f32; dim];
+                for v in &lib_pca { for (k, &val) in v.iter().enumerate() { stds[k] += (val - means[k]).powi(2); } }
+                whiten_scales = Some(stds.iter().map(|s| (s / n).sqrt().max(1e-10).powf(whiten_alpha)).collect());
+            }
+        }
+        let seed_vecs: Vec<Vec<f32>> = seed_tracks.iter()
+            .filter_map(|(src_idx, track)| {
+                let id = track.id?;
+                let v = sources[*src_idx].db.get_pca_embedding_raw(id).ok().flatten()?;
+                Some(match whiten_scales.as_ref() {
+                    Some(s) => whiten_vec(&v, s),
+                    None => normalized(v),
+                })
+            })
             .collect();
-        if lib_pca.len() > 10 && !lib_pca.is_empty() {
-            let dim = lib_pca[0].len();
-            let n = lib_pca.len() as f32;
-            let mut means = vec![0.0f32; dim];
-            for v in &lib_pca { for (k, &val) in v.iter().enumerate() { means[k] += val; } }
-            for m in &mut means { *m /= n; }
-            let mut stds = vec![0.0f32; dim];
-            for v in &lib_pca { for (k, &val) in v.iter().enumerate() { stds[k] += (val - means[k]).powi(2); } }
-            Some(stds.iter().map(|s| (s / n).sqrt().max(1e-10).powf(whiten_alpha)).collect())
-        } else { None }
-    } else { None };
+        if let Some(first) = seed_vecs.first() {
+            let dim = first.len();
+            let mut avg = vec![0.0f32; dim];
+            let mut count = 0usize;
+            for v in seed_vecs.iter().filter(|v| v.len() == dim) {
+                for (a, x) in avg.iter_mut().zip(v) { *a += x; }
+                count += 1;
+            }
+            for a in &mut avg { *a /= count as f32; }
+            l2_normalize(&mut avg);
+            if avg.iter().any(|x| *x != 0.0) {
+                blend = Some(avg);
+            }
+        }
+    }
+    let active = active_dimensions(&biases, any_seed_key, blend.is_some());
 
-    // Helper: apply whitening to a single vector (divide by std^alpha, L2-normalize)
-    let whiten_vec = |v: &[f32], scales: &[f32]| -> Vec<f32> {
-        let mut w: Vec<f32> = v.iter().zip(scales.iter()).map(|(&x, &s)| x / s).collect();
-        let norm: f32 = w.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if norm > 1e-10 { for x in &mut w { *x /= norm; } }
-        w
-    };
-
-    // Pre-whiten seed vectors if whitening is active
-    let seed_pca_vecs: Vec<(usize, Vec<f32>)> = if let Some(ref scales) = whiten_scales {
-        seed_pca_vecs.into_iter().map(|(idx, v)| (idx, whiten_vec(&v, scales))).collect()
-    } else {
-        seed_pca_vecs
-    };
-    let blend_pca: Option<Vec<f32>> = match (&blend_pca, &whiten_scales) {
-        (Some(b), Some(s)) => Some(whiten_vec(b, s)),
-        _ => blend_pca,
-    };
-
+    // Step 3: Candidate pool. With Style active only tracks with a PCA vector
+    // can be scored; otherwise every track is a candidate.
+    // Entries: (source, track id) → (track with absolute path, raw style distance)
+    let mut pool: HashMap<(usize, i64), (Track, Option<f32>)> = HashMap::new();
     for (src_idx, source) in sources.iter().enumerate() {
-        // Load all tracks + PCA embeddings from this source
-        let all_pca = match source.db.get_all_pca_with_tracks() {
-            Ok(v) => v,
-            Err(e) => {
-                log::warn!("[SUGGESTIONS] Failed to load PCA embeddings from source {}: {}", source.name, e);
-                continue;
+        let rows: Vec<(Track, Option<Vec<f32>>)> = if active.style {
+            match source.db.get_all_pca_with_tracks() {
+                Ok(v) => v.into_iter().map(|(t, v)| (t, Some(v))).collect(),
+                Err(e) => {
+                    log::warn!("[SUGGESTIONS] Failed to load PCA embeddings from source {}: {}", source.name, e);
+                    continue;
+                }
+            }
+        } else {
+            match source.db.get_all_tracks() {
+                Ok(v) => v.into_iter().map(|t| (t, None)).collect(),
+                Err(e) => {
+                    log::warn!("[SUGGESTIONS] Failed to load tracks from source {}: {}", source.name, e);
+                    continue;
+                }
             }
         };
-
-        log::debug!(
-            "[SUGGESTIONS] Brute-force: source '{}' has {} tracks with PCA embeddings",
-            source.name, all_pca.len()
-        );
-
-        for (mut track, pca_vec) in all_pca {
-            let track_id = match track.id {
-                Some(id) => id,
-                None => continue,
-            };
-
-            // Skip seed tracks (by artist-title match)
-            let cand_artist = track.artist.as_deref().unwrap_or("").to_lowercase();
-            let cand_title = track.title.to_lowercase();
-            let cand_key = format!("{}\x00{}", cand_artist, cand_title);
-            if seed_keys.contains(&cand_key) { continue; }
-
-            // Resolve relative paths
+        for (mut track, vec) in rows {
+            let Some(track_id) = track.id else { continue };
+            if seed_keys_set.contains(&track_key(&track)) { continue; }
             if !track.path.is_absolute() {
                 track.path = source.collection_root.join(&track.path);
             }
-
-            // Skip already-played tracks
-            if played_paths.contains(&*track.path.to_string_lossy()) { continue; }
-
-            // Apply candidate filter (pre-restricts the pool for playlist split).
-            if let Some(ref filter) = candidate_filter {
-                if !filter.allows(&track.path.to_string_lossy()) { continue; }
-            }
-
-            // Apply whitening to candidate vector if active
-            let pca_vec = if let Some(ref scales) = whiten_scales {
-                whiten_vec(&pca_vec, scales)
-            } else {
-                pca_vec
+            let dist = match (&blend, vec) {
+                (Some(b), Some(v)) => {
+                    let v = match whiten_scales.as_ref() { Some(s) => whiten_vec(&v, s), None => v };
+                    Some(cosine_distance(b, &v))
+                }
+                _ => None,
             };
-
-            // Compute cosine distance to seed(s)
-            let dist = if let Some(ref blend) = blend_pca {
-                cosine_distance(blend, &pca_vec)
-            } else {
-                // Best (minimum) distance across all seed PCA vectors
-                seed_pca_vecs.iter()
-                    .map(|(_, sv)| cosine_distance(sv, &pca_vec))
-                    .fold(f32::MAX, f32::min)
-            };
-
-            candidates
-                .entry((src_idx, track_id))
-                .and_modify(|(_, existing_dist)| {
-                    if dist < *existing_dist { *existing_dist = dist; }
-                })
-                .or_insert((track, dist));
+            pool.insert((src_idx, track_id), (track, dist));
         }
     }
 
-    // Cross-source dedup: same track may exist in both Local and USB DBs.
-    // Dedup by artist-title combination (case-insensitive), keeping the best distance.
+    // Cross-source dedup by artist-title: keep the smallest distance, then the
+    // lowest source index (deterministic when there is no distance).
     if sources.len() > 1 {
-        let mut best_by_track: HashMap<String, (usize, i64, f32)> = HashMap::new();
-        for (&(src_idx, track_id), (track, dist)) in &candidates {
-            let artist = track.artist.as_deref().unwrap_or("").to_lowercase();
-            let title = track.title.to_lowercase();
-            let dedup_key = format!("{}\x00{}", artist, title);
-            best_by_track
-                .entry(dedup_key)
-                .and_modify(|existing| {
-                    if *dist < existing.2 {
-                        *existing = (src_idx, track_id, *dist);
+        let mut best: HashMap<String, (usize, i64, f32)> = HashMap::new();
+        for (&(src_idx, track_id), (track, dist)) in &pool {
+            let d = dist.unwrap_or(0.0);
+            best.entry(track_key(track))
+                .and_modify(|e| {
+                    if d < e.2 || (d == e.2 && (src_idx, track_id) < (e.0, e.1)) {
+                        *e = (src_idx, track_id, d);
                     }
                 })
-                .or_insert((src_idx, track_id, *dist));
+                .or_insert((src_idx, track_id, d));
         }
-        let keep_keys: HashSet<(usize, i64)> = best_by_track
-            .values()
-            .map(|&(src, id, _)| (src, id))
+        let keep: HashSet<(usize, i64)> = best.values().map(|&(s, id, _)| (s, id)).collect();
+        pool.retain(|k, _| keep.contains(k));
+    }
+
+    // Library rank of the style distance, over the whole deduplicated library
+    // (before removing played tracks and applying the candidate filter).
+    if active.style {
+        let mut ranking: Vec<((usize, i64), f32)> = pool.iter()
+            .filter_map(|(&k, (_, d))| d.map(|d| (k, d)))
             .collect();
-        let before = candidates.len();
-        candidates.retain(|key, _| keep_keys.contains(key));
-        let deduped = before - candidates.len();
-        if deduped > 0 {
-            log::debug!("[SUGGESTIONS] Deduped {} cross-source duplicates (by artist-title)", deduped);
+        ranking.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+        let denom = (ranking.len() as f32 - 1.0).max(1.0);
+        for (rank, (key, _)) in ranking.iter().enumerate() {
+            if let Some((_, d)) = pool.get_mut(key) {
+                *d = Some(rank as f32 / denom);
+            }
         }
     }
 
-    log::debug!("[SUGGESTIONS] Total candidates after HNSW: {}", candidates.len());
+    // Remove played tracks and apply the candidate filter.
+    pool.retain(|_, (track, _)| {
+        let p = track.path.to_string_lossy();
+        if played_paths.contains(p.as_ref()) { return false; }
+        candidate_filter.as_ref().map_or(true, |f| f.allows(&p))
+    });
 
-    if candidates.is_empty() {
+    if pool.is_empty() {
         log::debug!("[SUGGESTIONS] No candidates — returning empty");
         return Ok(Vec::new());
     }
 
-    // Percentile-rank normalize vector distances: each track's distance is replaced
-    // by its rank position / N, giving uniform [0, 1] spread regardless of the raw
-    // distance distribution. This replaces the old genre z-score + pool-max pipeline
-    // which compressed the discriminative range.
-    {
-        let mut dist_ranking: Vec<((usize, i64), f32)> = candidates.iter()
-            .map(|(&key, (_, dist))| (key, *dist))
-            .collect();
-        dist_ranking.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-
-        let n = dist_ranking.len().max(1) as f32;
-        for (rank, &(key, _raw)) in dist_ranking.iter().enumerate() {
-            if let Some((_, dist)) = candidates.get_mut(&key) {
-                *dist = rank as f32 / (n - 1.0).max(1.0); // [0, 1] percentile rank
-            }
-        }
-        // Log raw distance distribution for debugging
-        if !dist_ranking.is_empty() {
-            let raw_dists: Vec<f32> = dist_ranking.iter().map(|(_, d)| *d).collect();
-            let n_raw = raw_dists.len();
-            let p25 = raw_dists[n_raw / 4];
-            let median = raw_dists[n_raw / 2];
-            let p75 = raw_dists[n_raw * 3 / 4];
-            eprintln!("[SUGGESTIONS] Raw distance distribution: min={:.4} p25={:.4} median={:.4} p75={:.4} max={:.4} (n={})",
-                raw_dists[0], p25, median, p75, raw_dists[n_raw - 1], n_raw);
-        }
-        log::debug!("[SUGGESTIONS] Percentile-rank normalized {} candidate distances", candidates.len());
-    }
-
-    // Co-play boost: fetch historically proven follow-up tracks for all seeds.
-    let coplay_boost: HashMap<(usize, i64), f32> = {
-        let mut boost: HashMap<(usize, i64), f32> = HashMap::new();
-        for &(seed_src_idx, ref seed_track) in &seed_tracks {
+    // Co-play history: only for the proven-follow-up row highlight.
+    let coplay: HashMap<(usize, i64), f32> = {
+        let mut m: HashMap<(usize, i64), f32> = HashMap::new();
+        for (seed_src_idx, seed_track) in &seed_tracks {
             let Some(seed_id) = seed_track.id else { continue };
-            match sources[seed_src_idx].db.get_played_after_neighbors(seed_id, 100) {
+            match sources[*seed_src_idx].db.get_played_after_neighbors(seed_id, 100) {
                 Ok(neighbors) => {
                     for (cand_id, w) in neighbors {
-                        boost.entry((seed_src_idx, cand_id))
-                            .and_modify(|v| *v = v.max(w))
-                            .or_insert(w);
+                        m.entry((*seed_src_idx, cand_id)).and_modify(|v| *v = v.max(w)).or_insert(w);
                     }
                 }
                 Err(e) => log::debug!("[SUGGESTIONS] co-play fetch failed for seed {}: {}", seed_id, e),
             }
         }
-        log::debug!("[SUGGESTIONS] co-play boost map: {} tracks have proven history", boost.len());
-        boost
+        m
     };
 
-    // Step 4: Compute seed averages for scoring
-
-    let seed_keys: Vec<MusicalKey> = seed_tracks
-        .iter()
-        .filter_map(|(_, t)| t.key.as_deref().and_then(MusicalKey::parse))
+    // Stem densities: each seed from its own source, candidates batched.
+    let seed_stems: Vec<Option<(f32, f32, f32, f32)>> = seed_tracks.iter()
+        .map(|(idx, t)| t.id.and_then(|id| sources[*idx].db.get_stem_energy(id).ok().flatten()))
         .collect();
-
-    // Energy direction bias: -1.0 (drop) through 0.0 (maintain) to +1.0 (peak)
-    let energy_bias = (energy_direction - 0.5) * 2.0;
-
-    // Step 4b: Stem energy — seed densities + batch candidate prefetch
-    let seed_stem: (f32, f32, f32, f32) = seed_tracks
-        .iter()
-        .find_map(|(idx, t)| {
-            t.id.and_then(|id| {
-                sources[*idx].db.get_stem_energy(id).ok().flatten()
-            })
-        })
-        .unwrap_or((0.5, 0.4, 0.1, 0.2)); // neutral defaults
-
     let stem_map: HashMap<(usize, i64), (f32, f32, f32, f32)> = {
         let mut ids_by_source: HashMap<usize, Vec<i64>> = HashMap::new();
-        for &(src_idx, track_id) in candidates.keys() {
+        for &(src_idx, track_id) in pool.keys() {
             ids_by_source.entry(src_idx).or_default().push(track_id);
         }
         let mut merged = HashMap::new();
@@ -535,38 +710,15 @@ pub fn query_suggestions(
         merged
     };
 
-    // Step 4d: Intensity percentiles — V18.X scalars, pooled across sources.
-    //
-    // Each track's intensity scalar was projected at ANALYSIS time (or by
-    // the mesh-cue startup backfill) from its 1024-d Conformer hidden
-    // through the active intensity axis, and stored in `intensity_score`.
-    // USB export syncs the scalar per-track, so every client — desktop,
-    // laptop player, standalone — reads the same precomputed values.
-    //
-    // Because every scalar comes from the same axis, values are directly
-    // comparable across sources. We therefore percentile-rank the POOLED
-    // set (all sources together) to get the uniform [0, 1] space the
-    // aggression ring's reach constants assume: a 90th-percentile track
-    // means the same thing regardless of which library it sits in.
-    //
-    // Tracks without a scalar (pre-round-7.7 analysis, stale USB exports,
-    // dropped writes) fall back to neutral 0.5 at lookup — counted per
-    // source below so a stale stick shows up in the logs rather than
-    // silently scoring mild.
-    let mut aggression_map: HashMap<(usize, i64), f32> = HashMap::new();
+    // Intensity percentiles — V18.X scalars, pooled across sources so a
+    // 90th-percentile track means the same thing in every library. Tracks
+    // without a scalar fall back to neutral 0.5.
+    let mut energy_map: HashMap<(usize, i64), f32> = HashMap::new();
     {
         let mut pooled: Vec<((usize, i64), f32)> = Vec::new();
         for (src_idx, source) in sources.iter().enumerate() {
             match source.db.get_all_intensity_scores() {
-                Ok(rows) => {
-                    log::info!(
-                        "[INTENSITY] Source '{}' (idx={}): {} stored intensity scalars",
-                        source.name, src_idx, rows.len(),
-                    );
-                    pooled.extend(rows.into_iter().map(|(track_id, intensity, _version)| {
-                        ((src_idx, track_id), intensity)
-                    }));
-                }
+                Ok(rows) => pooled.extend(rows.into_iter().map(|(id, v, _)| ((src_idx, id), v))),
                 Err(e) => log::warn!(
                     "[INTENSITY] Source '{}' (idx={}): failed to load intensity scalars: {}",
                     source.name, src_idx, e,
@@ -577,401 +729,117 @@ pub fn query_suggestions(
             pooled.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
             let n = pooled.len() as f32;
             for (rank, (key, _)) in pooled.into_iter().enumerate() {
-                aggression_map.insert(key, rank as f32 / (n - 1.0));
+                energy_map.insert(key, rank as f32 / (n - 1.0));
             }
         } else {
-            // Degenerate pool — store raw normalised values as-is.
             for (key, raw) in pooled {
-                aggression_map.insert(key, raw);
+                energy_map.insert(key, raw);
             }
         }
     }
-
-    // Unscored-candidate diagnostic: how many candidates will fall back to
-    // the neutral 0.5, per source.
-    {
-        let mut unscored_by_source: HashMap<usize, usize> = HashMap::new();
-        for &(src_idx, track_id) in candidates.keys() {
-            if !aggression_map.contains_key(&(src_idx, track_id)) {
-                *unscored_by_source.entry(src_idx).or_default() += 1;
-            }
-        }
-        for (src_idx, count) in &unscored_by_source {
-            log::warn!(
-                "[INTENSITY] Source '{}': {} candidate(s) have no intensity scalar → neutral 0.5 (re-analyse or re-export to fix)",
-                sources.get(*src_idx).map(|s| s.name.as_str()).unwrap_or("?"), count,
-            );
-        }
+    let unscored = pool.keys().filter(|k| !energy_map.contains_key(k)).count();
+    if unscored > 0 && active.energy {
+        log::warn!("[INTENSITY] {} candidate(s) have no intensity scalar → neutral 0.5", unscored);
     }
-
-    // Seed aggression (percentile-ranked)
-    let avg_seed_aggression = {
+    let seed_energy = {
         let vals: Vec<f32> = seed_tracks.iter()
-            .filter_map(|(idx, t)| t.id.map(|id| (*idx, id)))
-            .filter_map(|key| aggression_map.get(&key).copied())
+            .filter_map(|(idx, t)| t.id.and_then(|id| energy_map.get(&(*idx, id)).copied()))
             .collect();
         if vals.is_empty() { 0.5 } else { vals.iter().sum::<f32>() / vals.len() as f32 }
     };
 
-    // Diagnostic
-    for (idx, t) in &seed_tracks {
-        if let Some(id) = t.id {
-            let aggr = aggression_map.get(&(*idx, id)).copied().unwrap_or(-1.0);
-            eprintln!("[INTENSITY] seed '{}': percentile={:.3}", t.title, aggr);
+    // Step 4: Build features and rank.
+    let entries: Vec<((usize, i64), (Track, Option<f32>))> = pool.into_iter().collect();
+    let features: Vec<CandidateFeatures> = entries.iter().map(|(key, (track, dist))| {
+        let (src_idx, id) = *key;
+        let p = track.path.to_string_lossy();
+        let tk = track_key(track);
+        CandidateFeatures {
+            key: track.key.as_deref().and_then(MusicalKey::parse),
+            energy: energy_map.get(&(src_idx, id)).copied().unwrap_or(0.5),
+            style_distance: *dist,
+            stems: stem_map.get(&(src_idx, id)).copied(),
+            preferred: preferred_paths.map_or(false, |pp| pp.contains(p.as_ref())),
+            tie_key: format!("{}\x00{}", tk, p),
+            track_key: tk,
         }
-    }
-    if !aggression_map.is_empty() {
-        let mut vals: Vec<f32> = aggression_map.values().copied().collect();
-        vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let n = vals.len();
-        eprintln!("[INTENSITY] pooled percentile distribution: min={:.3} p25={:.3} median={:.3} p75={:.3} max={:.3} (n={})",
-            vals[0], vals[n/4], vals[n/2], vals[n*3/4], vals[n-1], n);
-    }
+    }).collect();
+    let seeds: Vec<SeedFeatures> = seed_music_keys.iter().zip(seed_stems.iter())
+        .map(|(k, s)| SeedFeatures { key: *k, stems: *s })
+        .collect();
 
-    // ════════════════════════════════════════════════════════════════════════
-    // Step 5: Reward-based scoring (higher = better match)
-    // ════════════════════════════════════════════════════════════════════════
-    //
-    // Weights are constant across the slider — the slider only shifts each
-    // component's internal target (similarity ring radius, aggression ring
-    // target, key energy-direction blend). That gives a perfectly linear
-    // motion from center → drop / peak with no saturation knees.
-
-    let bias_abs = energy_bias.abs();
-    // Weights are now strictness exponents in the weighted geometric mean
-    // (higher weight = floor values on that dimension hurt the final score
-    // more), not contribution shares. Default to equal-strictness — "all
-    // three components matter equally" — which reflects the non-compensatory
-    // intent of the new aggregator. Users can tune to express which axis
-    // should be the strictest via custom_weights.
-    let (w_vector, w_key, w_aggr) = match suggestion_config.custom_weights {
-        Some([ws, wk, wi]) => (ws, wk, wi),
-        None => (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
-    };
-    let w_coplay = 0.07;
-    let w_vocal_pen = if suggestion_config.stem_complement { 0.08 } else { 0.0 };
-    let w_other_pen = if suggestion_config.stem_complement { 0.05 } else { 0.0 };
-    log::info!(
-        "[SCORING] Final weights: similarity={:.3}, key={:.3}, aggression={:.3}, coplay={:.3} (custom={:?})",
-        w_vector, w_key, w_aggr, w_coplay, suggestion_config.custom_weights.is_some(),
+    let ranked = rank_candidates(
+        &seeds, seed_energy, &features, &biases, active,
+        &suggestion_config, key_scoring_model, roll,
     );
 
-    // Distances are already percentile-rank normalized to [0, 1]
+    log::info!(
+        "[SUGGESTIONS] active: key={} energy={} style={} | biases: key={:?} energy={:?} style={:?} | reach={:.2} | roll={:?} | key_filter={:?} model={:?} | seeds={} candidates={} ranked={}",
+        active.key, active.energy, active.style,
+        biases.key, biases.energy, biases.style,
+        suggestion_config.reach, roll,
+        suggestion_config.key_filter, key_scoring_model,
+        seed_tracks.len(), features.len(), ranked.len(),
+    );
 
-    let source_names: HashMap<usize, &str> = sources.iter().enumerate()
-        .map(|(i, s)| (i, s.name.as_str()))
-        .collect();
-    let multi_source = {
-        let active_sources: HashSet<usize> = candidates.keys().map(|(idx, _)| *idx).collect();
-        active_sources.len() > 1
-    };
+    let multi_source = entries.iter().map(|((s, _), _)| *s).collect::<HashSet<_>>().len() > 1;
+    let w_vocal_tag = if suggestion_config.stem_complement { W_VOCAL_PEN } else { 0.0 };
+    let w_other_tag = if suggestion_config.stem_complement { W_OTHER_PEN } else { 0.0 };
 
-    let mut suggestions: Vec<SuggestedTrack> = candidates
-        .into_iter()
-        .filter_map(|((src_idx, track_id), (track, hnsw_dist))| {
-            // Key transition score: best match across all seeds
-            let (best_key_score, best_tt) = track
-                .key
-                .as_deref()
-                .and_then(|k| MusicalKey::parse(k))
-                .map(|ck| {
-                    seed_keys
-                        .iter()
-                        .map(|sk| {
-                            let tt = classify_transition(sk, &ck);
-                            let score = key_ring_reward(sk, &ck, energy_bias, key_scoring_model, suggestion_config.key_filter);
-                            (score, tt)
-                        })
-                        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
-                        .unwrap_or((0.3, TransitionType::FarStep(6)))
-                })
-                .unwrap_or((0.3, TransitionType::FarStep(6)));
+    let mut results: Vec<SuggestedTrack> = Vec::with_capacity(ranked.len().min(total_limit));
+    for (rank, cs) in ranked.into_iter().enumerate() {
+        if rank >= total_limit { break; }
+        let ((src_idx, track_id), (track, _)) = &entries[cs.index];
+        let feat = &features[cs.index];
+        let coplay_w = coplay.get(&(*src_idx, *track_id)).copied().unwrap_or(0.0);
 
-            // Harmonic filter: gate on bias-independent harmonic compatibility only.
-            // The "Strict / Relaxed / Off" preset controls how restrictive harmonic
-            // matching must be; the energy-blended `best_key_score` is then used for
-            // ranking, not gating, so the slider can never push a track across the
-            // filter threshold (which previously caused a synchronized cell-cliff
-            // when neutral-direction transitions all crossed the threshold together).
-            // Filter on TransitionType-derived base, regardless of scoring model.
-            // The Strict / Relaxed / Off preset is a *categorical* strictness
-            // intent — "what kinds of transitions am I willing to consider" —
-            // not a threshold on a model-specific correlation scale. The scoring
-            // model (Camelot tiers vs Krumhansl correlations) only affects the
-            // X-axis of the ring reward, not gating. This avoids the bug where
-            // Krumhansl's negative same-mode-non-fifth correlations (whole tone
-            // ≈ -0.12, semitone ≈ -0.34) collapsed to 0.02 via the krumhansl
-            // floor and got culled, removing the EnergyBoost / SemitoneUp
-            // candidates the slider's focal aims for.
-            let harmonic_base = base_score(best_tt);
-            let is_preferred = preferred_paths.map_or(false, |pp| {
-                let p = track.path.to_string_lossy();
-                pp.contains(p.as_ref())
-            });
-            let effective_floor = if is_preferred {
-                suggestion_config.harmonic_floor * 0.5
-            } else {
-                suggestion_config.harmonic_floor
-            };
-            if harmonic_base < effective_floor {
-                return None;
-            }
-
-            // ── Key reward ──
-            // key_transition_score already returns [0, 1] reward that blends harmonic
-            // compatibility with energy direction based on slider position.
-            // No separate key_dir component needed — it's already incorporated.
-            let key_reward = best_key_score;
-
-            // ── Aggression reward (PCA aggression-axis ring) ──
-            let cand_aggr = track.id
-                .and_then(|id| aggression_map.get(&(src_idx, id)).copied())
-                .unwrap_or(0.5);
-            let aggr_reward = aggression_reward(cand_aggr, avg_seed_aggression, energy_bias, suggestion_config.intensity_reach);
-
-            // ── Vector similarity reward (PCA distance ring) ──
-            // Single ring whose target distance slides linearly from a small fixed
-            // radius at center to the configured `transition_target` at full slider.
-            // hnsw_dist is already percentile-rank normalised to [0, 1].
-            let vec_reward = similarity_reward(hnsw_dist, energy_bias, suggestion_config.transition_target);
-
-            // ── Co-play reward ──
-            // Proven follow-ups get a boost. No history = 0 reward (not a penalty).
-            let coplay = coplay_boost.get(&(src_idx, track_id)).copied().unwrap_or(0.0);
-            let coplay_reward = coplay;
-
-            // ── Stem complement penalty ──
-            // Clashing stems (both loud) SUBTRACT from score — bad for layering.
-            // Complementary (one loud, one quiet) = no penalty.
-            let cand_stem = track.id
-                .and_then(|id| stem_map.get(&(src_idx, id)).copied())
-                .unwrap_or((0.5, 0.4, 0.1, 0.2));
-            let vocal_comp = stem_complement_component(seed_stem.0, cand_stem.0);
-            let other_comp = stem_complement_component(seed_stem.3, cand_stem.3);
-            // Penalty = how much to subtract for clashing (0 = complementary, 1 = clashing)
-            let vocal_clash = 1.0 - vocal_comp;
-            let other_clash = 1.0 - other_comp;
-
-            // ── Final score: non-compensatory aggregation ──
-            // Weighted geometric mean of floor-subtracted components, scaled by
-            // a min-component balance gate. Tracks where ANY of the three core
-            // dimensions (similarity, key, aggression) sits at its soft floor
-            // get heavily penalised — preventing the "two strong dims compensate
-            // for one weak dim" overpowering that arithmetic averaging produced.
-            //
-            // Floor-subtraction: maps [floor, 1.0] → [0, 1.0] (with ε to keep
-            // strictly positive). At-floor values become near-zero, so the
-            // geometric mean drops sharply — a single floor-bound dimension
-            // can no longer be carried by the others.
-            //
-            // Balance gate: scales the geometric mean by
-            // 0.7 + 0.3 · min_adj/BALANCE_THRESHOLD, clamped at 1.0.
-            // Tracks with ALL adjusted components ≥ BALANCE_THRESHOLD get
-            // the full score; tracks with any weak dim get scaled down by up
-            // to 30% (was 50% — softened so single-weak-dim candidates aren't
-            // crushed as hard). Threshold also lowered (0.6 → 0.4) so the
-            // "fully balanced" bar is a bit more achievable.
-            const EPS: f32 = 0.05;
-            const BALANCE_THRESHOLD: f32 = 0.4;
-            const SIM_FLOOR:  f32 = 0.20;
-            const KEY_FLOOR:  f32 = 0.20;
-            const AGGR_FLOOR: f32 = 0.25;
-            let floor_sub = |x: f32, floor: f32| -> f32 {
-                ((x - floor + EPS).max(0.0) / (1.0 - floor + EPS)).clamp(0.0, 1.0)
-            };
-            let v_adj = floor_sub(vec_reward,  SIM_FLOOR);
-            let k_adj = floor_sub(key_reward,  KEY_FLOOR);
-            let i_adj = floor_sub(aggr_reward, AGGR_FLOOR);
-
-            let weight_sum = w_vector + w_key + w_aggr;
-            let nv = w_vector / weight_sum;
-            let nk = w_key    / weight_sum;
-            let na = w_aggr   / weight_sum;
-            let geo = v_adj.max(1e-6).powf(nv)
-                    * k_adj.max(1e-6).powf(nk)
-                    * i_adj.max(1e-6).powf(na);
-
-            let min_adj = v_adj.min(k_adj).min(i_adj);
-            let balance = (min_adj / BALANCE_THRESHOLD).clamp(0.0, 1.0);
-            // Softened: max 30% scale-down (was 50%) so a single weak dim
-            // doesn't crater an otherwise-strong candidate.
-            let balance_scale = 0.7 + 0.3 * balance;
-
-            let core = geo * balance_scale;
-
-            // Co-play bonus and stem penalties remain additive — they're auxiliary
-            // signals (history bonus, layering safeguard), not core compatibility.
-            let score = (core
-                + w_coplay    * coplay_reward
-                - w_vocal_pen * vocal_clash
-                - w_other_pen * other_clash)
-                .clamp(0.0, 1.0);
-
-            let is_proven_followup = coplay >= 0.3;
-
-            let energy_delta = cand_aggr - avg_seed_aggression;
-            let raw_similarity = 1.0 - hnsw_dist;
-            let mut reason_tags = generate_reason_tags(
-                best_tt,
-                raw_similarity,
-                energy_delta,
-                vocal_comp, other_comp,
-                w_vocal_pen, w_other_pen,
-            );
-
-            if multi_source {
-                let source_name = source_names.get(&src_idx).copied().unwrap_or("?");
-                reason_tags.insert(0, (source_name.to_string(), Some("#808080".to_string())));
-            }
-
-            let component_scores = if emit_components {
-                Some(ComponentScores {
-                    hnsw_distance: vec_reward,
-                    hnsw_component: vec_reward,
-                    key_score: key_reward,
-                    key_direction: key_reward,
-                    intensity_penalty: aggr_reward, // now PCA aggression reward
-                    coplay_score: coplay_reward,
-                    vocal_complement: vocal_comp,
-                    other_complement: other_comp,
-                    transition_type: best_tt,
-                    v_adj,
-                    k_adj,
-                    i_adj,
-                    geo_mean: geo,
-                    min_adj,
-                    balance_scale,
-                })
-            } else {
-                None
-            };
-
-            Some(SuggestedTrack { track, score, reason_tags, playlists: Vec::new(), is_proven_followup, component_scores })
-        })
-        .collect();
-
-    // Step 6: Sort DESCENDING (higher score = better match) and limit
-    suggestions.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-
-    // ── Diagnostic: scoring parameters, distribution, top-10 breakdown ──
-    {
-        let w = match suggestion_config.custom_weights {
-            Some([ws, wk, wi]) => format!("S={:.2} K={:.2} A={:.2}", ws, wk, wi),
-            None => "default(1/3,1/3,1/3)".to_string(),
-        };
-        let sim_target = 0.05 + (suggestion_config.transition_target - 0.05) * bias_abs;
-        let aggr_target_offset = energy_bias.signum() * suggestion_config.intensity_reach * bias_abs;
-
-        // Parameter dump — surfaces all knobs we might want to tune so log
-        // readers can correlate scoring outcomes with the active config.
-        eprintln!(
-            "[SUGGESTIONS] Params: weights={} bias={:+.2} | reach: sim_target={:.3} aggr_target=seed{:+.3} | \
-             bells: sim σ=0.18 aggr σ=0.22 p=3 | floors: sim=0.20 key=0.20 aggr=0.25 | \
-             balance: thr=0.40 scale=0.7+0.3·b | filter: harmonic_floor={:.2} blended_thr={:.2} | \
-             mode={:?} key_filter={:?}",
-            w, energy_bias, sim_target, aggr_target_offset,
-            suggestion_config.harmonic_floor,
-            suggestion_config.blended_threshold,
-            key_scoring_model,
-            suggestion_config.key_filter,
+        let mut reason_tags = generate_reason_tags(
+            cs.components.transition_type,
+            cs.components.style_distance.map(|d| 1.0 - d),
+            feat.energy - seed_energy,
+            cs.components.vocal_complement, cs.components.other_complement,
+            w_vocal_tag, w_other_tag,
         );
-
-        // Distribution stats: how is the score landscape shaped?
-        let n = suggestions.len();
-        if n > 0 {
-            let mut all_scores: Vec<f32> = suggestions.iter().map(|s| s.score).collect();
-            all_scores.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            let p = |q: f32| all_scores[((n as f32 - 1.0) * q).round() as usize];
-            let pct_above = |t: f32| 100.0 * all_scores.iter().filter(|&&s| s >= t).count() as f32 / n as f32;
-            eprintln!(
-                "[SUGGESTIONS] Score distribution (n={}): min={:.3} p25={:.3} median={:.3} p75={:.3} p90={:.3} max={:.3} | \
-                 above 0.5: {:.0}% | above 0.7: {:.0}% | above 0.9: {:.0}%",
-                n, all_scores[0], p(0.25), p(0.50), p(0.75), p(0.90), all_scores[n - 1],
-                pct_above(0.5), pct_above(0.7), pct_above(0.9),
-            );
-
-            // Per-component distribution stats (only available with emit_components)
-            if suggestions.iter().any(|s| s.component_scores.is_some()) {
-                let comp_stats = |extract: fn(&ComponentScores) -> f32| -> (f32, f32, f32, f32) {
-                    let mut vals: Vec<f32> = suggestions.iter()
-                        .filter_map(|s| s.component_scores.as_ref().map(extract))
-                        .collect();
-                    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                    let n = vals.len();
-                    if n == 0 { return (0.0, 0.0, 0.0, 0.0); }
-                    let mean: f32 = vals.iter().sum::<f32>() / n as f32;
-                    (vals[0], vals[n / 2], vals[n - 1], mean)
-                };
-                let (vmin, vmed, vmax, vmean) = comp_stats(|c| c.hnsw_component);
-                let (kmin, kmed, kmax, kmean) = comp_stats(|c| c.key_score);
-                let (amin, amed, amax, amean) = comp_stats(|c| c.intensity_penalty);
-                let count_above = |extract: fn(&ComponentScores) -> f32, t: f32| -> usize {
-                    suggestions.iter()
-                        .filter_map(|s| s.component_scores.as_ref().map(extract))
-                        .filter(|&v| v >= t).count()
-                };
-                eprintln!(
-                    "[SUGGESTIONS] Component vec : min={:.3} med={:.3} max={:.3} mean={:.3} | ≥0.5: {} | ≥0.8: {}",
-                    vmin, vmed, vmax, vmean,
-                    count_above(|c| c.hnsw_component, 0.5),
-                    count_above(|c| c.hnsw_component, 0.8),
-                );
-                eprintln!(
-                    "[SUGGESTIONS] Component key : min={:.3} med={:.3} max={:.3} mean={:.3} | ≥0.5: {} | ≥0.8: {}",
-                    kmin, kmed, kmax, kmean,
-                    count_above(|c| c.key_score, 0.5),
-                    count_above(|c| c.key_score, 0.8),
-                );
-                eprintln!(
-                    "[SUGGESTIONS] Component aggr: min={:.3} med={:.3} max={:.3} mean={:.3} | ≥0.5: {} | ≥0.8: {}",
-                    amin, amed, amax, amean,
-                    count_above(|c| c.intensity_penalty, 0.5),
-                    count_above(|c| c.intensity_penalty, 0.8),
-                );
-                // "All three good" cohort: this is the population the geometric
-                // mean treats as actually-balanced
-                let triple_05 = suggestions.iter()
-                    .filter_map(|s| s.component_scores.as_ref())
-                    .filter(|c| c.hnsw_component >= 0.5 && c.key_score >= 0.5 && c.intensity_penalty >= 0.5)
-                    .count();
-                let triple_08 = suggestions.iter()
-                    .filter_map(|s| s.component_scores.as_ref())
-                    .filter(|c| c.hnsw_component >= 0.8 && c.key_score >= 0.8 && c.intensity_penalty >= 0.8)
-                    .count();
-                eprintln!(
-                    "[SUGGESTIONS] Balanced cohort: all three ≥0.5: {} | all three ≥0.8: {}",
-                    triple_05, triple_08,
-                );
-            }
+        if multi_source {
+            let source_name = sources.get(*src_idx).map(|s| s.name.as_str()).unwrap_or("?");
+            reason_tags.insert(0, (source_name.to_string(), Some("#808080".to_string())));
         }
 
-        eprintln!(
-            "[SUGGESTIONS] Top 10 (weights: {}, bias={:+.2}, sim_target={:.3}, aggr_target=seed{:+.3}):",
-            w, energy_bias, sim_target, aggr_target_offset,
-        );
-        for (i, s) in suggestions.iter().take(10).enumerate() {
-            let id_key = s.track.id.map(|id| (0usize, id));
-            let aggr_pct = id_key.and_then(|k| aggression_map.get(&k).copied()).unwrap_or(-1.0);
-            let breakdown = if let Some(cs) = &s.component_scores {
-                // Full geometric-mean breakdown so we can see exactly why
-                // a track scored what it scored.
-                format!(
-                    "vec={:.2} key={:.2} aggr={:.2} | adj=({:.2},{:.2},{:.2}) min={:.2} | geo={:.2} bal_scale={:.2}",
-                    cs.hnsw_component, cs.key_score, cs.intensity_penalty,
-                    cs.v_adj, cs.k_adj, cs.i_adj, cs.min_adj,
-                    cs.geo_mean, cs.balance_scale,
-                )
-            } else {
-                format!("aggr_rwd={:.3}", aggression_reward(aggr_pct, avg_seed_aggression, energy_bias, suggestion_config.intensity_reach))
-            };
-            eprintln!("[SUGGESTIONS] #{:>2} score={:.3} aggr_pct={:.3} {} | {}",
-                i + 1, s.score, aggr_pct, breakdown, s.track.title);
+        if rank < 10 {
+            log::debug!(
+                "[SUGGESTIONS] #{:>2} base={:.3} offset={:+.3} key={:?} nrg={:?} style={:?} gate={:.2} | {}",
+                rank + 1, cs.base, cs.components.offset,
+                cs.components.key_reward, cs.components.energy_reward, cs.components.style_reward,
+                cs.components.balance_scale, track.title,
+            );
         }
+
+        let mut components = cs.components;
+        components.coplay_score = coplay_w;
+        results.push(SuggestedTrack {
+            track: track.clone(),
+            score: cs.base.clamp(0.0, 1.0),
+            reason_tags,
+            playlists: Vec::new(),
+            is_proven_followup: coplay_w >= 0.3,
+            component_scores: emit_components.then_some(components),
+        });
     }
 
-    suggestions.truncate(total_limit);
+    Ok(results)
+}
 
-    Ok(suggestions)
+/// L2-normalise and return.
+fn normalized(mut v: Vec<f32>) -> Vec<f32> {
+    l2_normalize(&mut v);
+    v
+}
+
+/// Apply PCA whitening (divide by std^alpha) and L2-normalise.
+fn whiten_vec(v: &[f32], scales: &[f32]) -> Vec<f32> {
+    let mut w: Vec<f32> = v.iter().zip(scales.iter()).map(|(&x, &s)| x / s).collect();
+    l2_normalize(&mut w);
+    w
 }
 
 /// Score candidates for opener mode: no decks playing, DJ is choosing the first track.
@@ -980,11 +848,11 @@ pub fn query_suggestions(
 /// Eligible tracks must have a `drop_marker` and at least 8 intro bars.
 fn query_opener_suggestions(
     sources: &[DbSource],
-    energy_direction: f32,
+    energy_value: Option<f32>,
     total_limit: usize,
     played_paths: &HashSet<String>,
 ) -> Result<Vec<SuggestedTrack>, String> {
-    let intent_intensity = energy_direction;
+    let intent_intensity = energy_value;
     let mut results: Vec<SuggestedTrack> = Vec::new();
 
     #[inline]
@@ -1021,11 +889,14 @@ fn query_opener_suggestions(
             let long_intro     = (intro_bars / 64.0).min(1.0);
             let other_interest = gauss(other, 0.25, 0.12);
             let vocal_interest = gauss(vocal, 0.15, 0.10);
+            // Intensity term only when the Energy slot is assigned.
+            let intensity_term = intent_intensity
+                .map(|target| 0.15 * (1.0 - (intensity - target).abs().clamp(0.0, 1.0)))
+                .unwrap_or(0.0);
             let drums_ok       = 1.0 - drums.clamp(0.0, 1.0);
-            let intensity_match = 1.0 - (intensity - intent_intensity).abs().clamp(0.0, 1.0);
 
             let raw = 0.35 * long_intro + 0.20 * other_interest
-                    + 0.15 * vocal_interest + 0.15 * drums_ok + 0.15 * intensity_match;
+                    + 0.15 * vocal_interest + 0.15 * drums_ok + intensity_term;
             let score = 1.0 - raw;
 
             let reason_tags = vec![
@@ -1047,7 +918,7 @@ fn query_opener_suggestions(
     }
 
     log::debug!(
-        "[SUGGESTIONS] opener mode: {} candidates scored (intent_intensity={:.2})",
+        "[SUGGESTIONS] opener mode: {} candidates scored (intent_intensity={:?})",
         results.len(), intent_intensity
     );
 
@@ -1105,4 +976,321 @@ fn cosine_distance(a: &[f32], b: &[f32]) -> f32 {
     }
     let denom = (norm_a * norm_b).sqrt();
     if denom < 1e-10 { 1.0 } else { 1.0 - dot / denom }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::config::SuggestionKeyFilter;
+
+    fn key(s: &str) -> Option<MusicalKey> { MusicalKey::parse(s) }
+
+    fn cand(name: &str, k: &str, energy: f32, dist: Option<f32>) -> CandidateFeatures {
+        let tk = format!("artist\x00{}", name.to_lowercase());
+        CandidateFeatures {
+            key: key(k),
+            energy,
+            style_distance: dist,
+            stems: None,
+            preferred: false,
+            tie_key: format!("{}\x00/music/{}.flac", tk, name),
+            track_key: tk,
+        }
+    }
+
+    fn seed(k: &str) -> SeedFeatures { SeedFeatures { key: key(k), stems: None } }
+
+    fn cfg(filter: SuggestionKeyFilter) -> SuggestionConfig {
+        SuggestionConfig::from_display(filter, false, super::super::config::SuggestionTransitionReach::Medium)
+    }
+
+    fn rank(
+        seeds: &[SeedFeatures],
+        cands: &[CandidateFeatures],
+        biases: DimensionBiases,
+        filter: SuggestionKeyFilter,
+        roll: Option<u64>,
+    ) -> Vec<CandidateScore> {
+        let active = active_dimensions(&biases, seeds.iter().any(|s| s.key.is_some()), true);
+        rank_candidates(seeds, 0.5, cands, &biases, active, &cfg(filter), KeyScoringModel::Krumhansl, roll)
+    }
+
+    fn base_of(out: &[CandidateScore], cands: &[CandidateFeatures], name: &str) -> f32 {
+        let tk = format!("artist\x00{}", name.to_lowercase());
+        out.iter().find(|s| cands[s.index].track_key == tk).map(|s| s.base).expect(name)
+    }
+
+    fn names(out: &[CandidateScore], cands: &[CandidateFeatures]) -> Vec<String> {
+        out.iter().map(|s| cands[s.index].track_key.clone()).collect()
+    }
+
+    #[test]
+    fn biases_from_slots() {
+        use SuggestionDimension::*;
+        let b = DimensionBiases::from_slots(&[Key, Off, Style], &[0.0, 0.9, 1.0]);
+        assert_eq!(b.key, Some(-1.0));
+        assert_eq!(b.energy, None);
+        assert_eq!(b.style, Some(1.0));
+    }
+
+    #[test]
+    fn inactive_energy_has_no_effect() {
+        let seeds = [seed("Am")];
+        let cands = [cand("a", "Am", 0.1, None), cand("b", "Am", 0.9, None)];
+        let biases = DimensionBiases { key: Some(0.0), ..Default::default() };
+        let out = rank(&seeds, &cands, biases, SuggestionKeyFilter::Strict, None);
+        assert_eq!(base_of(&out, &cands, "a"), base_of(&out, &cands, "b"));
+    }
+
+    #[test]
+    fn inactive_key_has_no_effect_with_filter_off() {
+        let seeds = [seed("Am")];
+        let cands = [cand("a", "Am", 0.5, None), cand("b", "D#m", 0.5, None)];
+        let biases = DimensionBiases { energy: Some(0.0), ..Default::default() };
+        let out = rank(&seeds, &cands, biases, SuggestionKeyFilter::Off, None);
+        assert_eq!(base_of(&out, &cands, "a"), base_of(&out, &cands, "b"));
+    }
+
+    #[test]
+    fn inactive_style_has_no_effect() {
+        let seeds = [seed("Am")];
+        let cands = [cand("a", "Am", 0.5, Some(0.0)), cand("b", "Am", 0.5, Some(0.9))];
+        let biases = DimensionBiases { key: Some(0.0), energy: Some(0.0), style: None };
+        let out = rank(&seeds, &cands, biases, SuggestionKeyFilter::Strict, None);
+        assert_eq!(base_of(&out, &cands, "a"), base_of(&out, &cands, "b"));
+    }
+
+    #[test]
+    fn gate_ignores_inactive_dimensions() {
+        let seeds = [seed("Am")];
+        let cands = [cand("a", "Am", 0.0, None)];
+        let biases = DimensionBiases { key: Some(0.0), ..Default::default() };
+        let out = rank(&seeds, &cands, biases, SuggestionKeyFilter::Strict, None);
+        let c = &out[0].components;
+        assert!((c.geo_mean * c.balance_scale - 1.0).abs() < 1e-5, "{} * {}", c.geo_mean, c.balance_scale);
+        assert!(c.energy_reward.is_none() && c.style_reward.is_none());
+    }
+
+    fn many_candidates() -> Vec<CandidateFeatures> {
+        let keys = ["Am", "Em", "Dm", "C", "G", "Bm", "Gm", "F"];
+        (0..60).map(|i| {
+            let k = keys[i % keys.len()];
+            let energy = 0.3 + 0.4 * ((i * 37 % 60) as f32 / 60.0);
+            cand(&format!("t{i:02}"), k, energy, Some((i * 13 % 60) as f32 / 60.0))
+        }).collect()
+    }
+
+    #[test]
+    fn same_inputs_same_order_regardless_of_input_order() {
+        let seeds = [seed("Am")];
+        let cands = many_candidates();
+        let biases = DimensionBiases { key: Some(0.2), energy: Some(-0.3), style: Some(0.1) };
+        let reference = names(&rank(&seeds, &cands, biases, SuggestionKeyFilter::Relaxed, Some(42)), &cands);
+        for run in 0..20 {
+            let mut shuffled = cands.clone();
+            shuffled.rotate_left(run * 7 % cands.len());
+            if run % 2 == 1 { shuffled.reverse(); }
+            let out = rank(&seeds, &shuffled, biases, SuggestionKeyFilter::Relaxed, Some(42));
+            assert_eq!(names(&out, &shuffled), reference, "run {run}");
+        }
+    }
+
+    #[test]
+    fn fader_moves_keep_offsets() {
+        let seeds = [seed("Am")];
+        let cands = many_candidates();
+        let offsets = |b: DimensionBiases| -> HashMap<String, f32> {
+            rank(&seeds, &cands, b, SuggestionKeyFilter::Off, Some(7)).iter()
+                .map(|s| (cands[s.index].track_key.clone(), s.components.offset))
+                .collect()
+        };
+        let a = offsets(DimensionBiases { key: Some(0.0), energy: Some(0.0), style: None });
+        let b = offsets(DimensionBiases { key: Some(0.8), energy: Some(-0.6), style: None });
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn different_roll_reorders_similar_scores() {
+        let seeds = [seed("Am")];
+        // Identical scores: only the roll separates them.
+        let cands: Vec<_> = (0..30).map(|i| cand(&format!("s{i:02}"), "Am", 0.5, None)).collect();
+        let biases = DimensionBiases { key: Some(0.0), energy: Some(0.0), style: None };
+        let a = names(&rank(&seeds, &cands, biases, SuggestionKeyFilter::Strict, Some(1)), &cands);
+        let b = names(&rank(&seeds, &cands, biases, SuggestionKeyFilter::Strict, Some(2)), &cands);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn clearly_better_match_always_wins() {
+        let seeds = [seed("Am")];
+        let cands = many_candidates();
+        let biases = DimensionBiases { key: Some(0.0), energy: Some(0.5), style: Some(-0.5) };
+        let plain = rank(&seeds, &cands, biases, SuggestionKeyFilter::Relaxed, None);
+        // roll: None → order follows base
+        for w in plain.windows(2) {
+            assert!(w[0].base >= w[1].base);
+        }
+        let base: HashMap<String, f32> = plain.iter()
+            .map(|s| (cands[s.index].track_key.clone(), s.base)).collect();
+        for roll in 0..200u64 {
+            let out = rank(&seeds, &cands, biases, SuggestionKeyFilter::Relaxed, Some(roll));
+            let pos: HashMap<&str, usize> = out.iter().enumerate()
+                .map(|(i, s)| (cands[s.index].track_key.as_str(), i)).collect();
+            for (a, ba) in &base {
+                for (b, bb) in &base {
+                    if ba - bb > 0.30 {
+                        assert!(pos[a.as_str()] < pos[b.as_str()], "roll {roll}: {a} ({ba}) vs {b} ({bb})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_decks_prefer_both_seed_keys() {
+        let seeds = [seed("Fm"), seed("Cm")];
+        let cands = [
+            cand("fm", "Fm", 0.5, None), cand("cm", "Cm", 0.5, None),
+            cand("bbm", "Bbm", 0.5, None), cand("gm", "Gm", 0.5, None),
+            cand("ab", "G#", 0.5, None), cand("eb", "D#", 0.5, None),
+        ];
+        let biases = DimensionBiases { key: Some(0.0), ..Default::default() };
+        let out = rank(&seeds, &cands, biases, SuggestionKeyFilter::Relaxed, None);
+        let top: HashSet<String> = names(&out, &cands).into_iter().take(2).collect();
+        assert!(top.contains("artist\x00fm") && top.contains("artist\x00cm"), "{top:?}");
+    }
+
+    #[test]
+    fn candidate_must_fit_every_deck_unless_none_does() {
+        let floor = SuggestionKeyFilter::Strict.harmonic_floor();
+        let fits = |a: &str, b: &str| base_score(classify_transition(&key(a).unwrap(), &key(b).unwrap())) >= floor;
+        let seeds = [seed("Am"), seed("Em")];
+        let all_keys = ["Am", "Em", "Dm", "Bm", "C", "G", "F", "D", "F#m", "Gm", "C#m", "A#"];
+        let cands: Vec<_> = all_keys.iter().map(|k| cand(k, k, 0.5, None)).collect();
+        let biases = DimensionBiases { key: Some(0.0), ..Default::default() };
+        let out = rank(&seeds, &cands, biases, SuggestionKeyFilter::Strict, None);
+        assert!(!out.is_empty());
+        let returned: HashSet<String> = names(&out, &cands).into_iter().collect();
+        let mut one_deck_only = 0;
+        for k in all_keys {
+            let both = fits("Am", k) && fits("Em", k);
+            let either = fits("Am", k) || fits("Em", k);
+            assert_eq!(returned.contains(&format!("artist\x00{}", k.to_lowercase())), both, "{k}");
+            if either && !both { one_deck_only += 1; }
+        }
+        assert!(one_deck_only > 0, "test needs a one-deck-only candidate");
+
+        // No candidate fits both decks → fall back to fitting at least one.
+        let seeds = [seed("Am"), seed("D#m")];
+        let only_one: Vec<_> = ["Am", "Em", "D#m", "A#m"].iter()
+            .filter(|k| fits("Am", k) != fits("D#m", k))
+            .map(|k| cand(k, k, 0.5, None)).collect();
+        assert!(!only_one.is_empty());
+        let out = rank(&seeds, &only_one, biases, SuggestionKeyFilter::Strict, None);
+        assert_eq!(out.len(), only_one.len());
+    }
+
+    #[test]
+    fn all_slots_off_uses_key_filter_and_roll_only() {
+        let seeds = [seed("Am")];
+        let cands = [
+            cand("a", "Am", 0.1, Some(0.0)),
+            cand("b", "Am", 0.9, Some(0.9)),
+            cand("c", "C", 0.5, Some(0.5)),
+            cand("tritone", "D#m", 0.5, Some(0.1)),
+        ];
+        let biases = DimensionBiases::default();
+        let out = rank(&seeds, &cands, biases, SuggestionKeyFilter::Strict, Some(99));
+        assert!(!names(&out, &cands).contains(&"artist\x00tritone".to_string()));
+        for s in &out {
+            assert_eq!(s.base, 0.0);
+            assert_eq!(s.rank_value, roll_offset(Some(99), &cands[s.index].track_key));
+        }
+        for w in out.windows(2) { assert!(w[0].rank_value >= w[1].rank_value); }
+    }
+
+    #[test]
+    fn no_seed_key_skips_key_dimension_and_filter() {
+        let seeds = [SeedFeatures { key: None, stems: None }];
+        let cands = [cand("a", "Am", 0.5, None), cand("b", "D#m", 0.5, None)];
+        let biases = DimensionBiases { key: Some(0.0), ..Default::default() };
+        let out = rank(&seeds, &cands, biases, SuggestionKeyFilter::Strict, None);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|s| s.components.key_reward.is_none()));
+    }
+
+    #[test]
+    fn style_active_excludes_candidates_without_vector() {
+        let seeds = [seed("Am")];
+        let cands = [cand("a", "Am", 0.5, Some(0.1)), cand("novec", "Am", 0.5, None)];
+        let with_style = DimensionBiases { style: Some(0.0), ..Default::default() };
+        assert_eq!(rank(&seeds, &cands, with_style, SuggestionKeyFilter::Strict, None).len(), 1);
+        let without = DimensionBiases { key: Some(0.0), ..Default::default() };
+        assert_eq!(rank(&seeds, &cands, without, SuggestionKeyFilter::Strict, None).len(), 2);
+    }
+
+    #[test]
+    fn roll_unit_is_fixed_and_bounded() {
+        assert_eq!(roll_unit(1, "a\x00b"), roll_unit(1, "a\x00b"));
+        assert_ne!(roll_unit(1, "a\x00b"), roll_unit(2, "a\x00b"));
+        for r in 0..1000u64 {
+            let u = roll_unit(r, "artist\x00title");
+            assert!((-1.0..=1.0).contains(&u));
+        }
+    }
+
+    // ── Database pipeline ──
+
+    fn test_db() -> (tempfile::TempDir, Arc<DatabaseService>, Vec<String>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = DatabaseService::in_memory(dir.path()).unwrap();
+        let mut paths = Vec::new();
+        for (i, (title, k, pca)) in [
+            ("seed", "Am", Some(vec![1.0f32, 0.0, 0.0])),
+            ("near", "Am", Some(vec![0.9, 0.1, 0.0])),
+            ("far", "Am", Some(vec![0.0, 1.0, 0.0])),
+            ("novec", "Am", None),
+        ].into_iter().enumerate() {
+            let path = dir.path().join(format!("{title}.flac"));
+            std::fs::write(&path, b"x").unwrap();
+            let mut t = Track::new(path.clone(), title);
+            t.artist = Some(format!("artist{i}"));
+            t.key = Some(k.to_string());
+            let id = db.save_track(&t).unwrap();
+            if let Some(v) = pca { db.store_pca_embedding(id, &v).unwrap(); }
+            paths.push(path.to_string_lossy().to_string());
+        }
+        (dir, db, paths)
+    }
+
+    fn run_query(db: &Arc<DatabaseService>, root: &std::path::Path, seed: &str, biases: DimensionBiases, roll: Option<u64>, emit: bool) -> Vec<SuggestedTrack> {
+        let sources = vec![DbSource { db: db.clone(), collection_root: root.to_path_buf(), name: "Local".into() }];
+        query_suggestions(
+            &sources, vec![seed.to_string()], biases, roll, KeyScoringModel::Krumhansl,
+            cfg(SuggestionKeyFilter::Strict), 10_000, 100, &HashSet::new(), None, None, emit,
+        ).unwrap()
+    }
+
+    #[test]
+    fn track_without_vector_appears_when_style_inactive() {
+        let (dir, db, paths) = test_db();
+        let titles = |v: &[SuggestedTrack]| v.iter().map(|s| s.track.title.clone()).collect::<Vec<_>>();
+        let no_style = run_query(&db, dir.path(), &paths[0], DimensionBiases { key: Some(0.0), ..Default::default() }, None, false);
+        assert!(titles(&no_style).contains(&"novec".to_string()), "{:?}", titles(&no_style));
+        let style = run_query(&db, dir.path(), &paths[0], DimensionBiases { style: Some(-1.0), ..Default::default() }, None, false);
+        let t = titles(&style);
+        assert!(!t.contains(&"novec".to_string()), "{t:?}");
+        assert_eq!(t.first().map(String::as_str), Some("near"), "{t:?}");
+    }
+
+    #[test]
+    fn score_does_not_depend_on_roll_or_components() {
+        let (dir, db, paths) = test_db();
+        let biases = DimensionBiases { key: Some(0.3), energy: Some(-0.2), style: Some(0.5) };
+        let graph = run_query(&db, dir.path(), &paths[0], biases, None, true);
+        let player = run_query(&db, dir.path(), &paths[0], biases, Some(12345), false);
+        let g: HashMap<String, f32> = graph.iter().map(|s| (s.track.title.clone(), s.score)).collect();
+        assert_eq!(g.len(), player.len());
+        for s in &player { assert_eq!(g[&s.track.title], s.score, "{}", s.track.title); }
+    }
 }

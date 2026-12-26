@@ -117,8 +117,10 @@ pub fn handle(app: &mut MeshApp, msg: SettingsMessage) -> Task<Message> {
             app.settings.draft_show_browser_analytics = enabled;
             Task::none()
         }
-        UpdateSuggestionBlendMode(mode) => {
-            app.settings.draft_suggestion_blend_mode = mode;
+        UpdateSuggestionSlot(slot, dim) => {
+            app.settings.draft_suggestion_slots = mesh_core::suggestions::config::assign_slot(
+                app.settings.draft_suggestion_slots, slot, dim,
+            );
             Task::none()
         }
         UpdateSuggestionTransitionReach(reach) => {
@@ -295,7 +297,7 @@ pub fn handle(app: &mut MeshApp, msg: SettingsMessage) -> Task<Message> {
             new_config.display.show_local_collection = app.settings.draft_show_local_collection;
             new_config.display.persistent_browse = app.settings.draft_persistent_browse;
             new_config.display.suggestion_playlist_split = app.settings.draft_suggestion_playlist_split;
-            new_config.display.suggestion_blend_mode = app.settings.draft_suggestion_blend_mode;
+            new_config.display.suggestion_slots = app.settings.draft_suggestion_slots;
             new_config.display.suggestion_transition_reach = app.settings.draft_suggestion_transition_reach;
             new_config.display.suggestion_key_filter = app.settings.draft_suggestion_key_filter;
             new_config.display.suggestion_stem_complement = app.settings.draft_suggestion_stem_complement;
@@ -373,6 +375,9 @@ pub fn handle(app: &mut MeshApp, msg: SettingsMessage) -> Task<Message> {
 
             // Apply browser analytics toggle immediately
             app.collection_browser.show_analytics = app.settings.draft_show_browser_analytics;
+
+            // Apply suggestion slot assignment to the browser header immediately
+            app.collection_browser.set_suggestion_slots(app.settings.draft_suggestion_slots);
 
             // Send settings to audio engine via domain
             app.domain.set_phase_sync(app.settings.draft_phase_sync);

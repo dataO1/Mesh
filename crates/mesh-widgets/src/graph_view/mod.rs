@@ -23,12 +23,18 @@ pub struct TrackMeta {
     pub bpm: Option<f64>,
 }
 
+/// Suggestion dimensions shown in the graph view, in slider order.
+pub const GRAPH_DIMENSIONS: [mesh_core::suggestions::config::SuggestionDimension; 3] = [
+    mesh_core::suggestions::config::SuggestionDimension::Key,
+    mesh_core::suggestions::config::SuggestionDimension::Energy,
+    mesh_core::suggestions::config::SuggestionDimension::Style,
+];
+
 /// Messages emitted by the graph view.
 #[derive(Debug, Clone)]
 pub enum GraphViewMessage {
     SeedSelected(i64),
     NodeHovered(Option<i64>),
-    SliderChanged(f32),
     PanZoomChanged { pan: (f32, f32), zoom: f32 },
 }
 
@@ -66,8 +72,10 @@ pub struct GraphViewState {
     // Canvas cache
     pub edge_cache: canvas::Cache,
     pub node_cache: canvas::Cache,
-    // Energy slider
-    pub energy_direction: f32,
+    /// Suggestion dimension fader values (0..1), in [`GRAPH_DIMENSIONS`] order
+    pub dim_values: [f32; 3],
+    /// Whether each dimension is scored (off = like an unassigned slot)
+    pub dim_enabled: [bool; 3],
     /// Whether to L2-normalize PCA vectors before distance computation.
     /// On = equal component weight (flatter clusters). Off = natural variance (sharper clusters).
     pub normalize_vectors: bool,
@@ -110,7 +118,8 @@ impl GraphViewState {
             track_meta: HashMap::new(),
             edge_cache: canvas::Cache::new(),
             node_cache: canvas::Cache::new(),
-            energy_direction: 0.5,
+            dim_values: [0.5; 3],
+            dim_enabled: [true, true, false], // Key and Energy on, Style off
             normalize_vectors: false, // off by default — preserve natural PCA variance
             pca_dims: 0,
             cluster_confidence: HashMap::new(),

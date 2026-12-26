@@ -158,8 +158,12 @@ pub struct MeshApp {
     pub(crate) browser_hide_countdown: u16,
     /// Whether a suggestion seed refresh is already scheduled (debounce guard)
     pub(crate) suggestion_refresh_pending: bool,
-    /// Generation counter for energy direction debounce (trailing-edge: only the last timer fires)
-    pub(crate) energy_debounce_gen: u64,
+    /// Generation counter for suggestion slot debounce (trailing-edge: only the last timer fires)
+    pub(crate) slot_debounce_gen: u64,
+    /// Which decks count as active suggestion seeds (join/leave rules incl. 16-bar silence)
+    pub(crate) seed_tracker: super::seed_tracker::ActiveSeedTracker,
+    /// Random offset seed for suggestions. Redrawn when the active track set changes.
+    pub(crate) suggestion_roll: u64,
     /// Actual JACK client name (for port reconnection)
     pub(crate) audio_client_name: String,
     /// Monitor width for BPM-aware peak resolution (default 1920, set from GotMonitorSize)
@@ -365,6 +369,7 @@ impl MeshApp {
                 cb.arc_warning = active.ui.warning;
                 cb.arc_danger = active.ui.danger;
                 cb.show_analytics = config.display.show_browser_analytics;
+                cb.set_suggestion_slots(config.display.suggestion_slots);
                 cb
             },
             status: if audio_connected { "Audio connected (lock-free)".to_string() } else { "No audio".to_string() },
@@ -394,7 +399,9 @@ impl MeshApp {
             browser_visible: false,
             browser_hide_countdown: 0,
             suggestion_refresh_pending: false,
-            energy_debounce_gen: 0,
+            slot_debounce_gen: 0,
+            seed_tracker: Default::default(),
+            suggestion_roll: super::handlers::browser::new_suggestion_roll(),
             audio_client_name,
             monitor_width: 1920,
             output_latency_samples,
@@ -620,8 +627,12 @@ impl MeshApp {
                 super::handlers::browser::check_suggestion_seeds(self)
             }
 
-            Message::CheckEnergyDebounce(gen) => {
-                super::handlers::browser::check_energy_debounce(self, gen)
+            Message::CheckSlotDebounce(gen) => {
+                super::handlers::browser::check_slot_debounce(self, gen)
+            }
+
+            Message::CheckSeedSilence(deck, gen) => {
+                super::handlers::browser::check_seed_silence(self, deck, gen)
             }
 
             Message::HideBrowserOverlay => {
@@ -751,7 +762,6 @@ impl MeshApp {
                 state.stem_colors = Some(self.collection_browser.arc_stem_colors);
                 state.accent_color = Some(self.collection_browser.arc_success);
                 self.collection_browser.canvas_state.graph = Some(state);
-                self.collection_browser.community_thresholds = Some(data.thresholds);
                 self.collection_browser.graph_building = false;
                 log::info!("[GRAPH] Graph data ready — {} nodes",
                     self.collection_browser.canvas_state.graph.as_ref().map(|s| s.positions.len()).unwrap_or(0));
@@ -1085,11 +1095,6 @@ impl MeshApp {
                     MidiDeckAction::SetFxMacro { macro_index, value } => {
                         Some(DeckMessage::DeckPreset(mesh_widgets::DeckPresetMessage::SetMacro { index: macro_index, value }))
                     }
-                    MidiDeckAction::SetSuggestionEnergy(value) => {
-                        return self.update(Message::CollectionBrowser(
-                            CollectionBrowserMessage::SetEnergyDirection(value),
-                        ));
-                    }
                     MidiDeckAction::ToggleSlip => Some(DeckMessage::ToggleSlip),
                     MidiDeckAction::ToggleKeyMatch => Some(DeckMessage::ToggleKeyMatch),
                     MidiDeckAction::LoadSelected => {
@@ -1214,6 +1219,11 @@ impl MeshApp {
                                 else { self.available_deck_presets.get(i - 1).cloned() }
                             });
                         return self.update(Message::SelectGlobalFxPreset(preset_name));
+                    }
+                    MidiGlobalAction::SetSuggestionSlot { slot, value } => {
+                        return self.update(Message::CollectionBrowser(
+                            CollectionBrowserMessage::SetSuggestionSlot(slot, value),
+                        ));
                     }
                     MidiGlobalAction::SettingsToggle => {
                         if self.settings.is_open {
@@ -2264,15 +2274,12 @@ pub fn build_graph_task(
                     &cache_key,
                     cache_db,
                 );
-                let thresholds = graph_compute::compute_community_thresholds(&pca_data, &cluster_result.clusters);
-
                 Some(super::message::GraphData {
                     positions,
                     clusters: cluster_result.clusters,
                     confidence: cluster_result.confidence,
                     colors: cluster_result.colors,
                     track_meta,
-                    thresholds,
                 })
             })
             .await

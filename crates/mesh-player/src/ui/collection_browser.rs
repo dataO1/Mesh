@@ -18,6 +18,7 @@ use mesh_core::playlist::{DatabaseStorage, NodeId, NodeKind, PlaylistNode, Playl
 use mesh_core::usb::{UsbDevice, UsbStorage};
 use mesh_core::music::MusicalKey;
 use mesh_core::suggestions::scoring::{base_score, classify_transition, transition_type_label};
+use mesh_core::suggestions::config::{SuggestionDimension, DEFAULT_SUGGESTION_SLOTS, SUGGESTION_SLOT_COUNT};
 use mesh_widgets::{
     parse_hex_color, tag_sort_priority, playlist_browser, sort_tracks, sz,
     ArcPoint, ArcTransition, EnergyArcState,
@@ -60,10 +61,10 @@ pub struct CollectionBrowserState {
     suggestion_paths: HashMap<NodeId, PathBuf>,
     /// Whether a suggestion query is in progress
     suggestion_loading: bool,
-    /// Energy direction fader (0.0 = drop, 0.5 = maintain, 1.0 = peak)
-    energy_direction: f32,
-    /// Last set of active seed paths used for suggestions (for change detection)
-    last_seed_paths: Vec<String>,
+    /// Dimension assigned to each suggestion slot (mirrors the saved config)
+    suggestion_slots: [SuggestionDimension; SUGGESTION_SLOT_COUNT],
+    /// Fader value per suggestion slot (0.0..=1.0, 0.5 = middle). Runtime only.
+    slot_values: [f32; SUGGESTION_SLOT_COUNT],
     /// Current encoder scroll index (avoids ambiguous ID→index lookup with duplicates)
     scroll_index: Option<usize>,
     /// Suggestion metadata cache (track_path → SuggestionContext) for history recording
@@ -79,8 +80,6 @@ pub struct CollectionBrowserState {
     pub arc_danger: Color,
     /// Whether graph data is currently being computed
     pub graph_building: bool,
-    /// Dynamic community thresholds from graph clustering (for suggestion algorithm)
-    pub community_thresholds: Option<mesh_core::graph_compute::CommunityThresholds>,
     /// Whether to show the analytics panel (energy arc + graph)
     pub show_analytics: bool,
     /// Combined canvas state: energy arc ribbon + graph view (single Canvas widget).
@@ -109,8 +108,8 @@ pub enum CollectionBrowserMessage {
     ToggleSuggestions,
     /// Refresh suggestions (re-query with current seeds)
     RefreshSuggestions,
-    /// Set energy direction fader value (0.0-1.0)
-    SetEnergyDirection(f32),
+    /// Set a suggestion slot fader value (slot index, 0.0-1.0)
+    SetSuggestionSlot(usize, f32),
     /// Open on-screen keyboard to enter a search query
     OpenSearch,
     /// Clear the current search query
@@ -170,8 +169,8 @@ impl CollectionBrowserState {
             suggestion_tracks: Vec::new(),
             suggestion_paths: HashMap::new(),
             suggestion_loading: false,
-            energy_direction: 0.5,
-            last_seed_paths: Vec::new(),
+            suggestion_slots: DEFAULT_SUGGESTION_SLOTS,
+            slot_values: [0.5; SUGGESTION_SLOT_COUNT],
             scroll_index: None,
             suggestion_context_cache: HashMap::new(),
             played_this_session: HashSet::new(),
@@ -181,7 +180,6 @@ impl CollectionBrowserState {
             arc_warning: Color::from_rgb(0.77, 0.60, 0.17),
             arc_danger: Color::from_rgb(0.65, 0.24, 0.25),
             graph_building: false,
-            community_thresholds: None,
             show_analytics: true,
             canvas_state: mesh_widgets::browser_canvas::BrowserCanvasState {
                 energy_arc: None,
@@ -538,7 +536,7 @@ impl CollectionBrowserState {
             }
             CollectionBrowserMessage::ToggleSuggestions
             | CollectionBrowserMessage::RefreshSuggestions
-            | CollectionBrowserMessage::SetEnergyDirection(_)
+            | CollectionBrowserMessage::SetSuggestionSlot(..)
             | CollectionBrowserMessage::OpenSearch => {
                 // Handled at app level in handlers/browser.rs (needs access to deck state / keyboard)
                 None
@@ -809,8 +807,8 @@ impl CollectionBrowserState {
             .spacing(8)
             .align_y(Alignment::Center);
         header_row = header_row.push(search_btn);
-        if let Some(energy_slider) = self.view_energy_slider() {
-            header_row = header_row.push(energy_slider);
+        if let Some(slot_sliders) = self.view_slot_sliders() {
+            header_row = header_row.push(slot_sliders);
             header_row = header_row.push(Space::new().width(4));
         }
         header_row = header_row.push(suggest_btn);
@@ -849,8 +847,8 @@ impl CollectionBrowserState {
         let search_btn = self.view_search_button();
         let mut header_row = row![].spacing(8).align_y(Alignment::Center);
         header_row = header_row.push(search_btn);
-        if let Some(energy_slider) = self.view_energy_slider() {
-            header_row = header_row.push(energy_slider);
+        if let Some(slot_sliders) = self.view_slot_sliders() {
+            header_row = header_row.push(slot_sliders);
         }
         header_row = header_row.push(suggest_btn);
         let header = container(header_row)
@@ -925,35 +923,51 @@ impl CollectionBrowserState {
         }
     }
 
-    /// Build the energy direction slider (only visible when suggestions are active)
-    fn view_energy_slider(&self) -> Option<Element<'_, CollectionBrowserMessage>> {
+    /// Labels and values of the assigned slots, in slot order: (slot, label, value).
+    pub fn slot_slider_specs(&self) -> Vec<(usize, &'static str, f32)> {
+        (0..SUGGESTION_SLOT_COUNT)
+            .filter_map(|i| {
+                self.suggestion_slots[i]
+                    .position_label(self.slot_values[i])
+                    .map(|label| (i, label, self.slot_values[i]))
+            })
+            .collect()
+    }
+
+    /// Build one small slider per assigned slot (only visible when suggestions are active).
+    /// Sliders narrow as more slots are assigned so the header keeps its buttons in view.
+    fn view_slot_sliders(&self) -> Option<Element<'_, CollectionBrowserMessage>> {
         if !self.suggestions_enabled {
             return None;
         }
-
-        let label = match self.energy_direction {
-            d if d < 0.15 => "DROP",
-            d if d < 0.35 => "COOL",
-            d if d < 0.65 => "HOLD",
-            d if d < 0.85 => "RISE",
-            _ => "PEAK",
+        let specs = self.slot_slider_specs();
+        if specs.is_empty() {
+            return None;
+        }
+        let slider_width = match specs.len() {
+            1 => 80.0,
+            2 => 64.0,
+            _ => 48.0,
         };
 
-        Some(
-            row![
-                text(label).size(sz(9.0)).width(Length::Fixed(30.0)),
-                slider(
-                    0.0..=1.0,
-                    self.energy_direction,
-                    CollectionBrowserMessage::SetEnergyDirection,
-                )
-                .step(0.01)
-                .width(80),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .into(),
-        )
+        let mut sliders = row![].spacing(8).align_y(Alignment::Center);
+        for (slot, label, value) in specs {
+            sliders = sliders.push(
+                row![
+                    text(label).size(sz(9.0)),
+                    slider(
+                        0.0..=1.0,
+                        value,
+                        move |v| CollectionBrowserMessage::SetSuggestionSlot(slot, v),
+                    )
+                    .step(0.01)
+                    .width(Length::Fixed(slider_width)),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            );
+        }
+        Some(sliders.into())
     }
 
     /// Scroll through tree nodes (folders) when not viewing tracks
@@ -1162,17 +1176,35 @@ impl CollectionBrowserState {
         }
     }
 
-    /// Get energy direction value
-    pub fn energy_direction(&self) -> f32 {
-        self.energy_direction
+    /// Dimension assigned to each suggestion slot
+    pub fn suggestion_slots(&self) -> [SuggestionDimension; SUGGESTION_SLOT_COUNT] {
+        self.suggestion_slots
     }
 
-    /// Set energy direction, returns true if changed (>0.001 threshold to filter float noise)
-    pub fn set_energy_direction(&mut self, value: f32) -> bool {
+    /// Update the slot assignment (from config load / settings save)
+    pub fn set_suggestion_slots(&mut self, slots: [SuggestionDimension; SUGGESTION_SLOT_COUNT]) {
+        self.suggestion_slots = slots;
+    }
+
+    /// Fader value per slot (0.0..=1.0)
+    pub fn slot_values(&self) -> [f32; SUGGESTION_SLOT_COUNT] {
+        self.slot_values
+    }
+
+    /// Set a slot fader value, returns true if changed (>0.001 threshold to filter float noise)
+    pub fn set_slot_value(&mut self, slot: usize, value: f32) -> bool {
+        let Some(current) = self.slot_values.get_mut(slot) else { return false };
         let clamped = value.clamp(0.0, 1.0);
-        let changed = (clamped - self.energy_direction).abs() > 0.001;
-        self.energy_direction = clamped;
+        let changed = (clamped - *current).abs() > 0.001;
+        *current = clamped;
         changed
+    }
+
+    /// Fader value of the Energy slot, if Energy is assigned
+    pub fn energy_slot_value(&self) -> Option<f32> {
+        mesh_core::suggestions::config::slot_value_for(
+            &self.suggestion_slots, &self.slot_values, SuggestionDimension::Energy,
+        )
     }
 
     /// Mark suggestion query as loading
@@ -1251,20 +1283,6 @@ impl CollectionBrowserState {
         }
     }
 
-    /// Get the last active seed paths (for change detection in tick)
-    pub fn last_seed_paths(&self) -> &[String] {
-        &self.last_seed_paths
-    }
-
-    /// Update the last seed paths, returns true if they changed
-    pub fn update_seed_paths(&mut self, paths: Vec<String>) -> bool {
-        if paths != self.last_seed_paths {
-            self.last_seed_paths = paths;
-            true
-        } else {
-            false
-        }
-    }
     /// Compute PCA cosine distances between consecutive tracks.
     fn compute_similarities(&mut self) {
         let all_pca = self.active_db().get_all_pca_with_tracks().unwrap_or_default();
@@ -1560,5 +1578,35 @@ fn suggest_inactive_style(_theme: &iced::Theme, _status: iced::widget::button::S
             radius: 4.0.into(),
         },
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SuggestionDimension::*;
+
+    fn browser() -> CollectionBrowserState {
+        let dir = std::env::temp_dir();
+        let db = DatabaseService::in_memory(&dir).unwrap();
+        CollectionBrowserState::new(dir, db, false)
+    }
+
+    #[test]
+    fn header_shows_one_slider_per_assigned_slot() {
+        let mut cb = browser();
+        cb.set_suggestion_slots([Key, Off, Style]);
+        assert_eq!(cb.slot_slider_specs(), vec![(0, "KEY HOLD", 0.5), (2, "STYLE MID", 0.5)]);
+
+        // A hardware control on slot 3 moves the matching slider and label.
+        assert!(cb.set_slot_value(2, 0.9));
+        assert_eq!(cb.slot_slider_specs()[1], (2, "STYLE FAR", 0.9));
+
+        // Assignment changes update the header; the value stays with the slot.
+        cb.set_suggestion_slots([Energy, Off, Off]);
+        assert_eq!(cb.slot_slider_specs(), vec![(0, "NRG HOLD", 0.5)]);
+        cb.set_suggestion_slots([Off, Off, Energy]);
+        assert_eq!(cb.slot_slider_specs(), vec![(2, "NRG HARD", 0.9)]);
+        assert_eq!(cb.energy_slot_value(), Some(0.9));
     }
 }
