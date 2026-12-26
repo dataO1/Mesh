@@ -108,8 +108,18 @@ impl SeparationService {
         progress: Option<ServiceProgressCallback>,
         cancel: Option<&AtomicBool>,
     ) -> Result<StemData> {
-        let input_path = input_path.as_ref();
         let splitter = self.splitter()?;
+        self.separate_with(splitter, input_path.as_ref(), progress, cancel)
+    }
+
+    /// Separate with a given splitter (the shared stage around `split`)
+    fn separate_with(
+        &mut self,
+        splitter: &dyn Splitter,
+        input_path: &Path,
+        progress: Option<ServiceProgressCallback>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<StemData> {
         let info = splitter.info();
         let report = |stage, p, msg: String| {
             if let Some(cb) = &progress {
@@ -210,4 +220,83 @@ fn check_stems(stems: &StemData, input: &super::splitter::StereoAudio) -> Result
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::separation::splitter::{SplitterInfo, StereoAudio};
+
+    /// A complete splitter in a few lines: returns the mix as drums. Adding
+    /// it to the app would only take an entry in `splitters()`.
+    struct Passthrough;
+
+    const INFO: SplitterInfo = SplitterInfo {
+        id: "test-passthrough",
+        display_name: "Passthrough",
+        tooltip: "Test only",
+        sample_rate: 44100,
+        requires_gpu: false,
+        supports_shifts: false,
+        model_files: &[],
+    };
+
+    impl Splitter for Passthrough {
+        fn info(&self) -> &SplitterInfo {
+            &INFO
+        }
+        fn split(&self, audio: &StereoAudio, ctx: &mut SplitContext) -> Result<StemData> {
+            ctx.report(1.0);
+            let silence = vec![0.0; audio.samples.len()];
+            Ok(StemData {
+                sample_rate: audio.sample_rate,
+                channels: 2,
+                drums: audio.samples.clone(),
+                bass: silence.clone(),
+                vocals: silence.clone(),
+                other: silence,
+            })
+        }
+    }
+
+    #[test]
+    fn a_new_splitter_runs_through_the_shared_stage() {
+        // 48 kHz mono input: the shared stage folds it to stereo and
+        // converts it to the splitter's 44.1 kHz
+        let dir = std::env::temp_dir().join(format!("mesh-splitter-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mono48.wav");
+        let spec = hound::WavSpec { channels: 1, sample_rate: 48000, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..48000 {
+            writer.write_sample((i as f32 * 0.01).sin() * 0.5).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let mut service = SeparationService::new().unwrap();
+        let stems = service.separate_with(&Passthrough, &path, None, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert_eq!(stems.sample_rate, 44100);
+        assert_eq!(stems.samples_per_channel(), 44100);
+        assert!(stems.drums.chunks_exact(2).all(|f| f[0] == f[1]));
+        assert!(stems.vocals.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn wrong_length_from_a_splitter_is_rejected() {
+        let input = StereoAudio { sample_rate: 44100, samples: vec![0.0; 20] };
+        let stems = StemData {
+            sample_rate: 44100,
+            channels: 2,
+            drums: vec![0.0; 18],
+            bass: vec![0.0; 20],
+            vocals: vec![0.0; 20],
+            other: vec![0.0; 20],
+        };
+        assert!(check_stems(&stems, &input).is_err());
+        let mut nan = stems.clone();
+        nan.drums = vec![f32::NAN; 20];
+        assert!(check_stems(&nan, &input).is_err());
+    }
 }
