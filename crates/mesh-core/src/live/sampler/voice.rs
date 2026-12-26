@@ -14,16 +14,21 @@ use crate::types::StereoSample;
 // MUSICAL: stab accent, tune by ear.
 /// Gain kick at a note start at full punch (+1 = +6 dB), and its fade time.
 /// It drives the saturation, so it shows as a blown-out attack.
-const PUNCH_GAIN: f32 = 0.6;
+const PUNCH_GAIN: f32 = 1.0;
 const PUNCH_SECS: f32 = 0.03;
-/// Extra mod-envelope pitch depth at full punch (on top of Expression).
+/// Extra mod-envelope pitch and cutoff depth at full punch (on top of
+/// Expression).
 const PUNCH_PITCH: f32 = 1.8;
+const PUNCH_CUTOFF: f32 = 0.5;
 /// Saturation drive at full punch, and the share of it taken back at the
 /// output (in dB terms).
-const PUNCH_SAT_DB: f32 = 15.0;
+const PUNCH_SAT_DB: f32 = 21.0;
 const PUNCH_SAT_BACK: f32 = 0.8;
-/// The mod envelope runs this much slower at full punch.
-const PUNCH_ENV_STRETCH: f32 = 0.8;
+/// The mod envelope runs this much slower at full punch (user, 2026-10-18:
+/// the filter move more pronounced, so only slightly slower).
+const PUNCH_ENV_STRETCH: f32 = 0.3;
+/// Share of the mod envelope's cutoff sweep a held (sustained) note keeps.
+const HELD_CUTOFF_SUSTAIN: f32 = 0.35;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -328,7 +333,10 @@ impl VoiceState {
             let stretch = 1.0 + PUNCH_ENV_STRETCH * punch;
             self.menv = mod_env_value(env, self.menv, self.t / stretch, frames as f32 / sr / stretch, self.stage == Stage::Release);
             cents += self.menv * env.to_pitch * expr * (1.0 + PUNCH_PITCH * punch);
-            cut_cents += self.menv * env.to_cutoff * expr;
+            // Held notes keep part of the sweep, so the filter does not close
+            // on them (user, 2026-10-18: the sustain sounded too low).
+            let cut_env = if self.sustain > 0.0 { HELD_CUTOFF_SUSTAIN + (1.0 - HELD_CUTOFF_SUSTAIN) * self.menv } else { self.menv };
+            cut_cents += cut_env * env.to_cutoff * expr * (1.0 + PUNCH_CUTOFF * punch);
         }
         if lfo.is_on() && self.t >= lfo.delay {
             let ph = (self.t - lfo.delay) * lfo.rate + 0.25;

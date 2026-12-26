@@ -951,11 +951,16 @@ impl Lane {
         }
     }
 
-    /// Queue an option swap for the next bar (the player's choice).
-    pub fn queue_option(&mut self, option: usize) {
+    /// The player's option swap, at the next bar (`quantized`) or now.
+    pub fn queue_option(&mut self, option: usize, quantized: bool) {
         if option < self.options.len() {
             self.base_option = option;
-            self.pending_option = Some(option);
+            if quantized {
+                self.pending_option = Some(option);
+            } else {
+                self.pending_option = None;
+                self.apply_option(option, 0);
+            }
         }
     }
 

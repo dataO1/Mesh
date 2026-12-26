@@ -484,6 +484,7 @@ fn option_swap_lands_on_the_bar() {
     plain.run_to(3.0);
 
     let mut r = rig(lead(), 256);
+    r.send(LiveCommand::SetQuantize(true));
     r.run_to(1.5);
     // Browse while "holding" the lane button, load on release.
     r.send(LiveCommand::BrowseOption { lane: 2, delta: 1 });
@@ -505,6 +506,27 @@ fn option_swap_lands_on_the_bar() {
     assert_eq!(r.sys.controller.lane(1).browse, Some(0), "wraps past the unavailable option");
     r.send(LiveCommand::SetOption { lane: 1, option: 1 });
     assert_eq!(r.sys.controller.lane(1).option, 0);
+}
+
+#[test]
+fn option_swap_is_immediate_without_quantize() {
+    let lead = || {
+        let mut gens = silent();
+        gens[2] = Some(dense_lead());
+        gens
+    };
+    let mut plain = rig(lead(), 256);
+    plain.run_to(2.0);
+
+    let mut r = rig(lead(), 256);
+    r.send(LiveCommand::SetQuantize(false));
+    r.run_to(1.5);
+    let at = r.lanes[2].len();
+    r.send(LiveCommand::SetOption { lane: 2, option: 1 });
+    r.run_to(2.0);
+    let diff = first_difference(&plain.lanes[2], &r.lanes[2]).expect("the other option sounds different");
+    let bar2 = (2.0 * bar_frames(BPM)).ceil() as usize;
+    assert!(diff >= at && diff < bar2, "first difference at {diff}: before the bar (swap at {at}, bar 2 at {bar2})");
 }
 
 #[test]

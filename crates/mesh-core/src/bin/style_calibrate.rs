@@ -246,7 +246,7 @@ fn main() {
         }
         let lane = &mut loaded.lanes[li];
         let measure = |lane: &mut Lane, option: usize, bar: &BarEvents| -> f64 {
-            lane.queue_option(option);
+            lane.queue_option(option, true);
             lane.begin_bar(0);
             // Let the previous option's voices die before measuring.
             render(lane, &[BarEvents::default()], rate, bpm);
@@ -459,7 +459,7 @@ fn output_lufs(loaded: &mut mesh_core::live::loader::LoadedStyle, li: usize, oi:
     let lane = &mut loaded.lanes[li];
     // From silence, so the option measured before leaves no tail.
     lane.reset_sound();
-    lane.queue_option(oi);
+    lane.queue_option(oi, true);
     lane.begin_bar(0);
     render(lane, &[BarEvents::default()], ctx.rate, ctx.bpm);
     let raw = render(lane, &bar_events, ctx.rate, ctx.bpm);

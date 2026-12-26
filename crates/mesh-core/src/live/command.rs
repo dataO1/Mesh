@@ -290,7 +290,7 @@ impl SamplerParam {
                 // Tone CC: low but open enough to bite, not lower (user) .. open.
                 p.tone = 0.5 + 0.5 * v;
                 // Resonance up on the stabby half (user: more pronounced).
-                p.resonance = (p.designed_res + 0.12 * (1.0 - 2.0 * v).max(0.0)).min(0.95);
+                p.resonance = (p.designed_res + 0.2 * (1.0 - 2.0 * v).max(0.0)).min(0.95);
                 // Stab accent on the stab notes (user: blown-out attack, pitch
                 // move), harder on the stabby half.
                 p.punch = STAB_PUNCH + (1.0 - STAB_PUNCH) * stab;
@@ -311,8 +311,9 @@ const STAB_PUNCH: f32 = 0.4;
 pub enum RtMsg {
     /// Switch a lane on or off, at the next bar (`quantized`) or now.
     LaneOn { lane: u8, on: bool, quantized: bool },
-    /// Load a preloaded instrument option / kit at the next bar.
-    Option { lane: u8, option: u16 },
+    /// Load a preloaded instrument option / kit, at the next bar
+    /// (`quantized`) or now.
+    Option { lane: u8, option: u16, quantized: bool },
     /// Instrument parameter driven by performance control `control`.
     InstrumentParam { lane: u8, control: u8, param: u32, value: f32 },
     /// Octave offset of a pitched lane's notes.

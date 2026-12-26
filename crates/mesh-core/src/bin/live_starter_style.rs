@@ -1329,8 +1329,8 @@ default_progression: 0
 loudness: {{ drums: -12, bass: -14, lead: -16, extra: -18 }}
 # Output targets: the processed lanes (mix balance). MUSICAL: the first
 # balance by ear, then drums +1 dB and bass -1.5 dB, then bass -2 dB and both
-# synths +2 dB (by ear).
-output_loudness: {{ drums: -5, bass: -12, lead: -6, extra: -21.5 }}
+# synths +2 dB, then bass +2 dB (by ear).
+output_loudness: {{ drums: -5, bass: -10, lead: -6, extra: -21.5 }}
 
 glue:
   role_hpf: {{ lead: 500, extra: 300 }}
@@ -1483,8 +1483,10 @@ lanes:
       - {{ id: compressor, source: native, settings: {{ threshold: -14, ratio: 4, attack: 2, release: 80, knee: 3, makeup: 2 }} }}
 {mb_bass}      - {{ id: drive, source: native, settings: {{ drive: 3 }}, dry_wet: 0.3 }}
       # After the processing (user): a narrow -4 dB bell at 315 Hz (Q 2.2,
-      # about 250-400 Hz).
-      - {{ id: eq, source: native, settings: {{ bell_1_freq: 315, bell_1_gain: -4, bell_1_q: 2.2 }} }}
+      # about 250-400 Hz). Then (user, 2026-10-18) brighter: a broad +3 dB
+      # around 5 kHz, and -2 dB around 400-600 Hz.
+      - {{ id: eq, source: native, settings: {{ bell_1_freq: 315, bell_1_gain: -4, bell_1_q: 2.2, bell_2_freq: 5000, bell_2_gain: 3, bell_2_q: 0.5 }} }}
+      - {{ id: eq, source: native, settings: {{ bell_1_freq: 500, bell_1_gain: -2, bell_1_q: 1.4 }} }}
     controls:
       - {{ label: cx, target: {{ type: generator, param: complexity }}, default: 0.4 }}
       - {{ label: dens, target: {{ type: generator, param: density }}, default: 0.5 }}

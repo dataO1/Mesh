@@ -180,9 +180,9 @@ impl LiveEngine {
                         l.set_on(on, quantized);
                     }
                 }
-                RtMsg::Option { lane, option } => {
+                RtMsg::Option { lane, option, quantized } => {
                     if let Some(l) = self.lanes.get_mut(lane as usize) {
-                        l.queue_option(option as usize);
+                        l.queue_option(option as usize, quantized);
                     }
                 }
                 RtMsg::InstrumentParam { lane, control, param, value } => {
@@ -870,7 +870,7 @@ impl LiveController {
         l.option = option;
         l.browse = None;
         self.shared.lane(lane).set_option_pending(Some(option as u16));
-        self.rt(RtMsg::Option { lane: lane as u8, option: option as u16 });
+        self.rt(RtMsg::Option { lane: lane as u8, option: option as u16, quantized: self.quantize });
         // The renderer picks form swaps against it; the drum generator also
         // follows the kit (sample and slice counts differ).
         self.render(RenderMsg::Kit { lane: lane as u8, kit: option as u16 });

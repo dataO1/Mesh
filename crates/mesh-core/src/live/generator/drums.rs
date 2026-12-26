@@ -422,6 +422,12 @@ const FEEL_TRIPLET_MAX: f32 = 0.5;
 /// Share of the gap to its next hit a sustained gated hit (break slices, top
 /// chops) holds.
 const FEEL_SUSTAIN: f32 = 0.95;
+/// Voices that play loops (chopped by `start`): their hits are gated to the
+/// density's grid.
+const LOOP_VOICES: [DrumVoice; 2] = [DrumVoice::Break, DrumVoice::Top];
+/// Share of the gap after its own 16th a loop hit holds, with no 16th level
+/// and with all of it.
+const LOOP_HOLD: (f32, f32) = (0.15, FEEL_SUSTAIN);
 /// Velocity of a burst's repeats, from the hit.
 const FEEL_ADD_VEL: f32 = 0.7;
 
@@ -508,6 +514,7 @@ fn rate_feel(density: f32, rng: &PhraseRng, bb: &Backbone, until: usize, add_vel
     } else {
         lerp(FEEL_BURSTS.1, FEEL_BURSTS.2, d * 2.0 - 1.0)
     };
+    let sixteenths = smooth(TRIM_16TH.0, TRIM_16TH.1, d);
     let backbone = bb.kick | bb.snare;
     let until_tick = until as u16 * TICKS_PER_STEP;
     let mut adds = [LiveEvent::default(); STEPS_PER_BAR * 3];
@@ -533,6 +540,18 @@ fn rate_feel(density: f32, rng: &PhraseRng, bb: &Backbone, until: usize, add_vel
             let gap = next.saturating_sub(e.tick);
             let step = (e.tick / TICKS_PER_STEP) as u8;
             if !rng.chance(step, S_FEEL_ADD + vi as u32 * 16, bursts) {
+                if LOOP_VOICES.contains(voice) {
+                    // A loop hit (break slice, top chop) holds its own 16th
+                    // and a share of the gap that grows with the 16th level,
+                    // so a trimmed loop plays the grid's hits instead of the
+                    // loop between them (user, 2026-10-18).
+                    if gap > TICKS_PER_STEP {
+                        let share = lerp(LOOP_HOLD.0, LOOP_HOLD.1, sixteenths);
+                        let hold = TICKS_PER_STEP + ((gap - TICKS_PER_STEP) as f32 * share) as u16;
+                        e.gate = if e.gate > 0 { e.gate.min(hold) } else { hold };
+                    }
+                    continue;
+                }
                 // Sustained: a gated hit holds its slot.
                 if e.gate > 0 && gap > e.gate {
                     e.gate += ((gap - e.gate) as f32 * FEEL_SUSTAIN) as u16;
@@ -1366,11 +1385,29 @@ mod tests {
         let top = *curve.last().unwrap() as f32;
         assert!(curve[0] as f32 > 0.15 * top && (curve[10] as f32) < 0.85 * top, "{curve:?}");
         for w in curve.windows(2) {
-            assert!(w[1] + 2 >= w[0] && ((w[1] as f32 - w[0] as f32) < 0.15 * top), "{curve:?}");
+            assert!(w[1] as f32 + 0.03 * top >= w[0] as f32 && ((w[1] as f32 - w[0] as f32) < 0.15 * top), "{curve:?}");
         }
         // The top has triplet bursts on some seeds.
         let off_grid: usize = (0..100).map(|seed| feel_hits(&g, seed, 1.0).iter().filter(|e| e.tick % TICKS_PER_STEP != 0).count()).sum();
         assert!(off_grid > 0);
+    }
+
+    #[test]
+    fn loop_hits_are_gated_to_the_density_grid() {
+        let g = with_rules(DrumRules { feel: true, ..DrumRules::default() });
+        let held = |density: f32| -> (usize, usize) {
+            let (mut n, mut long) = (0, 0);
+            for seed in 0..60 {
+                for e in feel_hits(&g, seed, density).iter().filter(|e| DrumVoice::of_target(e.target).is_some_and(|v| LOOP_VOICES.contains(&v))) {
+                    n += 1;
+                    assert!(e.gate > 0, "seed {seed}: a loop hit always ends");
+                    long += (e.gate > 2 * TICKS_PER_STEP) as usize;
+                }
+            }
+            (n, long)
+        };
+        let (n, long) = held(0.0);
+        assert!(n > 0 && long * 10 < n, "quarter feel: short hits ({long} of {n} long)");
     }
 
     #[test]

@@ -224,8 +224,14 @@ impl Sampler {
     }
 
     /// Swap the lane's sample bank. Playing voices keep their own sample
-    /// handles; the old bank is freed by the basedrop collector.
+    /// handles and ring out (released, so a mono or tied note never glides
+    /// an old-bank voice on); the old bank is freed by the basedrop collector.
     pub fn set_bank(&mut self, bank: Shared<SampleBank>) {
+        if self.bank.as_ref().is_some_and(|b| !std::ptr::eq::<SampleBank>(&**b, &*bank)) {
+            for v in self.voices.iter_mut().filter(|v| v.st.active && v.st.held) {
+                v.st.release();
+            }
+        }
         self.bank = Some(bank);
     }
 

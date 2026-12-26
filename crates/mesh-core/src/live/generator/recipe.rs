@@ -2,10 +2,10 @@
 //!
 //! A recipe is drawn from the bar's seeds and says:
 //!
-//! - **Voices**: which of ride, shaker, perc, top loop and break the seed
-//!   uses (kick, snare and hats always). The others still render, muted
-//!   until a pad enables them (the RT lane applies the mask, see
-//!   [`DrumVoice`]).
+//! - **Voices**: which of ride, shaker and top loop (one) and which of break
+//!   and perc (one) the seed uses (kick, snare and hats always). The others
+//!   still render, muted until a pad enables them (the RT lane applies the
+//!   mask, see [`DrumVoice`]).
 //! - **Layers and their order**: at density 0 the lane plays its basic groove
 //!   (the archetype's kick anchors, maybe leaner; the backbeat, maybe only
 //!   every second one; offbeat hats). Raising the density brings in the
@@ -156,10 +156,10 @@ const SNARE_HALF_PROB: f32 = 0.35;
 /// Share of seeds with an extra syncopated kick in the kick layer, and where.
 const KICK_EXTRA_PROB: f32 = 0.5;
 const KICK_EXTRA_STEPS: [u8; 5] = [3, 7, 11, 13, 15];
-/// Extra voices (ride, shaker, perc, top) a seed uses: 2 or 3.
-const EXTRA_VOICES: [DrumVoice; 4] = [DrumVoice::Ride, DrumVoice::Shaker, DrumVoice::Perc, DrumVoice::Top];
-/// Share of seeds that use the break.
-const BREAK_PROB: f32 = 0.8;
+/// Cymbal voices next to the hats; a seed uses one.
+const CYMBAL_VOICES: [DrumVoice; 3] = [DrumVoice::Ride, DrumVoice::Shaker, DrumVoice::Top];
+/// Share of seeds that use the break (the others: percussion).
+const BREAK_PROB: f32 = 0.7;
 /// Break roles of the first three bars and their weights.
 const BREAK_BAR_ROLES: [(u8, f32); 5] = [
     (break_role::GAPS, 3.0),
@@ -224,24 +224,20 @@ impl Recipe {
         let hs = |stream: u32, n: u32| rng::hash(sound_seed, lane, 0, n as u8, stream);
         let hp = |stream: u32, n: u32| rng::hash(seed, lane, 0, n as u8, stream);
 
-        // Voices: kick, snare and hats always, then 2-3 of the extra voices.
-        let mut voices = DrumVoice::Kick.bit() | DrumVoice::Snare.bit() | DrumVoice::Hats.bit();
-        let mut extras = EXTRA_VOICES;
-        shuffle(&mut extras, hs(S_VOICES, 0));
-        let count = 2 + rng::below(hs(S_VOICES, 1), 2) as usize;
-        for v in &extras[..count] {
-            voices |= v.bit();
-        }
-        if rng::chance(hs(S_VOICES, 2), BREAK_PROB) {
-            voices |= DrumVoice::Break.bit();
-        }
-        voices &= voice_allowed;
-        // Every seed plays the break or percussion (user, 2026-10-17).
-        let groove = DrumVoice::Break.bit() | DrumVoice::Perc.bit();
-        if voices & groove == 0 {
-            let pick = if rng::chance(hs(S_VOICES, 3), 0.5) { DrumVoice::Break } else { DrumVoice::Perc };
-            let other = if pick == DrumVoice::Break { DrumVoice::Perc } else { DrumVoice::Break };
-            voices |= [pick, other].into_iter().map(|v| v.bit()).find(|b| voice_allowed & b != 0).unwrap_or(0);
+        // Voices: kick, snare and hats always; the break or percussion, never
+        // both (user, 2026-10-18: they fight for the same steps); one of
+        // ride, shaker and top loop, so at most two cymbal voices with the
+        // hats. A voice the style turns off gives way to the other choice.
+        let mut voices = (DrumVoice::Kick.bit() | DrumVoice::Snare.bit() | DrumVoice::Hats.bit()) & voice_allowed;
+        let groove = if rng::chance(hs(S_VOICES, 2), BREAK_PROB) {
+            [DrumVoice::Break, DrumVoice::Perc]
+        } else {
+            [DrumVoice::Perc, DrumVoice::Break]
+        };
+        let mut cymbals = CYMBAL_VOICES;
+        shuffle(&mut cymbals, hs(S_VOICES, 0));
+        for choice in [&groove[..], &cymbals[..]] {
+            voices |= choice.iter().map(|v| v.bit()).find(|b| voice_allowed & b != 0).unwrap_or(0);
         }
 
         // Layer order: kick and snare first (either way round), then the
@@ -374,17 +370,16 @@ mod tests {
         let recipes: Vec<Recipe> = (0..200).map(|s| Recipe::new(s, s, 0, SeedClass::Main, 0xFF)).collect();
         for r in &recipes {
             assert_eq!(r.voices & 0b111, 0b111, "kick, snare and hats always");
-            let extras = EXTRA_VOICES.iter().filter(|v| r.voices & v.bit() != 0).count();
-            // 2-3, one more when the seed needs percussion (no break).
-            assert!((2..=4).contains(&extras), "{extras}");
-            assert!(r.voices & (DrumVoice::Break.bit() | DrumVoice::Perc.bit()) != 0, "break or percussion");
+            let count = |vs: &[DrumVoice]| vs.iter().filter(|v| r.voices & v.bit() != 0).count();
+            assert_eq!(count(&CYMBAL_VOICES), 1, "one cymbal voice next to the hats");
+            assert_eq!(count(&[DrumVoice::Break, DrumVoice::Perc]), 1, "break or percussion, never both");
             assert!(r.entry[Layer::Kick as usize] < 0.3 && r.entry[Layer::Snare as usize] < 0.3, "backbone first");
             assert!(r.entry[Layer::Hats2 as usize] <= r.entry[Layer::Hats3 as usize]);
         }
         let distinct = |f: fn(&Recipe) -> usize| recipes.iter().map(f).collect::<std::collections::HashSet<_>>().len();
         assert_eq!(distinct(|r| r.hats), HATS_PATTERNS.len());
         assert_eq!(distinct(|r| r.ride), RIDE_PATTERNS.len());
-        assert!(distinct(|r| r.voices as usize) > 6);
+        assert_eq!(distinct(|r| r.voices as usize), 6, "break or perc times ride, shaker or top");
         assert!(recipes.iter().any(|r| r.snare_half) && recipes.iter().any(|r| !r.snare_half));
     }
 
