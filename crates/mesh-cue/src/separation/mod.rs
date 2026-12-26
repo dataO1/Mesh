@@ -1,43 +1,37 @@
-//! Audio stem separation module
+//! Audio stem separation
 //!
-//! Provides an abstracted API for separating mixed audio into individual stems
-//! (vocals, drums, bass, other). The backend can be swapped without changing
-//! the calling code.
-//!
-//! ## Architecture
+//! Splits mixed audio into Mesh's four stems (vocals, drums, bass, other).
 //!
 //! ```text
-//! ┌─────────────────────────────────────────────────────────┐
-//! │                  SeparationService                       │
-//! │  • Manages model downloads                              │
-//! │  • Coordinates separation jobs                          │
-//! │  • Handles temp file cleanup                            │
-//! └─────────────────────────────────────────────────────────┘
-//!                              │
-//!                              ▼
-//! ┌─────────────────────────────────────────────────────────┐
-//! │              SeparationBackend (trait)                   │
-//! │  • separate() - core separation logic                   │
-//! │  • supports_gpu() - hardware capability                 │
-//! └─────────────────────────────────────────────────────────┘
-//!                              │
-//!               ┌──────────────┴──────────────┐
-//!               ▼                              ▼
-//!     ┌─────────────────┐            ┌─────────────────┐
-//!     │  CharonBackend  │            │   OrtBackend    │
-//!     │  (charon-audio) │            │  (future: ort)  │
-//!     └─────────────────┘            └─────────────────┘
+//! SeparationService (one per batch)
+//!   decode → stereo → splitter's rate     (decode.rs)
+//!   model download + checks               (model.rs)
+//!   ONNX sessions, GPU policy, GPU probe  (session.rs)
+//!   result checks
+//!        │
+//!        ▼
+//! Splitter (splitter.rs registry)
+//!   htdemucs.rs   Normal
 //! ```
+//!
+//! A splitter returns float stems at the rate and length of its input. The
+//! import converts them to 48 kHz and applies headroom gain.
 
-mod backend;
 mod config;
+mod decode;
 mod error;
+mod htdemucs;
 mod model;
 mod postprocess;
 mod service;
+mod session;
+mod splitter;
+mod stems;
 
-pub use backend::{CharonBackend, OrtBackend, SeparationBackend, StemData};
-pub use config::{BackendType, ModelType, SeparationConfig};
+pub use config::{resolve_splitter_id, BackendType, SeparationConfig};
 pub use error::SeparationError;
 pub use model::ModelManager;
 pub use service::{SeparationProgress, SeparationService, SeparationStage};
+pub use session::{gpu_provider_name, gpu_status, probe_gpu};
+pub use splitter::{splitter, splitters, ModelFile, SplitContext, Splitter, SplitterInfo, StereoAudio, DEFAULT_SPLITTER};
+pub use stems::StemData;

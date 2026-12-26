@@ -1055,6 +1055,8 @@ pub fn auto_tag_from_ml(track_id: i64, ml: &MlAnalysisData, db: &DatabaseService
 /// in float at the splitter's rate.
 fn process_mixed_track(
     file: &MixedAudioFile,
+    service: &mut SeparationService,
+    cancel_flag: &AtomicBool,
     config: &ImportConfig,
     progress_tx: &Sender<ImportProgress>,
     ml_model_dir: Option<&Path>,
@@ -1072,18 +1074,6 @@ fn process_mixed_track(
         return failed(&base_name, "Track already exists in collection".to_string());
     }
 
-    // Get separation config
-    let sep_config = match &config.separation_config {
-        Some(cfg) => cfg.clone(),
-        None => return failed(&base_name, "Separation not configured".to_string()),
-    };
-
-    // Create separation service
-    let service = match SeparationService::with_config(sep_config) {
-        Ok(s) => s,
-        Err(e) => return failed(&base_name, format!("Failed to create separation service: {}", e)),
-    };
-
     // Create progress callback that sends updates
     let base_name_clone = base_name.clone();
     let progress_tx_clone = progress_tx.clone();
@@ -1095,7 +1085,7 @@ fn process_mixed_track(
     });
 
     // Run separation
-    let stems = match service.separate(&file.path, Some(progress_cb)) {
+    let stems = match service.separate(&file.path, Some(progress_cb), Some(cancel_flag)) {
         Ok(s) => s,
         Err(e) => return failed(&base_name, format!("Separation failed: {}", e)),
     };
@@ -1322,6 +1312,20 @@ pub fn run_batch_import_mixed(
     // Load known artists once for filename disambiguation across all tracks
     let known_artists = crate::metadata::get_known_artists(&config.db_service);
 
+    // One separation service for the whole batch, so model sessions stay open
+    let mut service = match SeparationService::with_config(config.separation_config.clone().unwrap_or_default()) {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("run_batch_import_mixed: Failed to create separation service: {}", e);
+            let results: Vec<TrackImportResult> = files
+                .iter()
+                .map(|f| failed(&f.base_name, format!("Failed to create separation service: {}", e)))
+                .collect();
+            let _ = progress_tx.send(ImportProgress::AllComplete { results });
+            return;
+        }
+    };
+
     // Process files sequentially (separation is memory-intensive)
     // TODO: Consider parallel processing with memory limits
     let mut results = Vec::with_capacity(total);
@@ -1346,7 +1350,15 @@ pub fn run_batch_import_mixed(
         });
 
         // Process the track (separation + import)
-        let result = process_mixed_track(file, &config, &progress_tx, ml_model_dir.as_deref(), &known_artists);
+        let result = process_mixed_track(
+            file,
+            &mut service,
+            &cancel_flag,
+            &config,
+            &progress_tx,
+            ml_model_dir.as_deref(),
+            &known_artists,
+        );
 
         // Delete source file on success
         if result.success {

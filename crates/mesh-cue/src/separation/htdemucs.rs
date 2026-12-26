@@ -1,731 +1,64 @@
-//! Separation backend trait and implementations
+//! Normal: htdemucs (Demucs v4 hybrid transformer), 4 stems
 //!
-//! This module defines the `SeparationBackend` trait that abstracts over different
-//! stem separation implementations, allowing the backend to be swapped without
-//! changing calling code.
-//!
-//! ## Available Backends
-//!
-//! - **OrtBackend**: Direct ONNX Runtime via `ort` crate - default, recommended
-//! - **CharonBackend**: Pure Rust via `charon-audio` crate - optional, requires `charon-backend` feature
-//!
-//! The backend can be selected at runtime via `SeparationConfig::backend`.
-//!
-//! ## Enabling CharonBackend
-//!
-//! ```bash
-//! cargo build -p mesh-cue --features charon-backend
-//! ```
+//! Moved here from the old ORT backend without changing the calculation:
+//! triangular segment blending, shift augmentation, "other" as the residual
+//! of the mix, and high-frequency preservation in the drums.
 
-use std::path::Path;
+use super::error::{Result, SeparationError};
+use super::session::GpuPolicy;
+use super::splitter::{ModelFile, SplitContext, Splitter, SplitterInfo, StereoAudio};
+use super::stems::StemData;
+use ort::session::Session;
 
-use super::config::SeparationConfig;
-use super::error::Result;
+/// The htdemucs splitter ("Normal")
+pub struct HtDemucs;
 
-/// Initialize ONNX Runtime for runtime library loading
-///
-/// When built with `load-dynamic` feature, this sets the ORT_DYLIB_PATH environment
-/// variable so ort can find the library at runtime. This enables:
-/// - Windows: MinGW builds using MSVC DirectML binaries from Microsoft
-/// - Linux: Builds using bundled ONNX Runtime with compatible glibc
-///
-/// The library is searched for in the following locations:
-/// 1. Same directory as executable (bundled with app)
-/// 2. /usr/lib/mesh/ (Debian package install location)
-#[cfg(feature = "load-dynamic")]
-fn init_ort_runtime() {
-    use std::sync::Once;
-    static ORT_INIT: Once = Once::new();
+pub static HTDEMUCS: HtDemucs = HtDemucs;
 
-    ORT_INIT.call_once(|| {
-        // Skip if ORT_DYLIB_PATH is already set
-        if std::env::var("ORT_DYLIB_PATH").is_ok() {
-            log::info!("ORT_DYLIB_PATH already set, using existing value");
-            return;
-        }
+const INFO: SplitterInfo = SplitterInfo {
+    id: "htdemucs",
+    display_name: "Normal",
+    tooltip: "Fast. Works on any computer.",
+    sample_rate: 44100,
+    requires_gpu: false,
+    supports_shifts: true,
+    model_files: &[
+        ModelFile {
+            name: "htdemucs.onnx",
+            url: "https://github.com/dataO1/Mesh/releases/download/models/htdemucs.onnx",
+            size: None,
+            sha256: None,
+        },
+        // Weights, referenced by name from the .onnx file
+        ModelFile {
+            name: "htdemucs.onnx.data",
+            url: "https://github.com/dataO1/Mesh/releases/download/models/htdemucs.onnx.data",
+            size: None,
+            sha256: None,
+        },
+    ],
+};
 
-        // Platform-specific library name
-        #[cfg(target_os = "windows")]
-        let lib_name = "onnxruntime.dll";
-        #[cfg(target_os = "linux")]
-        let lib_name = "libonnxruntime.so";
-        #[cfg(target_os = "macos")]
-        let lib_name = "libonnxruntime.dylib";
-
-        // Try multiple locations
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|p| p.to_path_buf()));
-
-        let search_paths: Vec<std::path::PathBuf> = [
-            // 1. Same directory as executable (Windows zip distribution)
-            exe_dir.as_ref().map(|d| d.join(lib_name)),
-            // 2. /usr/lib/mesh/ (Debian package location)
-            #[cfg(target_os = "linux")]
-            Some(std::path::PathBuf::from("/usr/lib/mesh").join(lib_name)),
-            #[cfg(not(target_os = "linux"))]
-            None,
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-
-        // Find the first path that exists
-        for lib_path in &search_paths {
-            if lib_path.exists() {
-                log::info!("Setting ORT_DYLIB_PATH to {:?}", lib_path);
-                std::env::set_var("ORT_DYLIB_PATH", lib_path);
-                return;
-            } else {
-                log::debug!("ONNX Runtime not found at {:?}", lib_path);
-            }
-        }
-
-        log::warn!(
-            "Could not find ONNX Runtime library. Searched: {:?}. \
-             Will try system library paths.",
-            search_paths
-        );
-    });
-}
-
-/// Represents separated audio stems (mono, not interleaved)
-#[derive(Debug, Clone)]
-pub struct StemData {
-    /// Sample rate of all stems
-    pub sample_rate: u32,
-    /// Number of channels (1 = mono, 2 = stereo)
-    pub channels: u16,
-    /// Vocals stem (lead vocals, backing vocals) - interleaved if stereo
-    pub vocals: Vec<f32>,
-    /// Drums stem (kick, snare, hats, cymbals) - interleaved if stereo
-    pub drums: Vec<f32>,
-    /// Bass stem (bass guitar, sub-bass, bass synths) - interleaved if stereo
-    pub bass: Vec<f32>,
-    /// Other stem (everything else - synths, guitars, FX) - interleaved if stereo
-    pub other: Vec<f32>,
-}
-
-impl StemData {
-    /// Create empty stem data
-    pub fn empty(sample_rate: u32) -> Self {
-        Self {
-            sample_rate,
-            channels: 2,
-            vocals: Vec::new(),
-            drums: Vec::new(),
-            bass: Vec::new(),
-            other: Vec::new(),
-        }
+impl Splitter for HtDemucs {
+    fn info(&self) -> &SplitterInfo {
+        &INFO
     }
 
-    /// Get the number of samples per channel
-    pub fn samples_per_channel(&self) -> usize {
-        self.vocals.len() / self.channels as usize
-    }
-
-    /// Get total sample count (all channels)
-    pub fn len(&self) -> usize {
-        self.vocals.len()
-    }
-
-    /// Check if stems are empty
-    pub fn is_empty(&self) -> bool {
-        self.vocals.is_empty()
-    }
-
-    /// Duration in seconds
-    pub fn duration_secs(&self) -> f64 {
-        self.samples_per_channel() as f64 / self.sample_rate as f64
-    }
-
-    /// Write all stems to WAV files in a directory
-    ///
-    /// Creates files named: `{base_name}_(Vocals).wav`, etc.
-    /// Returns paths to the created files: (vocals, drums, bass, other)
-    pub fn write_to_wav_files(
-        &self,
-        dir: &std::path::Path,
-        base_name: &str,
-    ) -> std::io::Result<(
-        std::path::PathBuf,
-        std::path::PathBuf,
-        std::path::PathBuf,
-        std::path::PathBuf,
-    )> {
-        use hound::{SampleFormat, WavSpec, WavWriter};
-
-        let spec = WavSpec {
-            channels: self.channels,
-            sample_rate: self.sample_rate,
-            bits_per_sample: 32,
-            sample_format: SampleFormat::Float,
-        };
-
-        let write_stem = |stem: &[f32], suffix: &str| -> std::io::Result<std::path::PathBuf> {
-            let path = dir.join(format!("{}_({}).wav", base_name, suffix));
-            let mut writer = WavWriter::create(&path, spec).map_err(|e| {
-                std::io::Error::new(std::io::ErrorKind::Other, e.to_string())
-            })?;
-            for &sample in stem {
-                writer.write_sample(sample).map_err(|e| {
-                    std::io::Error::new(std::io::ErrorKind::Other, e.to_string())
-                })?;
-            }
-            writer.finalize().map_err(|e| {
-                std::io::Error::new(std::io::ErrorKind::Other, e.to_string())
-            })?;
-            Ok(path)
-        };
-
-        let vocals_path = write_stem(&self.vocals, "Vocals")?;
-        let drums_path = write_stem(&self.drums, "Drums")?;
-        let bass_path = write_stem(&self.bass, "Bass")?;
-        let other_path = write_stem(&self.other, "Other")?;
-
-        Ok((vocals_path, drums_path, bass_path, other_path))
-    }
-}
-
-/// Progress callback for separation operations
-pub type ProgressCallback = Box<dyn Fn(f32) + Send + Sync>;
-
-/// Trait for audio stem separation backends
-///
-/// This trait abstracts over different separation implementations.
-/// All backends should produce equivalent results given the same model.
-///
-/// ## Implementing a New Backend
-///
-/// ```ignore
-/// struct MyBackend;
-///
-/// impl SeparationBackend for MyBackend {
-///     fn separate(&self, input_path: &Path, model_path: &Path,
-///                 config: &SeparationConfig, progress: Option<ProgressCallback>) -> Result<StemData> {
-///         // 1. Decode audio from input_path
-///         // 2. Load ONNX model from model_path
-///         // 3. Run inference
-///         // 4. Return separated stems
-///     }
-///     // ...
-/// }
-/// ```
-pub trait SeparationBackend: Send + Sync {
-    /// Separate an audio file into stems
-    ///
-    /// # Arguments
-    /// * `input_path` - Path to the input audio file (any format supported by Symphonia)
-    /// * `model_path` - Path to the ONNX model file
-    /// * `config` - Separation configuration
-    /// * `progress` - Optional progress callback (0.0 to 1.0)
-    ///
-    /// # Returns
-    /// Separated stems as audio data (vocals, drums, bass, other)
-    fn separate(
-        &self,
-        input_path: &Path,
-        model_path: &Path,
-        config: &SeparationConfig,
-        progress: Option<ProgressCallback>,
-    ) -> Result<StemData>;
-
-    /// Check if GPU acceleration is available
-    fn supports_gpu(&self) -> bool;
-
-    /// Get backend name for logging/UI
-    fn name(&self) -> &'static str;
-
-    /// Check if this backend is currently available
-    /// (dependencies resolved, libraries loaded, etc.)
-    fn is_available(&self) -> bool {
-        true
-    }
-
-    /// Get reason why backend is unavailable (if is_available() returns false)
-    fn unavailable_reason(&self) -> Option<&'static str> {
-        None
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Charon Backend (pure Rust via charon-audio)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Backend using the charon-audio crate
-///
-/// Charon is a pure Rust audio separation library that uses:
-/// - ONNX Runtime or Candle for model inference
-/// - Symphonia for audio decoding
-/// - Rayon for parallel processing
-///
-/// **Status**: Available when compiled with `--features charon-backend`
-/// Requires patched graph_builder for rayon 1.10+ compatibility.
-/// See: <https://github.com/neo4j-labs/graph/pull/139>
-pub struct CharonBackend {
-    /// Whether GPU was detected as available
-    gpu_available: bool,
-}
-
-impl CharonBackend {
-    /// Create a new Charon backend
-    pub fn new() -> Self {
-        let gpu_available = Self::probe_gpu();
-        log::info!("CharonBackend initialized, GPU available: {}", gpu_available);
-        Self { gpu_available }
-    }
-
-    /// Probe for GPU availability
-    fn probe_gpu() -> bool {
-        // charon-audio handles GPU detection internally
-        // For now, assume GPU might be available
-        true
-    }
-}
-
-impl Default for CharonBackend {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(feature = "charon-backend")]
-impl SeparationBackend for CharonBackend {
-    fn separate(
-        &self,
-        input_path: &Path,
-        model_path: &Path,
-        config: &SeparationConfig,
-        progress: Option<ProgressCallback>,
-    ) -> Result<StemData> {
-        use super::error::SeparationError;
-        use charon_audio::{Separator, SeparatorConfig};
-
-        // Verify input file exists
-        if !input_path.exists() {
-            return Err(SeparationError::AudioReadError {
-                path: input_path.to_path_buf(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "Input file not found",
-                ),
-            });
-        }
-
-        // Verify model file exists
-        if !model_path.exists() {
-            return Err(SeparationError::ModelNotFound(
-                model_path.display().to_string(),
-            ));
-        }
-
-        log::info!(
-            "CharonBackend::separate called for {:?} with model {:?}",
-            input_path,
-            model_path
-        );
-        log::info!(
-            "Config: use_gpu={}, segment_length={}s, shifts={}",
-            config.use_gpu,
-            config.segment_length_secs,
-            config.shifts
-        );
-
-        if let Some(cb) = &progress {
-            cb(0.0);
-        }
-
-        // Configure charon-audio separator
-        let charon_config = SeparatorConfig::onnx(model_path)
-            .with_shifts(config.shifts as usize)
-            .with_segment_length(config.segment_length_secs);
-
-        // Create separator
-        let separator = Separator::new(charon_config).map_err(|e| {
-            SeparationError::BackendInitFailed(format!("Charon init failed: {}", e))
-        })?;
-
-        if let Some(cb) = &progress {
+    fn split(&self, audio: &StereoAudio, ctx: &mut SplitContext) -> Result<StemData> {
+        let shifts = ctx.shifts;
+        let progress = ctx.progress;
+        let cancel = ctx.cancel;
+        // GPU if one works, CPU otherwise (unchanged behaviour)
+        let session = ctx.session(0, GpuPolicy::Prefer)?;
+        if let Some(cb) = progress {
             cb(0.1);
         }
-
-        // Run separation
-        let stems = separator.separate_file(input_path).map_err(|e| {
-            SeparationError::SeparationFailed(format!("Charon separation failed: {}", e))
-        })?;
-
-        if let Some(cb) = &progress {
-            cb(0.9);
-        }
-
-        // Convert charon Stems to our StemData format
-        // charon-audio outputs stems as separate audio buffers
-        let stem_data = convert_charon_stems_to_stem_data(stems)?;
-
-        if let Some(cb) = &progress {
-            cb(1.0);
-        }
-
-        Ok(stem_data)
-    }
-
-    fn supports_gpu(&self) -> bool {
-        self.gpu_available
-    }
-
-    fn name(&self) -> &'static str {
-        "Charon"
-    }
-
-    fn is_available(&self) -> bool {
-        true // Available when feature is enabled
-    }
-
-    fn unavailable_reason(&self) -> Option<&'static str> {
-        None
+        run_demucs_inference(&audio.samples, audio.sample_rate, session, shifts, progress, cancel)
     }
 }
 
-#[cfg(not(feature = "charon-backend"))]
-impl SeparationBackend for CharonBackend {
-    fn separate(
-        &self,
-        _input_path: &Path,
-        _model_path: &Path,
-        _config: &SeparationConfig,
-        _progress: Option<ProgressCallback>,
-    ) -> Result<StemData> {
-        use super::error::SeparationError;
-        Err(SeparationError::BackendInitFailed(
-            "CharonBackend not available: compile with --features charon-backend".to_string(),
-        ))
-    }
-
-    fn supports_gpu(&self) -> bool {
-        false
-    }
-
-    fn name(&self) -> &'static str {
-        "Charon"
-    }
-
-    fn is_available(&self) -> bool {
-        false
-    }
-
-    fn unavailable_reason(&self) -> Option<&'static str> {
-        Some("Compile with --features charon-backend to enable")
-    }
-}
-
-/// Convert charon-audio Stems to our StemData format
-#[cfg(feature = "charon-backend")]
-fn convert_charon_stems_to_stem_data(stems: charon_audio::Stems) -> Result<StemData> {
-    use super::error::SeparationError;
-
-    // charon-audio provides stems as named audio buffers
-    // Standard 4-stem model outputs: vocals, drums, bass, other
-    let vocals = stems.get("vocals").ok_or_else(|| {
-        SeparationError::SeparationFailed("Missing vocals stem".to_string())
-    })?;
-    let drums = stems.get("drums").ok_or_else(|| {
-        SeparationError::SeparationFailed("Missing drums stem".to_string())
-    })?;
-    let bass = stems.get("bass").ok_or_else(|| {
-        SeparationError::SeparationFailed("Missing bass stem".to_string())
-    })?;
-    let other = stems.get("other").ok_or_else(|| {
-        SeparationError::SeparationFailed("Missing other stem".to_string())
-    })?;
-
-    // Get sample rate from any stem (they should all be the same)
-    let sample_rate = vocals.sample_rate;
-    let channels = vocals.channels() as u16;
-
-    // Convert from charon's channel-first ndarray format [channels, samples]
-    // to our interleaved format [sample0_L, sample0_R, sample1_L, sample1_R, ...]
-    fn interleave_audio_buffer(buffer: &charon_audio::AudioBuffer) -> Vec<f32> {
-        let num_channels = buffer.channels();
-        let num_samples = buffer.samples();
-        let mut interleaved = Vec::with_capacity(num_channels * num_samples);
-
-        for sample_idx in 0..num_samples {
-            for ch in 0..num_channels {
-                interleaved.push(buffer.data[[ch, sample_idx]]);
-            }
-        }
-        interleaved
-    }
-
-    Ok(StemData {
-        sample_rate,
-        channels,
-        vocals: interleave_audio_buffer(vocals),
-        drums: interleave_audio_buffer(drums),
-        bass: interleave_audio_buffer(bass),
-        other: interleave_audio_buffer(other),
-    })
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ORT Backend (ONNX Runtime via ort crate)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Backend using ONNX Runtime directly via the `ort` crate
-///
-/// This backend:
-/// - Decodes audio using Symphonia (MP3, FLAC, WAV, OGG, etc.)
-/// - Runs Demucs ONNX model via ONNX Runtime
-/// - Supports GPU acceleration via CUDA/DirectML/CoreML
-///
-/// **Status**: Recommended backend, fully functional.
-pub struct OrtBackend {
-    /// Whether GPU was detected as available
-    gpu_available: bool,
-}
-
-impl OrtBackend {
-    /// Create a new ORT backend
-    pub fn new() -> Self {
-        // Initialize ONNX Runtime library path early (before any ort calls)
-        #[cfg(feature = "load-dynamic")]
-        init_ort_runtime();
-
-        let gpu_available = Self::probe_gpu();
-        log::info!(
-            "OrtBackend initialized, GPU available: {}",
-            gpu_available
-        );
-        Self { gpu_available }
-    }
-
-    /// Check if GPU support was compiled in
-    ///
-    /// Note: This is a compile-time check. Runtime availability depends on
-    /// whether the required drivers/libraries (CUDA toolkit, DirectX 12) are installed.
-    fn probe_gpu() -> bool {
-        #[cfg(any(feature = "cuda", feature = "directml"))]
-        {
-            true
-        }
-        #[cfg(not(any(feature = "cuda", feature = "directml")))]
-        {
-            false
-        }
-    }
-
-    /// Get the name of the GPU execution provider compiled in (if any)
-    pub fn gpu_provider_name() -> Option<&'static str> {
-        #[cfg(feature = "cuda")]
-        {
-            return Some("CUDA");
-        }
-        #[cfg(feature = "directml")]
-        {
-            return Some("DirectML");
-        }
-        #[allow(unreachable_code)]
-        None
-    }
-}
-
-impl Default for OrtBackend {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SeparationBackend for OrtBackend {
-    fn separate(
-        &self,
-        input_path: &Path,
-        model_path: &Path,
-        config: &SeparationConfig,
-        progress: Option<ProgressCallback>,
-    ) -> Result<StemData> {
-        use super::error::SeparationError;
-
-        // Verify input file exists
-        if !input_path.exists() {
-            return Err(SeparationError::AudioReadError {
-                path: input_path.to_path_buf(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "Input file not found",
-                ),
-            });
-        }
-
-        // Verify model file exists
-        if !model_path.exists() {
-            return Err(SeparationError::ModelNotFound(
-                model_path.display().to_string(),
-            ));
-        }
-
-        log::info!(
-            "OrtBackend::separate called for {:?} with model {:?}",
-            input_path,
-            model_path
-        );
-        log::info!(
-            "Config: use_gpu={}, segment_length={}s",
-            config.use_gpu,
-            config.segment_length_secs
-        );
-
-        if let Some(ref cb) = progress {
-            cb(0.0);
-        }
-
-        // Step 1: Decode audio file
-        let (audio_data, sample_rate, channels) = decode_audio(input_path)?;
-        log::info!(
-            "Decoded audio: {} samples, {}Hz, {} channels",
-            audio_data.len(),
-            sample_rate,
-            channels
-        );
-
-        if let Some(ref cb) = progress {
-            cb(0.1);
-        }
-
-        // Step 2: Run ONNX inference
-        let stems = run_demucs_inference(
-            &audio_data,
-            sample_rate,
-            channels,
-            model_path,
-            config,
-            progress.as_ref(),
-        )?;
-
-        if let Some(ref cb) = progress {
-            cb(1.0);
-        }
-
-        Ok(stems)
-    }
-
-    fn supports_gpu(&self) -> bool {
-        self.gpu_available
-    }
-
-    fn name(&self) -> &'static str {
-        "ONNX Runtime"
-    }
-
-    fn is_available(&self) -> bool {
-        true
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Audio Decoding (Symphonia)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Decode an audio file to f32 samples using Symphonia
-fn decode_audio(path: &Path) -> Result<(Vec<f32>, u32, u16)> {
-    use super::error::SeparationError;
-    use std::fs::File;
-    use symphonia::core::audio::SampleBuffer;
-    use symphonia::core::codecs::DecoderOptions;
-    use symphonia::core::formats::FormatOptions;
-    use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
-
-    let file = File::open(path).map_err(|e| SeparationError::AudioReadError {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
-    // Create a hint with the file extension
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-
-    // Probe the media source
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-        .map_err(|e| SeparationError::UnsupportedFormat(e.to_string()))?;
-
-    let mut format = probed.format;
-
-    // Find the first audio track
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL)
-        .ok_or_else(|| SeparationError::UnsupportedFormat("No audio track found".to_string()))?;
-
-    let track_id = track.id;
-
-    let sample_rate = track
-        .codec_params
-        .sample_rate
-        .ok_or_else(|| SeparationError::UnsupportedFormat("Unknown sample rate".to_string()))?;
-
-    let channels = track
-        .codec_params
-        .channels
-        .map(|c| c.count() as u16)
-        .unwrap_or(2);
-
-    // Create decoder
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|e| SeparationError::UnsupportedFormat(e.to_string()))?;
-
-    let mut samples: Vec<f32> = Vec::new();
-    let mut sample_buf: Option<SampleBuffer<f32>> = None;
-
-    // Decode all packets
-    loop {
-        let packet = match format.next_packet() {
-            Ok(packet) => packet,
-            Err(symphonia::core::errors::Error::IoError(e))
-                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                break;
-            }
-            Err(e) => {
-                log::warn!("Error reading packet: {}", e);
-                break;
-            }
-        };
-
-        if packet.track_id() != track_id {
-            continue;
-        }
-
-        let decoded = match decoder.decode(&packet) {
-            Ok(decoded) => decoded,
-            Err(e) => {
-                log::warn!("Error decoding packet: {}", e);
-                continue;
-            }
-        };
-
-        // Initialize sample buffer on first decode
-        if sample_buf.is_none() {
-            let spec = *decoded.spec();
-            let duration = decoded.capacity() as u64;
-            sample_buf = Some(SampleBuffer::new(duration, spec));
-        }
-
-        if let Some(ref mut buf) = sample_buf {
-            buf.copy_interleaved_ref(decoded);
-            samples.extend_from_slice(buf.samples());
-        }
-    }
-
-    Ok((samples, sample_rate, channels))
-}
+/// Progress callback (0.0 to 1.0)
+type ProgressCallback = dyn Fn(f32) + Send + Sync;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ONNX Inference (Demucs model)
@@ -751,117 +84,23 @@ const DEMUCS_STFT_FRAMES: usize = 336;
 const DEMUCS_MAX_SHIFT: usize = 22050;
 
 /// Run Demucs ONNX model inference with chunked processing
+///
+/// `stereo_audio` is interleaved stereo at 44.1 kHz.
 fn run_demucs_inference(
-    audio: &[f32],
+    stereo_audio: &[f32],
     sample_rate: u32,
-    channels: u16,
-    model_path: &Path,
-    config: &SeparationConfig,
+    session: &mut Session,
+    shifts: u8,
     progress: Option<&ProgressCallback>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<StemData> {
-    use super::error::SeparationError;
     use ndarray::Array3;
-    use ort::session::{builder::GraphOptimizationLevel, Session};
     use ort::value::Tensor;
 
-    // Initialize ONNX Runtime DLL loading (Windows cross-compilation with load-dynamic feature)
-    #[cfg(feature = "load-dynamic")]
-    init_ort_runtime();
-
     // Number of shifts for shift augmentation (from config, clamped to 1-5)
-    let num_shifts = (config.shifts as usize).clamp(1, 5);
-
-    // Demucs expects stereo input
-    let stereo_audio = if channels == 1 {
-        // Convert mono to stereo by duplicating
-        audio.iter().flat_map(|&s| [s, s]).collect::<Vec<f32>>()
-    } else if channels == 2 {
-        audio.to_vec()
-    } else {
-        // Downmix to stereo (take first two channels)
-        audio
-            .chunks(channels as usize)
-            .flat_map(|chunk| [chunk[0], chunk.get(1).copied().unwrap_or(chunk[0])])
-            .collect()
-    };
+    let num_shifts = (shifts as usize).clamp(1, 5);
 
     let num_samples = stereo_audio.len() / 2;
-
-    // Create ONNX session with GPU acceleration if available
-    log::info!("Loading ONNX model from {:?}", model_path);
-
-    // Try GPU execution providers first, fall back to CPU if they fail
-    // Some models (like HTDemucs hybrid) use operators not supported by DirectML/CUDA
-    let mut session = None;
-    let mut used_provider = "CPU";
-
-    // CUDA for NVIDIA GPUs (Linux/Windows with CUDA 12+ installed)
-    #[cfg(feature = "cuda")]
-    if session.is_none() {
-        use ort::execution_providers::CUDAExecutionProvider;
-        log::info!("Trying CUDA execution provider...");
-        match Session::builder()
-            .and_then(|b| b.with_execution_providers([CUDAExecutionProvider::default().build()]))
-            .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3))
-            .and_then(|b| b.commit_from_file(model_path))
-        {
-            Ok(s) => {
-                log::info!("CUDA execution provider initialized successfully");
-                session = Some(s);
-                used_provider = "CUDA";
-            }
-            Err(e) => {
-                log::warn!("CUDA execution provider failed, will try fallback: {}", e);
-            }
-        }
-    }
-
-    // DirectML for DirectX 12 GPUs (Windows - AMD/NVIDIA/Intel)
-    // Note: DirectML has compatibility issues with HTDemucs model (InstanceNorm 3D tensors,
-    // ScatterND operators). It will attempt GPU but gracefully fall back to CPU if needed.
-    #[cfg(feature = "directml")]
-    if session.is_none() {
-        use ort::execution_providers::DirectMLExecutionProvider;
-        log::info!("Trying DirectML execution provider...");
-        match Session::builder()
-            .and_then(|b| {
-                b.with_execution_providers([DirectMLExecutionProvider::default().build()])
-            })
-            .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3))
-            .and_then(|b| b.commit_from_file(model_path))
-        {
-            Ok(s) => {
-                log::info!("DirectML execution provider initialized successfully");
-                session = Some(s);
-                used_provider = "DirectML";
-            }
-            Err(e) => {
-                log::warn!("DirectML execution provider failed, falling back to CPU: {}", e);
-            }
-        }
-    }
-
-    // CPU fallback is always available
-    if session.is_none() {
-        use ort::execution_providers::CPUExecutionProvider;
-        log::info!("Using CPU execution provider");
-        session = Some(
-            Session::builder()
-                .map_err(|e| SeparationError::BackendInitFailed(e.to_string()))?
-                .with_execution_providers([CPUExecutionProvider::default().build()])
-                .map_err(|e| SeparationError::BackendInitFailed(e.to_string()))?
-                .with_optimization_level(GraphOptimizationLevel::Level3)
-                .map_err(|e| SeparationError::BackendInitFailed(e.to_string()))?
-                .commit_from_file(model_path)
-                .map_err(|e| {
-                    SeparationError::BackendInitFailed(format!("Failed to load ONNX model: {}", e))
-                })?,
-        );
-        used_provider = "CPU";
-    }
-
-    let mut session = session.expect("Session should be initialized");
-    log::info!("ONNX session created with {} execution provider", used_provider);
 
     if let Some(cb) = progress {
         cb(0.2);
@@ -919,6 +158,9 @@ fn run_demucs_inference(
 
     // Process each segment
     for seg_idx in 0..num_segments {
+        if cancel.map_or(false, |c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(SeparationError::Cancelled);
+        }
         let start_sample = seg_idx * step_size;
         let end_sample = (start_sample + DEMUCS_SEGMENT_SAMPLES).min(num_samples);
         let segment_len = end_sample - start_sample;
@@ -1581,34 +823,4 @@ fn compute_stft_for_demucs(left: &[f32], right: &[f32]) -> ndarray::Array4<f32> 
     }
 
     stft_output
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_stem_data_duration() {
-        let mut stems = StemData::empty(44100);
-        stems.vocals = vec![0.0; 88200]; // 1 second stereo
-        stems.drums = vec![0.0; 88200];
-        stems.bass = vec![0.0; 88200];
-        stems.other = vec![0.0; 88200];
-
-        assert!((stems.duration_secs() - 1.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn test_charon_backend_unavailable() {
-        let backend = CharonBackend::new();
-        assert!(!backend.is_available());
-        assert!(backend.unavailable_reason().is_some());
-    }
-
-    #[test]
-    fn test_ort_backend_available() {
-        let backend = OrtBackend::new();
-        assert!(backend.is_available());
-        assert_eq!(backend.name(), "ONNX Runtime");
-    }
 }

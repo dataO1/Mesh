@@ -1,14 +1,20 @@
 //! Model management for stem separation
 //!
-//! Handles downloading, caching, and locating ONNX models for audio separation.
-//! Models are downloaded on first use from Hugging Face and cached locally.
+//! Downloads the model files a splitter lists on first use and caches them
+//! in `~/.cache/mesh-cue/models/`. Downloads are checked against
+//! Content-Length, the file's known size and its SHA-256 when given.
 
 use std::fs;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::config::ModelType;
+use sha2::{Digest, Sha256};
+
 use super::error::{Result, SeparationError};
+use super::splitter::ModelFile;
+
+/// Download progress callback (0.0 to 1.0)
+pub type DownloadProgress = Box<dyn Fn(f32) + Send + Sync>;
 
 /// Manages model downloads and caching
 pub struct ModelManager {
@@ -38,254 +44,131 @@ impl ModelManager {
         Ok(base.join("mesh-cue").join("models"))
     }
 
-    /// Get the path to a model, downloading if necessary
-    ///
-    /// Downloads both the .onnx file and accompanying .onnx.data file if the model
-    /// uses external data storage (most large models do).
-    ///
-    /// # Arguments
-    /// * `model` - The model type to get
-    /// * `progress` - Optional progress callback (0.0 to 1.0)
-    ///
-    /// # Returns
-    /// Path to the model file (.onnx)
-    pub fn ensure_model(
-        &self,
-        model: ModelType,
-        progress: Option<Box<dyn Fn(f32) + Send>>,
-    ) -> Result<PathBuf> {
-        let model_path = self.model_path(model);
-        let data_path = self.data_path(model);
-        let needs_data = model.has_external_data();
+    /// Local path of a model file
+    pub fn path(&self, file: &ModelFile) -> PathBuf {
+        self.cache_dir.join(file.name)
+    }
 
-        // Check if all required files exist
-        let model_exists = model_path.exists();
-        let data_exists = !needs_data || data_path.exists();
+    /// Whether all files are in the cache
+    pub fn is_available(&self, files: &[ModelFile]) -> bool {
+        files.iter().all(|f| self.path(f).exists())
+    }
 
-        log::debug!(
-            "Model resolution: {} -> {:?} (exists: {}, data: {})",
-            model.filename(),
-            model_path,
-            model_exists,
-            data_exists
-        );
+    /// Download the files that are missing and return the local paths of
+    /// all of them, in the same order. Progress covers the files to download,
+    /// weighted by size where sizes are known.
+    pub fn ensure(&self, files: &[ModelFile], progress: Option<DownloadProgress>) -> Result<Vec<PathBuf>> {
+        let paths: Vec<PathBuf> = files.iter().map(|f| self.path(f)).collect();
+        let missing: Vec<(&ModelFile, &PathBuf)> =
+            files.iter().zip(&paths).filter(|(_, p)| !p.exists()).collect();
 
-        if model_exists && data_exists {
-            log::info!("Model {} found at {:?}", model.display_name(), model_path);
+        if missing.is_empty() {
+            log::debug!("Model files present: {:?}", paths);
             if let Some(cb) = &progress {
                 cb(1.0);
             }
-            return Ok(model_path);
+            return Ok(paths);
         }
 
-        // Determine what needs to be downloaded
-        let download_model = !model_exists;
-        let download_data = needs_data && !data_exists;
+        // Weight each file by its size, or equally when a size is unknown
+        let weights: Vec<f64> = missing
+            .iter()
+            .map(|(f, _)| f.size.map(|s| s as f64).unwrap_or(0.0))
+            .collect();
+        let total: f64 = weights.iter().sum();
+        let weights: Vec<f64> = if total > 0.0 && weights.iter().all(|&w| w > 0.0) {
+            weights.iter().map(|w| w / total).collect()
+        } else {
+            vec![1.0 / missing.len() as f64; missing.len()]
+        };
 
-        // Download the .onnx file if needed (small, ~2-5MB)
-        if download_model {
-            log::info!(
-                "Downloading model {} from {}",
-                model.display_name(),
-                model.download_url()
-            );
-            // For .onnx file, don't report progress (it's fast)
-            self.download_file(model.download_url(), &model_path, None)?;
-
-            // Report 2% progress after .onnx download
-            if let Some(ref cb) = progress {
-                if download_data {
-                    cb(0.02);
-                }
-            }
+        let progress = progress.map(std::sync::Arc::new);
+        let mut done = 0.0f64;
+        for ((file, path), weight) in missing.iter().zip(&weights) {
+            log::info!("Downloading model file {} from {}", file.name, file.url);
+            let file_progress: Option<DownloadProgress> = progress.clone().map(|cb| {
+                let start = done;
+                let weight = *weight;
+                Box::new(move |p: f32| cb((start + p as f64 * weight) as f32)) as DownloadProgress
+            });
+            self.download_file(file, path, file_progress)?;
+            done += weight;
         }
 
-        // Download the .data file if needed (large, ~160MB)
-        if download_data {
-            log::info!(
-                "Downloading model data from {}",
-                model.data_download_url()
-            );
-            // Pass progress directly for the large .data file
-            // Scale 0-100% of data download to 2-100% overall
-            let data_progress: Option<Box<dyn Fn(f32) + Send>> = if download_model {
-                // Both files: .data progress maps to 2%-100%
-                progress.map(|cb| {
-                    Box::new(move |p: f32| cb(0.02 + p * 0.98)) as Box<dyn Fn(f32) + Send>
-                })
-            } else {
-                // Only .data file: full 0-100%
-                progress
-            };
-            self.download_file(model.data_download_url(), &data_path, data_progress)?;
-        } else if let Some(ref cb) = progress {
+        if let Some(cb) = &progress {
             cb(1.0);
         }
-
-        Ok(model_path)
+        Ok(paths)
     }
 
-    /// Get the local path for the external data file
-    pub fn data_path(&self, model: ModelType) -> PathBuf {
-        self.cache_dir.join(model.data_filename())
-    }
-
-    /// Get the local path where a model would be stored
-    pub fn model_path(&self, model: ModelType) -> PathBuf {
-        self.cache_dir.join(model.filename())
-    }
-
-    /// Check if a model is already downloaded (including external data file)
-    pub fn is_model_available(&self, model: ModelType) -> bool {
-        let model_exists = self.model_path(model).exists();
-        let data_exists = !model.has_external_data() || self.data_path(model).exists();
-        model_exists && data_exists
-    }
-
-    /// Download a file from a URL to the cache directory
-    fn download_file(
-        &self,
-        url: &str,
-        target_path: &std::path::Path,
-        progress: Option<Box<dyn Fn(f32) + Send>>,
-    ) -> Result<()> {
-        // Ensure cache directory exists
+    /// Download one file to the cache, checking size and hash
+    fn download_file(&self, file: &ModelFile, target_path: &Path, progress: Option<DownloadProgress>) -> Result<()> {
         fs::create_dir_all(&self.cache_dir).map_err(SeparationError::Io)?;
 
-        // Create temp file with unique suffix
         let temp_path = target_path.with_extension("tmp");
+        log::info!("Downloading {} to {:?}", file.url, target_path);
 
-        log::info!("Downloading {} to {:?}", url, target_path);
-
-        // Use ureq for HTTP requests (blocking, simple)
-        let response = ureq::get(url)
+        let response = ureq::get(file.url)
             .call()
-            .map_err(|e| SeparationError::ModelDownloadFailed(e.to_string()))?;
+            .map_err(|e| SeparationError::ModelDownloadFailed(format!("{}: {}", file.name, e)))?;
 
-        // Get content length for progress
         let content_length: Option<u64> = response
             .header("Content-Length")
             .and_then(|s| s.parse().ok());
-        log::debug!(
-            "  Content-Length: {}",
-            content_length
-                .map(|l| format!("{} bytes ({:.1} MB)", l, l as f64 / 1_000_000.0))
-                .unwrap_or_else(|| "unknown".to_string())
-        );
+        let expected_len = file.size.or(content_length);
 
-        // Create temp file
-        let mut file = fs::File::create(&temp_path).map_err(SeparationError::Io)?;
-
-        // Read response body with progress updates
+        let mut out = fs::File::create(&temp_path).map_err(SeparationError::Io)?;
         let mut reader = response.into_reader();
-        let mut buffer = [0u8; 8192];
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0u8; 64 * 1024];
         let mut downloaded: u64 = 0;
 
         loop {
-            let bytes_read = reader.read(&mut buffer).map_err(SeparationError::Io)?;
-            if bytes_read == 0 {
+            let n = reader.read(&mut buffer).map_err(SeparationError::Io)?;
+            if n == 0 {
                 break;
             }
+            out.write_all(&buffer[..n]).map_err(SeparationError::Io)?;
+            hasher.update(&buffer[..n]);
+            downloaded += n as u64;
 
-            file.write_all(&buffer[..bytes_read])
-                .map_err(SeparationError::Io)?;
-
-            downloaded += bytes_read as u64;
-
-            // Report progress
-            if let (Some(cb), Some(total)) = (&progress, content_length) {
-                let pct = downloaded as f32 / total as f32;
-                cb(pct.min(0.99)); // Cap at 99% until verification
+            if let (Some(cb), Some(total)) = (&progress, expected_len) {
+                cb((downloaded as f32 / total as f32).min(0.99)); // 99% until verified
             }
         }
+        out.flush().map_err(SeparationError::Io)?;
+        drop(out);
 
-        file.flush().map_err(SeparationError::Io)?;
-        drop(file);
-
-        // Verify download size
-        let actual_size = fs::metadata(&temp_path)
-            .map_err(SeparationError::Io)?
-            .len();
+        let fail = |reason: String| {
+            fs::remove_file(&temp_path).ok();
+            Err(SeparationError::ModelDownloadFailed(format!("{}: {}", file.name, reason)))
+        };
 
         if let Some(expected) = content_length {
-            if actual_size != expected {
-                fs::remove_file(&temp_path).ok();
-                return Err(SeparationError::ModelDownloadFailed(format!(
-                    "Download incomplete: expected {} bytes, got {}",
-                    expected, actual_size
-                )));
+            if downloaded != expected {
+                return fail(format!("download incomplete: expected {} bytes, got {}", expected, downloaded));
             }
         }
+        if let Some(expected) = file.size {
+            if downloaded != expected {
+                return fail(format!("wrong size: expected {} bytes, got {}", expected, downloaded));
+            }
+        }
+        if let Some(expected) = file.sha256 {
+            let actual = format!("{:x}", hasher.finalize());
+            if !actual.eq_ignore_ascii_case(expected) {
+                return fail(format!("SHA-256 mismatch: expected {}, got {}", expected, actual));
+            }
+            log::info!("SHA-256 verified for {}", file.name);
+        }
 
-        // Rename temp to final
         fs::rename(&temp_path, target_path).map_err(SeparationError::Io)?;
-
-        log::info!(
-            "Successfully downloaded {:?} ({} bytes)",
-            target_path.file_name().unwrap_or_default(),
-            actual_size
-        );
+        log::info!("Downloaded {} ({} bytes)", file.name, downloaded);
 
         if let Some(cb) = progress {
             cb(1.0);
         }
-
         Ok(())
-    }
-
-    /// Delete a cached model (including external data file)
-    pub fn delete_model(&self, model: ModelType) -> Result<()> {
-        let model_path = self.model_path(model);
-        if model_path.exists() {
-            fs::remove_file(&model_path).map_err(SeparationError::Io)?;
-            log::info!("Deleted cached model: {:?}", model_path);
-        }
-
-        // Also delete external data file if it exists
-        if model.has_external_data() {
-            let data_path = self.data_path(model);
-            if data_path.exists() {
-                fs::remove_file(&data_path).map_err(SeparationError::Io)?;
-                log::info!("Deleted model data: {:?}", data_path);
-            }
-        }
-        Ok(())
-    }
-
-    /// Get total size of all cached models (including external data files)
-    pub fn cache_size(&self) -> u64 {
-        ModelType::all()
-            .iter()
-            .map(|model| {
-                let model_size = fs::metadata(self.model_path(*model))
-                    .ok()
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                let data_size = if model.has_external_data() {
-                    fs::metadata(self.data_path(*model))
-                        .ok()
-                        .map(|m| m.len())
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                model_size + data_size
-            })
-            .sum()
-    }
-
-    /// Clear all cached models
-    pub fn clear_cache(&self) -> Result<()> {
-        for model in ModelType::all() {
-            self.delete_model(*model)?;
-        }
-        Ok(())
-    }
-}
-
-impl Default for ModelManager {
-    fn default() -> Self {
-        Self::new().expect("Failed to create ModelManager")
     }
 }
 
@@ -294,20 +177,23 @@ mod tests {
     use super::*;
     use std::env::temp_dir;
 
+    const FILE: ModelFile = ModelFile {
+        name: "htdemucs.onnx",
+        url: "https://example.invalid/htdemucs.onnx",
+        size: None,
+        sha256: None,
+    };
+
     #[test]
     fn test_model_path() {
         let cache_dir = temp_dir().join("mesh-test-models");
         let manager = ModelManager::with_cache_dir(cache_dir.clone());
-
-        let path = manager.model_path(ModelType::Demucs4Stems);
-        assert_eq!(path, cache_dir.join("htdemucs.onnx"));
+        assert_eq!(manager.path(&FILE), cache_dir.join("htdemucs.onnx"));
     }
 
     #[test]
-    fn test_is_model_available_false() {
-        let cache_dir = temp_dir().join("mesh-test-models-nonexistent");
-        let manager = ModelManager::with_cache_dir(cache_dir);
-
-        assert!(!manager.is_model_available(ModelType::Demucs4Stems));
+    fn test_is_available_false() {
+        let manager = ModelManager::with_cache_dir(temp_dir().join("mesh-test-models-nonexistent"));
+        assert!(!manager.is_available(&[FILE]));
     }
 }

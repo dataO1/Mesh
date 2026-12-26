@@ -3,9 +3,9 @@
 //! Provides a modal dialog for editing application configuration.
 
 use super::app::{Message, SettingsState};
-use crate::config::{BackendType, BpmSource, ModelType, SeparationConfig};
+use crate::config::{BackendType, BpmSource, SeparationConfig};
 use mesh_widgets::{sz, AppFont, FontSize};
-use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input, Space};
+use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input, tooltip, Space};
 use mesh_core::engine::InterpolationMethod;
 use iced::{Alignment, Element, Length};
 
@@ -458,39 +458,70 @@ fn view_track_name_format_section(state: &SettingsState) -> Element<'_, Message>
     let backend_description = text(state.draft_separation_backend.description())
         .size(sz(12.0));
 
-    // Stem separation model subsection
-    let separation_title = text("Stem Separation Model").size(sz(14.0));
-    let separation_hint = text("Model used for automatic stem separation during import")
+    // Separation quality: one button per splitter
+    let separation_title = text("Separation Quality").size(sz(14.0));
+    let separation_hint = text("Used to split mixed audio files into stems during import")
         .size(sz(12.0));
 
-    // Model selection buttons
-    let model_options = ModelType::all();
-    let model_buttons: Vec<Element<Message>> = model_options
+    let gpu_status = crate::separation::gpu_status();
+    let quality_buttons: Vec<Element<Message>> = crate::separation::splitters()
         .iter()
-        .map(|&model| {
-            let is_selected = state.draft_separation_model == model;
-            let btn = button(text(model.display_name()).size(sz(11.0)))
-                .on_press(Message::UpdateSettingsSeparationModel(model))
+        .map(|splitter| {
+            let info = splitter.info();
+            let is_selected = state.draft_separation_splitter == info.id;
+            // A GPU-only splitter is greyed out until the GPU check passes
+            let unavailable = if info.requires_gpu {
+                match &gpu_status {
+                    Some(Ok(_)) => None,
+                    Some(Err(reason)) => Some(format!("No usable graphics card: {}", reason)),
+                    None => Some("Checking the graphics card...".to_string()),
+                }
+            } else {
+                None
+            };
+            let mut btn = button(text(info.display_name).size(sz(11.0)))
                 .style(if is_selected {
                     iced::widget::button::primary
                 } else {
                     iced::widget::button::secondary
                 })
                 .width(Length::Fixed(130.0));
-            btn.into()
+            if unavailable.is_none() || is_selected {
+                btn = btn.on_press(Message::UpdateSettingsSeparationSplitter(info.id.to_string()));
+            }
+            let tip_text = match &unavailable {
+                Some(reason) => format!("{}\n{}", info.tooltip, reason),
+                None => info.tooltip.to_string(),
+            };
+            tooltip(
+                btn,
+                container(text(tip_text).size(sz(12.0)))
+                    .padding(6)
+                    .style(container::rounded_box),
+                tooltip::Position::Bottom,
+            )
+            .into()
         })
         .collect();
 
-    let model_label = text("Model:").size(sz(14.0));
-    let model_row = row![
-        model_label,
-        row(model_buttons).spacing(4).align_y(Alignment::Center),
+    let quality_label = text("Quality:").size(sz(14.0));
+    let quality_row = row![
+        quality_label,
+        row(quality_buttons).spacing(4).align_y(Alignment::Center),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
 
-    let model_description = text(state.draft_separation_model.description())
-        .size(sz(12.0));
+    // Description line: the selected splitter's tooltip, plus why it can't run
+    let selected = crate::separation::splitter(&state.draft_separation_splitter);
+    let mut quality_text = selected.map(|s| s.info().tooltip.to_string()).unwrap_or_default();
+    if selected.map_or(false, |s| s.info().requires_gpu) {
+        if let Some(Err(reason)) = &gpu_status {
+            quality_text.push_str(&format!(" No usable graphics card: {}", reason));
+        }
+    }
+    let quality_description = text(quality_text).size(sz(12.0));
+    let shifts_supported = selected.map_or(false, |s| s.info().supports_shifts);
 
     // Shift augmentation subsection
     let shifts_title = text("Shift Augmentation").size(sz(14.0));
@@ -542,14 +573,19 @@ fn view_track_name_format_section(state: &SettingsState) -> Element<'_, Message>
             Space::new().height(10),
             separation_title,
             separation_hint,
-            model_row,
-            model_description,
-            Space::new().height(10),
-            shifts_title,
-            shifts_hint,
-            shifts_row,
-            shifts_description,
+            quality_row,
+            quality_description,
         ]
+        .push(shifts_supported.then(|| {
+            column![
+                Space::new().height(10),
+                shifts_title,
+                shifts_hint,
+                shifts_row,
+                shifts_description,
+            ]
+            .spacing(10)
+        }))
         .spacing(10),
     )
     .padding(15)

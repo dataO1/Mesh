@@ -28,8 +28,14 @@ pub enum SeparationError {
     #[error("Backend initialization failed: {0}")]
     BackendInitFailed(String),
 
-    #[error("GPU not available, falling back to CPU")]
-    GpuNotAvailable,
+    #[error("The graphics card (GPU) could not be used: {0}. Try separation quality Normal in Settings.")]
+    GpuUnavailable(String),
+
+    #[error("The graphics card (GPU) ran out of memory: {0}. Close other programs that use the GPU, or use separation quality Normal in Settings.")]
+    GpuOutOfMemory(String),
+
+    #[error("Cancelled")]
+    Cancelled,
 
     #[error("Failed to write stem file: {path}")]
     StemWriteError {

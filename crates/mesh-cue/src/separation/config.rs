@@ -1,6 +1,8 @@
 //! Separation configuration types
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use super::splitter::{splitter, DEFAULT_SPLITTER};
 
 /// Configuration for audio stem separation
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -8,8 +10,11 @@ pub struct SeparationConfig {
     /// Which backend to use for separation
     pub backend: BackendType,
 
-    /// Which model to use
-    pub model: ModelType,
+    /// Id of the splitter to use (see `splitter::splitters`). Old configs
+    /// stored `model: demucs4-stems` or `demucs4-stems-ft`, which load as
+    /// Normal. Unknown values also load as Normal, with a warning.
+    #[serde(alias = "model", default = "default_splitter", deserialize_with = "deserialize_splitter")]
+    pub splitter: String,
 
     /// Whether to attempt GPU acceleration
     pub use_gpu: bool,
@@ -28,11 +33,33 @@ fn default_shifts() -> u8 {
     1
 }
 
+fn default_splitter() -> String {
+    DEFAULT_SPLITTER.to_string()
+}
+
+/// Map a stored splitter id to a known one
+pub fn resolve_splitter_id(stored: &str) -> String {
+    match stored {
+        // Before splitters: htdemucs, and the removed fine-tuned htdemucs
+        "demucs4-stems" | "demucs4-stems-ft" => DEFAULT_SPLITTER.to_string(),
+        id if splitter(id).is_some() => id.to_string(),
+        unknown => {
+            log::warn!("Unknown separation splitter \"{}\" in config, using Normal", unknown);
+            DEFAULT_SPLITTER.to_string()
+        }
+    }
+}
+
+fn deserialize_splitter<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let stored = String::deserialize(deserializer)?;
+    Ok(resolve_splitter_id(&stored))
+}
+
 impl Default for SeparationConfig {
     fn default() -> Self {
         Self {
             backend: BackendType::OnnxRuntime, // ORT is currently the only working backend
-            model: ModelType::Demucs4Stems,
+            splitter: default_splitter(),
             use_gpu: true, // Try GPU, fall back to CPU
             segment_length_secs: 10.0,
             shifts: 1, // Disabled by default (1 = no averaging)
@@ -126,101 +153,39 @@ impl BackendType {
     }
 }
 
-/// Available separation models
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum ModelType {
-    /// Standard Demucs with 4 stems (vocals, drums, bass, other)
-    /// ~163MB, fastest option
-    #[default]
-    Demucs4Stems,
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    /// Fine-tuned Demucs with 4 stems - better quality
-    /// ~163MB, same speed as standard but ~1-3% better SDR
-    Demucs4StemsFt,
-}
-
-impl ModelType {
-    /// Display name for UI
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            Self::Demucs4Stems => "Demucs 4-stem",
-            Self::Demucs4StemsFt => "Demucs 4-stem Fine-tuned",
-        }
+    fn load(model_line: &str) -> SeparationConfig {
+        let yaml = format!(
+            "backend: onnxruntime\n{}\nuse_gpu: true\nsegment_length_secs: 10.0\nshifts: 1\n",
+            model_line
+        );
+        serde_yaml::from_str(&yaml).unwrap()
     }
 
-    /// Description for UI
-    pub fn description(&self) -> &'static str {
-        match self {
-            Self::Demucs4Stems => "Vocals, Drums, Bass, Other - fast (~163MB)",
-            Self::Demucs4StemsFt => "Fine-tuned for better quality (~163MB)",
-        }
+    #[test]
+    fn old_model_values_load_as_normal() {
+        assert_eq!(load("model: demucs4-stems").splitter, "htdemucs");
+        assert_eq!(load("model: demucs4-stems-ft").splitter, "htdemucs");
     }
 
-    /// Model filename (must match the name used during ONNX export, since external data
-    /// files reference it by name)
-    pub fn filename(&self) -> &'static str {
-        match self {
-            Self::Demucs4Stems => "htdemucs.onnx",
-            Self::Demucs4StemsFt => "htdemucs_ft.onnx",
-        }
+    #[test]
+    fn unknown_value_loads_as_normal() {
+        assert_eq!(load("splitter: something-new").splitter, "htdemucs");
+        assert_eq!(load("model: whatever").splitter, "htdemucs");
     }
 
-    /// Base download URL (GitHub releases) - returns the .onnx file URL
-    /// The .onnx.data file is at the same URL with .data appended
-    pub fn download_url(&self) -> &'static str {
-        match self {
-            Self::Demucs4Stems => {
-                "https://github.com/dataO1/Mesh/releases/download/models/htdemucs.onnx"
-            }
-            Self::Demucs4StemsFt => {
-                "https://github.com/dataO1/Mesh/releases/download/models/htdemucs_ft.onnx"
-            }
-        }
+    #[test]
+    fn missing_value_is_normal_and_known_value_is_kept() {
+        assert_eq!(load("").splitter, "htdemucs");
+        assert_eq!(load("splitter: htdemucs").splitter, "htdemucs");
     }
 
-    /// Whether this model has an external data file (.onnx.data)
-    /// ONNX models >2GB use external data storage for weights
-    pub fn has_external_data(&self) -> bool {
-        // All HTDemucs models use external data storage
-        true
-    }
-
-    /// External data filename (e.g., "htdemucs.onnx.data")
-    pub fn data_filename(&self) -> &'static str {
-        match self {
-            Self::Demucs4Stems => "htdemucs.onnx.data",
-            Self::Demucs4StemsFt => "htdemucs_ft.onnx.data",
-        }
-    }
-
-    /// Download URL for the external data file
-    pub fn data_download_url(&self) -> &'static str {
-        match self {
-            Self::Demucs4Stems => {
-                "https://github.com/dataO1/Mesh/releases/download/models/htdemucs.onnx.data"
-            }
-            Self::Demucs4StemsFt => {
-                "https://github.com/dataO1/Mesh/releases/download/models/htdemucs_ft.onnx.data"
-            }
-        }
-    }
-
-    /// Approximate model size in bytes (both .onnx and .onnx.data combined)
-    pub fn size_bytes(&self) -> u64 {
-        match self {
-            Self::Demucs4Stems => 163_000_000,   // ~163MB
-            Self::Demucs4StemsFt => 163_000_000, // ~163MB (same architecture)
-        }
-    }
-
-    /// All available models
-    pub fn all() -> &'static [Self] {
-        &[Self::Demucs4Stems, Self::Demucs4StemsFt]
-    }
-
-    /// Number of output stems (always 4 for supported models)
-    pub fn stem_count(&self) -> usize {
-        4
+    #[test]
+    fn roundtrip_writes_splitter() {
+        let yaml = serde_yaml::to_string(&SeparationConfig::default()).unwrap();
+        assert!(yaml.contains("splitter: htdemucs"), "{yaml}");
     }
 }

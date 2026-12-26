@@ -17,7 +17,7 @@
 //!
 //! Reference: UVR5 filtering.py, Open-Unmix, Nugraha et al. (2016)
 
-use super::backend::StemData;
+use super::stems::StemData;
 use super::error::SeparationError;
 use realfft::num_complex::Complex;
 use realfft::RealFftPlanner;

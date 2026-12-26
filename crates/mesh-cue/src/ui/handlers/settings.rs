@@ -17,6 +17,14 @@ impl MeshCueApp {
         self.settings.is_open = true;
         // Refresh available audio devices
         self.settings.refresh_audio_devices();
+        // Check in the background whether a GPU works, for splitters that need one
+        if crate::separation::gpu_status().is_none()
+            && crate::separation::splitters().iter().any(|s| s.info().requires_gpu)
+        {
+            std::thread::spawn(|| {
+                let _ = crate::separation::probe_gpu();
+            });
+        }
         Task::none()
     }
 
@@ -106,12 +114,9 @@ impl MeshCueApp {
         Task::none()
     }
 
-    /// Handle UpdateSettingsSeparationModel message
-    pub fn handle_update_settings_separation_model(
-        &mut self,
-        model: crate::config::ModelType,
-    ) -> Task<Message> {
-        self.settings.draft_separation_model = model;
+    /// Handle UpdateSettingsSeparationSplitter message
+    pub fn handle_update_settings_separation_splitter(&mut self, id: String) -> Task<Message> {
+        self.settings.draft_separation_splitter = crate::separation::resolve_splitter_id(&id);
         Task::none()
     }
 
@@ -166,7 +171,7 @@ impl MeshCueApp {
 
             // Update separation backend, model, and shifts
             config.analysis.separation.backend = self.settings.draft_separation_backend;
-            config.analysis.separation.model = self.settings.draft_separation_model;
+            config.analysis.separation.splitter = self.settings.draft_separation_splitter.clone();
             config.analysis.separation.shifts = self.settings.draft_separation_shifts;
 
             // Update drafts to show validated values

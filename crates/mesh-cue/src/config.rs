@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use mesh_widgets::{AppFont, FontSize};
 
 // Re-export separation config for convenience
-pub use crate::separation::{BackendType, ModelType, SeparationConfig};
+pub use crate::separation::{BackendType, SeparationConfig};
 
 // Re-export shared config utilities from mesh-core
 // Note: load_config is NOT re-exported - we have a local wrapper that validates

@@ -441,7 +441,7 @@ impl MeshCueApp {
             Message::UpdateSettingsOutputPair(idx) => return self.handle_update_settings_output_pair(idx),
             Message::UpdateSettingsScratchInterpolation(method) => return self.handle_update_settings_scratch_interpolation(method),
             Message::UpdateSettingsSeparationBackend(backend) => return self.handle_update_settings_separation_backend(backend),
-            Message::UpdateSettingsSeparationModel(model) => return self.handle_update_settings_separation_model(model),
+            Message::UpdateSettingsSeparationSplitter(id) => return self.handle_update_settings_separation_splitter(id),
             Message::UpdateSettingsSeparationShifts(shifts) => return self.handle_update_settings_separation_shifts(shifts),
             Message::RefreshAudioDevices => return self.handle_refresh_audio_devices(),
             Message::UpdateSettingsTheme(name) => return self.handle_update_settings_theme(name),

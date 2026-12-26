@@ -12,7 +12,7 @@ use mesh_widgets::PlaylistBrowserMessage;
 
 use crate::analysis::{ReanalysisProgress, ReanalysisScope};
 use crate::batch_import::{ImportProgress, MixedAudioFile, StemGroup};
-use crate::config::{BackendType, BpmSource, ModelType};
+use crate::config::{BackendType, BpmSource};
 use mesh_core::usb::UsbMessage;
 use mesh_widgets::MultibandEditorMessage;
 use super::context_menu::ContextMenuKind;
@@ -167,8 +167,8 @@ pub enum Message {
     UpdateSettingsTheme(String),
     /// Update separation backend type
     UpdateSettingsSeparationBackend(BackendType),
-    /// Update separation model type
-    UpdateSettingsSeparationModel(ModelType),
+    /// Update separation quality (splitter id)
+    UpdateSettingsSeparationSplitter(String),
     /// Update separation shift augmentation (1-5)
     UpdateSettingsSeparationShifts(u8),
     /// Update draft UI font (requires restart)
