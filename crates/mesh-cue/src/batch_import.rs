@@ -35,10 +35,11 @@ use crate::config::{BpmConfig, BpmSource, LoudnessConfig};
 use crate::export::export_stem_file;
 use crate::import::StemImporter;
 use crate::ml_analysis::{self, MlAnalysisResult};
-use crate::separation::{SeparationConfig, SeparationService};
+use crate::separation::{SeparationConfig, SeparationService, StemData};
 use anyhow::{Context, Result};
 use mesh_core::db::{DatabaseService, MlAnalysisData, Track};
-use mesh_core::types::SAMPLE_RATE;
+use mesh_core::audio_file::StemBuffers;
+use mesh_core::types::{StereoSample, SAMPLE_RATE};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs;
@@ -539,7 +540,8 @@ pub fn compute_stem_energy_ratios(
     (v / total, d / total, b / total, o / total)
 }
 
-/// Process a single track group: load stems, analyze, export
+/// Process a single track group: load the stem files, then run the shared
+/// import stage
 ///
 /// This is run by worker threads. When `ml_model_dir` is provided, also runs
 /// ML analysis (genre, embedding, auto-tagging) using a per-worker analyzer
@@ -556,31 +558,19 @@ fn process_single_track(
 
     // Verify group is complete
     if !group.is_complete() {
-        return TrackImportResult {
-            base_name,
-            success: false,
-            error: Some(format!(
-                "Incomplete stem group: only {}/4 stems found",
-                group.stem_count()
-            )),
-            output_path: None,
-        };
+        return failed(
+            &base_name,
+            format!("Incomplete stem group: only {}/4 stems found", group.stem_count()),
+        );
     }
 
     // Check if this track already exists in the collection (skip duplicates)
-    let sanitized_for_check = sanitize_filename(&base_name);
-    let final_check_path = config.collection_path.join("tracks").join(format!("{}.flac", sanitized_for_check));
-    if final_check_path.exists() {
+    if track_exists(config, &base_name) {
         log::info!(
             "process_single_track: '{}' already exists in collection, skipping duplicate import",
             base_name
         );
-        return TrackImportResult {
-            base_name,
-            success: false,
-            error: Some("Track already exists in collection".to_string()),
-            output_path: None,
-        };
+        return failed(&base_name, "Track already exists in collection".to_string());
     }
 
     // Set up the importer
@@ -590,92 +580,182 @@ fn process_single_track(
     importer.set_bass(group.bass.as_ref().unwrap());
     importer.set_other(group.other.as_ref().unwrap());
 
-    // Load and combine stems
+    // Load the four files (checks equal rate and length)
     let imported = match importer.import() {
         Ok(b) => b,
-        Err(e) => {
-            return TrackImportResult {
-                base_name,
-                success: false,
-                error: Some(format!("Failed to load stems: {}", e)),
-                output_path: None,
-            };
-        }
+        Err(e) => return failed(&base_name, format!("Failed to load stems: {}", e)),
     };
-    let source_sample_rate = imported.source_sample_rate;
-    let buffers = imported.buffers;
 
-    // Compute stem energy ratios while buffers are in scope (before any move/drop)
+    import_stems(
+        &base_name,
+        group.source_path.as_deref(),
+        imported.buffers,
+        imported.source_sample_rate,
+        config,
+        ml_model_dir,
+        known_artists,
+    )
+}
+
+/// Result for a track that could not be imported
+fn failed(base_name: &str, error: String) -> TrackImportResult {
+    TrackImportResult {
+        base_name: base_name.to_string(),
+        success: false,
+        error: Some(error),
+        output_path: None,
+    }
+}
+
+/// Whether a track with this name is already in the collection
+fn track_exists(config: &ImportConfig, base_name: &str) -> bool {
+    config
+        .collection_path
+        .join("tracks")
+        .join(format!("{}.flac", sanitize_filename(base_name)))
+        .exists()
+}
+
+/// Mono mix of all four stems: each stem's (L + R) / 2, summed at full level
+fn mono_mix(buffers: &StemBuffers) -> Vec<f32> {
+    (0..buffers.len())
+        .map(|i| {
+            let mono = |s: StereoSample| (s.left + s.right) * 0.5;
+            mono(buffers.vocals[i]) + mono(buffers.drums[i]) + mono(buffers.bass[i]) + mono(buffers.other[i])
+        })
+        .collect()
+}
+
+/// Mono drums stem: (L + R) / 2
+fn drums_mono(buffers: &StemBuffers) -> Vec<f32> {
+    buffers.drums.as_slice().iter().map(|s| (s.left + s.right) * 0.5).collect()
+}
+
+/// Highest absolute sample over all four stems and both channels
+fn stems_peak(buffers: &StemBuffers) -> f32 {
+    [&buffers.vocals, &buffers.drums, &buffers.bass, &buffers.other]
+        .iter()
+        .flat_map(|stem| stem.as_slice().iter())
+        .fold(0.0f32, |peak, s| peak.max(s.left.abs()).max(s.right.abs()))
+}
+
+/// Common gain that brings the loudest sample to full scale. Never above 1:
+/// tracks are only turned down, and only when they would clip.
+fn headroom_gain(peak: f32) -> f32 {
+    if peak > 1.0 {
+        1.0 / peak
+    } else {
+        1.0
+    }
+}
+
+/// Scale all four stems by the same factor, keeping the balance between them
+fn apply_gain(buffers: &mut StemBuffers, gain: f32) {
+    for stem in [&mut buffers.vocals, &mut buffers.drums, &mut buffers.bass, &mut buffers.other] {
+        for s in stem.as_mut_slice() {
+            s.left *= gain;
+            s.right *= gain;
+        }
+    }
+}
+
+/// Shared import stage for every track, separated by Mesh or supplied as
+/// ready-made stems
+///
+/// 1. Stems arrive in float at `source_sample_rate`, already checked for rate and length.
+/// 2. Convert to SAMPLE_RATE (48 kHz) if needed.
+/// 3. One common gain for all stems if the peak is above full scale.
+/// 4. Analysis on audio with the same gain (beat/key/loudness at 44.1 kHz).
+/// 5. 16-bit FLAC at 48 kHz.
+fn import_stems(
+    base_name: &str,
+    source_path: Option<&Path>,
+    buffers: StemBuffers,
+    source_sample_rate: u32,
+    config: &ImportConfig,
+    ml_model_dir: Option<&Path>,
+    known_artists: &std::collections::HashSet<String>,
+) -> TrackImportResult {
+    let base_name = base_name.to_string();
+
+    // Stem energy ratios (unchanged by a common gain)
     let (vocal_density, drums_density, bass_density, other_density) = compute_stem_energy_ratios(&buffers);
 
-    // Create full mix for subprocess analysis (key/LUFS always need all audio content)
-    let mono_samples = match importer.get_mono_sum() {
-        Ok(s) => s,
-        Err(e) => {
-            return TrackImportResult {
-                base_name,
-                success: false,
-                error: Some(format!("Failed to create mono audio for analysis: {}", e)),
-                output_path: None,
-            };
-        }
-    };
-
-    // Create BPM-specific mono based on configured source (drums-only or full mix)
-    let bpm_mono = match config.bpm_config.source {
+    // Analysis audio, built from the stems in memory at the source rate.
+    // Key/LUFS always need the full mix. BPM uses drums only when configured.
+    let mut mono_samples = mono_mix(&buffers);
+    let mut bpm_mono = match config.bpm_config.source {
         BpmSource::Drums => {
-            log::info!("process_single_track: Using drums-only for BPM analysis");
-            match importer.get_drums_mono() {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    log::warn!("process_single_track: Failed to get drums mono, falling back to full mix: {}", e);
-                    None
-                }
-            }
+            log::info!("import_stems: Using drums-only for BPM analysis");
+            Some(drums_mono(&buffers))
         }
         BpmSource::FullMix => None, // Will use mono_samples directly
     };
 
-    // Resample mono audio to 44100 Hz if source is at a different rate.
-    // Essentia's algorithms (BPM, key, onset) internally assume 44100 Hz input.
+    // Convert to the stored rate. Converting can create new peaks, so the
+    // gain is measured afterwards.
+    let mut stored = if source_sample_rate == SAMPLE_RATE {
+        buffers
+    } else {
+        log::info!(
+            "import_stems: '{}' converting {} Hz → {} Hz ({} samples)",
+            base_name, source_sample_rate, SAMPLE_RATE, buffers.len()
+        );
+        let converted = buffers.resample(source_sample_rate, SAMPLE_RATE);
+        drop(buffers);
+        match converted {
+            Ok(c) => c,
+            Err(e) => return failed(&base_name, format!("Failed to convert sample rate: {}", e)),
+        }
+    };
+
+    // One common gain for all stems, never per stem and never upwards
+    let peak = stems_peak(&stored);
+    let gain = headroom_gain(peak);
+    if gain < 1.0 {
+        apply_gain(&mut stored, gain);
+        for s in &mut mono_samples {
+            *s *= gain;
+        }
+        if let Some(bpm) = bpm_mono.as_mut() {
+            for s in bpm.iter_mut() {
+                *s *= gain;
+            }
+        }
+        log::info!(
+            "import_stems: '{}' peak {:.3} ({:+.2} dBFS), all stems turned down by {:.2} dB",
+            base_name, peak, 20.0 * peak.log10(), -20.0 * gain.log10()
+        );
+    } else {
+        log::info!("import_stems: '{}' peak {:.3}, no gain applied", base_name, peak);
+    }
+
+    // Essentia's algorithms (BPM, key, onset) assume 44100 Hz input. A 44.1 kHz
+    // source is used as it is, other rates are converted from the source.
     let (mono_samples, bpm_mono) = if source_sample_rate != 44100 {
         log::info!(
-            "process_single_track: Resampling mono analysis audio {} Hz → 44100 Hz ({} samples)",
+            "import_stems: Resampling mono analysis audio {} Hz → 44100 Hz ({} samples)",
             source_sample_rate,
             mono_samples.len()
         );
         let resampled = match mesh_core::audio_file::resample_mono_audio(&mono_samples, source_sample_rate, 44100) {
             Ok(r) => r,
-            Err(e) => {
-                return TrackImportResult {
-                    base_name,
-                    success: false,
-                    error: Some(format!("Failed to resample for analysis: {}", e)),
-                    output_path: None,
-                };
-            }
+            Err(e) => return failed(&base_name, format!("Failed to resample for analysis: {}", e)),
         };
         let bpm_resampled = match bpm_mono {
             Some(bpm) => match mesh_core::audio_file::resample_mono_audio(&bpm, source_sample_rate, 44100) {
                 Ok(r) => Some(r),
                 Err(e) => {
-                    log::warn!("process_single_track: Failed to resample BPM mono, using full mix: {}", e);
+                    log::warn!("import_stems: Failed to resample BPM mono, using full mix: {}", e);
                     None
                 }
             },
             None => None,
         };
-        log::info!(
-            "process_single_track: Resampled to {} samples at 44100 Hz",
-            resampled.len()
-        );
         (resampled, bpm_resampled)
     } else {
         (mono_samples, bpm_mono)
     };
-
-    // Select BPM audio: drums-only if available, otherwise full mix
-    let bpm_audio = bpm_mono.as_deref().unwrap_or(&mono_samples);
 
     // Intensity is the V18.X scalar projected inside ML analysis and stored
     // in `intensity_score`. No DSP-based intensity components extracted here.
@@ -683,49 +763,30 @@ fn process_single_track(
     // Analyze audio in isolated subprocess (Essentia for key, LUFS, features, BPM, beat grid)
     let analysis = match analyze_in_subprocess(mono_samples, bpm_mono, config.bpm_config.clone()) {
         Ok(a) => a,
-        Err(e) => {
-            return TrackImportResult {
-                base_name,
-                success: false,
-                error: Some(format!("Analysis failed: {}", e)),
-                output_path: None,
-            };
-        }
+        Err(e) => return failed(&base_name, format!("Analysis failed: {}", e)),
     };
 
     log::info!(
-        "process_single_track: '{}' analyzed: BPM={:.1}, Key={}",
+        "import_stems: '{}' analyzed: BPM={:.1}, Key={}",
         base_name,
         analysis.bpm,
         analysis.key
     );
 
     // Extract artist/title from embedded tags and filename patterns
-    let resolved = crate::metadata::resolve_metadata(
-        group.source_path.as_deref(),
-        &base_name,
-        known_artists,
-    );
+    let resolved = crate::metadata::resolve_metadata(source_path, &base_name, known_artists);
 
-    // Calculate resampling ratio: target samples will differ from source if rates mismatch
-    // E.g., 44100 Hz input → 48000 Hz output means samples scale by 48000/44100 = 1.088
-    let resample_ratio = SAMPLE_RATE as f64 / source_sample_rate as f64;
+    // Duration of the stored audio, the same length the beat grid covers
+    let duration_samples = stored.len() as u64;
 
-    // Get duration in samples for beat grid generation (at TARGET sample rate after resampling)
-    let source_duration_samples = buffers.len() as u64;
-    let duration_samples = (source_duration_samples as f64 * resample_ratio) as u64;
-
-    // Get first beat position from analysis — already at system sample rate (48kHz)
-    // because generate_beat_grid() outputs positions at SAMPLE_RATE, and we now pass
-    // correctly scaled duration to it. No resample_ratio needed here.
+    // First beat position from analysis — already at SAMPLE_RATE (48 kHz)
+    // because generate_beat_grid() outputs positions at SAMPLE_RATE.
     let first_beat = analysis.beat_grid.first().copied().unwrap_or(0);
 
-    log::info!(
-        "process_single_track: Resampling {} Hz → {} Hz (ratio: {:.4}), duration: {} → {} samples, first_beat: {}",
-        source_sample_rate, SAMPLE_RATE, resample_ratio, source_duration_samples, duration_samples, first_beat
-    );
+    // ML mel input, taken before the stored buffers are freed
+    let mono_for_mel = if ml_model_dir.is_some() { mono_mix(&stored) } else { Vec::new() };
 
-    // Export to temp file first (export handles resampling from source_sample_rate to SAMPLE_RATE)
+    // Export to temp file first
     let temp_dir = std::env::temp_dir();
     let sanitized_name = sanitize_filename(&base_name);
     let temp_path = temp_dir.join(format!("{}.flac", sanitized_name));
@@ -734,24 +795,15 @@ fn process_single_track(
     let _temp_guard = TempFileGuard::new(temp_path.clone());
 
     // Export audio only - all metadata (BPM, key, cues, loops) is stored in the database
-    if let Err(e) = export_stem_file(&temp_path, &buffers, source_sample_rate) {
-        return TrackImportResult {
-            base_name,
-            success: false,
-            error: Some(format!("Export failed: {}", e)),
-            output_path: None,
-        };
+    if let Err(e) = export_stem_file(&temp_path, &stored, SAMPLE_RATE) {
+        return failed(&base_name, format!("Export failed: {}", e));
     }
+    drop(stored);
 
     // Move to collection
     let tracks_dir = config.collection_path.join("tracks");
     if let Err(e) = fs::create_dir_all(&tracks_dir) {
-        return TrackImportResult {
-            base_name,
-            success: false,
-            error: Some(format!("Failed to create tracks directory: {}", e)),
-            output_path: None,
-        };
+        return failed(&base_name, format!("Failed to create tracks directory: {}", e));
     }
 
     let final_path = tracks_dir.join(format!("{}.flac", sanitized_name));
@@ -759,37 +811,28 @@ fn process_single_track(
     // Copy from temp to collection (fs::rename might fail across filesystems)
     // Temp file cleanup is handled by _temp_guard on drop
     if let Err(e) = fs::copy(&temp_path, &final_path) {
-        return TrackImportResult {
-            base_name,
-            success: false,
-            error: Some(format!("Failed to copy to collection: {}", e)),
-            output_path: None,
-        };
+        return failed(&base_name, format!("Failed to copy to collection: {}", e));
     }
 
-    log::info!(
-        "process_single_track: '{}' exported to {:?}",
-        base_name,
-        final_path
-    );
+    log::info!("import_stems: '{}' exported to {:?}", base_name, final_path);
 
     // ── ML Analysis (24 kHz / 128-band mel → MuQ-MuLan 512-d embedding) ──
     let ml_result: Option<MlAnalysisResult> = if let Some(model_dir) = ml_model_dir {
-        // Compute mel spectrogram from full mix mono (pure Rust DSP)
-        let mono_for_mel = importer.get_mono_sum().unwrap_or_default();
+        // Mel input is the stored 48 kHz audio (with headroom gain), the same
+        // audio re-analysis reads, so imported and re-analysed tracks match.
         let mel = if mono_for_mel.is_empty() {
             None
         } else {
             match ml_analysis::preprocessing::compute_mel_spectrogram(&mono_for_mel, SAMPLE_RATE as f32) {
                 Ok(mel) => {
                     log::info!(
-                        "process_single_track: '{}' mel spectrogram: {} frames × {} bands",
+                        "import_stems: '{}' mel spectrogram: {} frames × {} bands",
                         base_name, mel.frames.len(), mel.n_bands
                     );
                     Some(mel)
                 }
                 Err(e) => {
-                    log::warn!("process_single_track: '{}' mel spectrogram failed: {}", base_name, e);
+                    log::warn!("import_stems: '{}' mel spectrogram failed: {}", base_name, e);
                     None
                 }
             }
@@ -817,17 +860,17 @@ fn process_single_track(
                 match inference {
                     Ok(Ok(result)) => {
                         log::info!(
-                            "process_single_track: '{}' ML analysis complete — genre={:?}",
+                            "import_stems: '{}' ML analysis complete — genre={:?}",
                             base_name, result.data.top_genre,
                         );
                         Some(result)
                     }
                     Ok(Err(e)) => {
-                        log::warn!("process_single_track: '{}' ML inference failed: {}", base_name, e);
+                        log::warn!("import_stems: '{}' ML inference failed: {}", base_name, e);
                         Some(empty())
                     }
                     Err(e) => {
-                        log::warn!("process_single_track: '{}' MuQ-MuLan init failed: {}", base_name, e);
+                        log::warn!("import_stems: '{}' MuQ-MuLan init failed: {}", base_name, e);
                         Some(empty())
                     }
                 }
@@ -853,7 +896,7 @@ fn process_single_track(
     match config.db_service.save_track(&track) {
         Ok(track_id) => {
             log::info!(
-                "process_single_track: '{}' inserted into database (id={})",
+                "import_stems: '{}' inserted into database (id={})",
                 base_name, track_id
             );
 
@@ -861,12 +904,12 @@ fn process_single_track(
             if let Some(ref ml) = ml_result {
                 if let Err(e) = config.db_service.store_ml_analysis(track_id, &ml.data) {
                     log::warn!(
-                        "process_single_track: Failed to store ML analysis for '{}': {}",
+                        "import_stems: Failed to store ML analysis for '{}': {}",
                         base_name, e
                     );
                 } else {
                     log::info!(
-                        "process_single_track: '{}' ML analysis stored",
+                        "import_stems: '{}' ML analysis stored",
                         base_name
                     );
                     // Auto-tag from ML results
@@ -879,11 +922,11 @@ fn process_single_track(
                 // a malformed vector (the ONNX is contractually 512-d).
                 if ml.embedding.len() == ml_analysis::MUQ_MULAN_EMBEDDING_DIM {
                     if let Err(e) = config.db_service.store_ml_embedding(track_id, &ml.embedding) {
-                        log::warn!("process_single_track: Failed to store ML embedding for '{}': {}", base_name, e);
+                        log::warn!("import_stems: Failed to store ML embedding for '{}': {}", base_name, e);
                     }
                 } else if !ml.embedding.is_empty() {
                     log::error!(
-                        "process_single_track: '{}' MuQ-MuLan returned wrong embedding dim {} (expected {}); skipping store",
+                        "import_stems: '{}' MuQ-MuLan returned wrong embedding dim {} (expected {}); skipping store",
                         base_name, ml.embedding.len(), ml_analysis::MUQ_MULAN_EMBEDDING_DIM,
                     );
                 }
@@ -893,11 +936,11 @@ fn process_single_track(
                 // (pre-round-7.7 models still work via the 512-d store above).
                 if ml.embedding_1024.len() == ml_analysis::MUQ_MULAN_HIDDEN_DIM {
                     if let Err(e) = config.db_service.store_ml_intensity_embedding(track_id, &ml.embedding_1024) {
-                        log::warn!("process_single_track: Failed to store ML intensity embedding for '{}': {}", base_name, e);
+                        log::warn!("import_stems: Failed to store ML intensity embedding for '{}': {}", base_name, e);
                     }
                 } else if !ml.embedding_1024.is_empty() {
                     log::error!(
-                        "process_single_track: '{}' MuQ-MuLan intensity head returned wrong dim {} (expected {}); skipping store",
+                        "import_stems: '{}' MuQ-MuLan intensity head returned wrong dim {} (expected {}); skipping store",
                         base_name, ml.embedding_1024.len(), ml_analysis::MUQ_MULAN_HIDDEN_DIM,
                     );
                 }
@@ -907,19 +950,19 @@ fn process_single_track(
                 // ONNX — track then scores as intensity-neutral until re-analysed.
                 if let Some((score, ref axis_version)) = ml.intensity {
                     if let Err(e) = config.db_service.store_intensity_score(track_id, score, axis_version) {
-                        log::warn!("process_single_track: Failed to store intensity score for '{}': {}", base_name, e);
+                        log::warn!("import_stems: Failed to store intensity score for '{}': {}", base_name, e);
                     }
                 }
 
                 // Persist stem energy densities for complement scoring in suggestions
                 if let Err(e) = config.db_service.store_stem_energy(track_id, vocal_density, drums_density, bass_density, other_density) {
-                    log::warn!("process_single_track: Failed to store stem energy for '{}': {}", base_name, e);
+                    log::warn!("import_stems: Failed to store stem energy for '{}': {}", base_name, e);
                 }
             }
         }
         Err(e) => {
             log::warn!(
-                "process_single_track: Failed to insert '{}' into database: {}",
+                "import_stems: Failed to insert '{}' into database: {}",
                 base_name, e
             );
         }
@@ -932,6 +975,7 @@ fn process_single_track(
         output_path: Some(final_path),
     }
 }
+
 
 /// ML-generated tag colors (used for clearing before re-tagging)
 pub const ML_TAG_COLORS: &[&str] = &[
@@ -1008,11 +1052,8 @@ pub fn auto_tag_from_ml(track_id: i64, ml: &MlAnalysisData, db: &DatabaseService
 
 /// Process a mixed audio file: separate into stems, then import
 ///
-/// This function:
-/// 1. Runs stem separation on the mixed audio file
-/// 2. Writes stems to temp WAV files
-/// 3. Uses the existing import pipeline via process_single_track
-/// 4. Cleans up temp stem files
+/// The separated stems go straight into the shared import stage in memory,
+/// in float at the splitter's rate.
 fn process_mixed_track(
     file: &MixedAudioFile,
     config: &ImportConfig,
@@ -1024,45 +1065,24 @@ fn process_mixed_track(
     log::info!("process_mixed_track: Separating '{}'", base_name);
 
     // Check if this track already exists in the collection (skip duplicates)
-    let sanitized_check = sanitize_filename(&base_name);
-    let final_check_path = config.collection_path.join("tracks").join(format!("{}.flac", sanitized_check));
-    if final_check_path.exists() {
+    if track_exists(config, &base_name) {
         log::info!(
             "process_mixed_track: '{}' already exists in collection, skipping duplicate import",
             base_name
         );
-        return TrackImportResult {
-            base_name,
-            success: false,
-            error: Some("Track already exists in collection".to_string()),
-            output_path: None,
-        };
+        return failed(&base_name, "Track already exists in collection".to_string());
     }
 
     // Get separation config
     let sep_config = match &config.separation_config {
         Some(cfg) => cfg.clone(),
-        None => {
-            return TrackImportResult {
-                base_name,
-                success: false,
-                error: Some("Separation not configured".to_string()),
-                output_path: None,
-            };
-        }
+        None => return failed(&base_name, "Separation not configured".to_string()),
     };
 
     // Create separation service
     let service = match SeparationService::with_config(sep_config) {
         Ok(s) => s,
-        Err(e) => {
-            return TrackImportResult {
-                base_name,
-                success: false,
-                error: Some(format!("Failed to create separation service: {}", e)),
-                output_path: None,
-            };
-        }
+        Err(e) => return failed(&base_name, format!("Failed to create separation service: {}", e)),
     };
 
     // Create progress callback that sends updates
@@ -1078,65 +1098,45 @@ fn process_mixed_track(
     // Run separation
     let stems = match service.separate(&file.path, Some(progress_cb)) {
         Ok(s) => s,
-        Err(e) => {
-            return TrackImportResult {
-                base_name,
-                success: false,
-                error: Some(format!("Separation failed: {}", e)),
-                output_path: None,
-            };
-        }
+        Err(e) => return failed(&base_name, format!("Separation failed: {}", e)),
     };
 
     log::info!(
-        "process_mixed_track: '{}' separated, {} samples per stem",
+        "process_mixed_track: '{}' separated, {} samples per stem @ {} Hz",
         base_name,
-        stems.samples_per_channel()
+        stems.samples_per_channel(),
+        stems.sample_rate
     );
 
-    // Write stems to temp directory
-    let temp_dir = std::env::temp_dir().join("mesh-separation");
-    if let Err(e) = fs::create_dir_all(&temp_dir) {
-        return TrackImportResult {
-            base_name,
-            success: false,
-            error: Some(format!("Failed to create temp directory: {}", e)),
-            output_path: None,
-        };
-    }
+    let sample_rate = stems.sample_rate;
+    let buffers = stem_data_to_buffers(&stems);
+    drop(stems);
 
-    let sanitized = sanitize_filename(&base_name);
-    let (vocals_path, drums_path, bass_path, other_path) =
-        match stems.write_to_wav_files(&temp_dir, &sanitized) {
-            Ok(paths) => paths,
-            Err(e) => {
-                return TrackImportResult {
-                    base_name,
-                    success: false,
-                    error: Some(format!("Failed to write temp stems: {}", e)),
-                    output_path: None,
-                };
-            }
-        };
+    import_stems(
+        &base_name,
+        Some(&file.path),
+        buffers,
+        sample_rate,
+        config,
+        ml_model_dir,
+        known_artists,
+    )
+}
 
-    // Create RAII guards for cleanup
-    let _vocals_guard = TempFileGuard::new(vocals_path.clone());
-    let _drums_guard = TempFileGuard::new(drums_path.clone());
-    let _bass_guard = TempFileGuard::new(bass_path.clone());
-    let _other_guard = TempFileGuard::new(other_path.clone());
-
-    // Create a StemGroup from the temp files
-    let mut group = StemGroup::new(base_name.clone());
-    group.source_path = Some(file.path.clone());
-    group.vocals = Some(vocals_path);
-    group.drums = Some(drums_path);
-    group.bass = Some(bass_path);
-    group.other = Some(other_path);
-
-    // Process using existing pipeline
-    // Note: We don't delete source files from group.all_paths() since they're temp files
-    // that will be cleaned up by the guards
-    process_single_track(&group, config, ml_model_dir, known_artists)
+/// Interleaved stereo stems from a splitter → StemBuffers
+fn stem_data_to_buffers(stems: &StemData) -> StemBuffers {
+    let len = stems.samples_per_channel();
+    let mut buffers = StemBuffers::with_length(len);
+    let copy = |src: &[f32], dst: &mut mesh_core::types::StereoBuffer| {
+        for (frame, out) in src.chunks_exact(2).zip(dst.as_mut_slice().iter_mut()) {
+            *out = StereoSample::new(frame[0], frame[1]);
+        }
+    };
+    copy(&stems.vocals, &mut buffers.vocals);
+    copy(&stems.drums, &mut buffers.drums);
+    copy(&stems.bass, &mut buffers.bass);
+    copy(&stems.other, &mut buffers.other);
+    buffers
 }
 
 /// Run the batch import process
@@ -1461,6 +1461,47 @@ mod tests {
         assert_eq!(parse_stem_filename("Test_(Unknown).wav"), None);
         assert_eq!(parse_stem_filename("Test_Vocals.wav"), None);
         assert_eq!(parse_stem_filename("Test.mp3"), None);
+    }
+
+    fn stems_with(drums: f32, others: f32) -> StemBuffers {
+        let mut b = StemBuffers::with_length(4);
+        for i in 0..4 {
+            b.drums.as_mut_slice()[i] = StereoSample::new(drums, -drums * 0.5);
+            b.bass.as_mut_slice()[i] = StereoSample::new(others, others);
+            b.vocals.as_mut_slice()[i] = StereoSample::new(others * 0.5, 0.0);
+            b.other.as_mut_slice()[i] = StereoSample::new(0.0, -others);
+        }
+        b
+    }
+
+    #[test]
+    fn drums_over_full_scale_turn_all_stems_down() {
+        // Drums peak at +2 dB
+        let over = 10f32.powf(2.0 / 20.0);
+        let mut b = stems_with(over, 0.5);
+        let gain = headroom_gain(stems_peak(&b));
+        assert!((20.0 * gain.log10() + 2.0).abs() < 1e-4, "gain {} dB", 20.0 * gain.log10());
+
+        apply_gain(&mut b, gain);
+        assert!((stems_peak(&b) - 1.0).abs() < 1e-6);
+        // Balance between stems unchanged
+        let ratio = b.bass[0].left / b.drums[0].left;
+        assert!((ratio - 0.5 / over).abs() < 1e-6);
+        assert!((b.other[0].right + 0.5 * gain).abs() < 1e-6);
+    }
+
+    #[test]
+    fn no_gain_when_below_full_scale() {
+        let b = stems_with(0.99, 0.5);
+        assert_eq!(headroom_gain(stems_peak(&b)), 1.0);
+        assert_eq!(headroom_gain(1.0), 1.0);
+    }
+
+    #[test]
+    fn negative_peaks_count() {
+        let mut b = stems_with(0.1, 0.1);
+        b.other.as_mut_slice()[2] = StereoSample::new(0.0, -1.5);
+        assert!((stems_peak(&b) - 1.5).abs() < 1e-6);
     }
 
     #[test]
