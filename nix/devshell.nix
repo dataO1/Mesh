@@ -1,7 +1,7 @@
 # Development shell for mesh
 # Provides only what's needed for local cargo build/run/test
 # Heavy deps (PyTorch, libtorch, model conversion) are handled by CI
-{ pkgs, common, rustToolchain }:
+{ pkgs, common, rustToolchain, pkgsUnfree }:
 
 # Commented out: model conversion is handled by CI (release.yml build-models job)
 # Uncomment if you need to run `nix run .#convert-model` locally
@@ -17,6 +17,33 @@
 #   ]);
 # in
 
+let
+  # ONNX Runtime for stem separation and ML analysis (x86_64 Linux).
+  #
+  # The ort crate's own download (pyke cu12 build) has CUDA kernels for
+  # sm_75/80/90 only and no PTX, so every CUDA op fails on RTX 50-series
+  # GPUs (sm_120) with `cudaErrorSymbolNotFound`. Microsoft's official GPU
+  # build carries compute_90 PTX, which the driver compiles for newer GPUs
+  # (first run takes about 40 s, then it is cached). It is also the build the
+  # CUDA .deb bundles (nix/apps/build-deb.nix). Its CPU provider works on
+  # machines without an NVIDIA GPU.
+  ortGpuEnabled = pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64;
+  onnxruntimeGpu = pkgs.fetchzip {
+    url = "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-gpu-1.23.2.tgz";
+    hash = "sha256-FgHSM7jZdjwHQCp0kIKawpOGyC4vTIyzXwZFLQOqf8E=";
+  };
+  # CUDA 12 libraries the ORT CUDA provider loads at runtime
+  cudaRuntimeLibs = map pkgs.lib.getLib (with pkgsUnfree.cudaPackages_12; [
+    cuda_cudart
+    libcublas
+    libcufft
+    libcurand
+    cuda_nvrtc
+    cudnn
+  ]);
+  ortLibraryPath = pkgs.lib.makeLibraryPath cudaRuntimeLibs
+    + ":${onnxruntimeGpu}/lib:/run/opengl-driver/lib";
+in
 pkgs.mkShell {
   name = "mesh-dev-shell";
 
@@ -114,6 +141,14 @@ pkgs.mkShell {
 
     # JACK settings
     export JACK_NO_AUDIO_RESERVATION=1
+  '' + pkgs.lib.optionalString ortGpuEnabled ''
+    # ONNX Runtime: link ort against Microsoft's GPU build instead of the ort
+    # crate's download (see `onnxruntimeGpu` above). The CUDA provider and the
+    # CUDA 12 libraries it needs are found at runtime through this path.
+    export ORT_LIB_LOCATION="${onnxruntimeGpu}/lib"
+    export ORT_PREFER_DYNAMIC_LINK=1
+    export LD_LIBRARY_PATH="${ortLibraryPath}:$LD_LIBRARY_PATH"
+  '' + ''
 
     # Setup patched crates (referenced by [patch.crates-io] in Cargo.toml)
     # Downloads directly from crates.io to avoid chicken-and-egg with cargo fetch

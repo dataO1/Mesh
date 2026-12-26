@@ -225,8 +225,12 @@
         # Development Shell
         # =======================================================================
 
+        # CUDA runtime libs are unfree. A separate nixpkgs instance keeps
+        # allowUnfree out of every other build in this flake.
+        pkgsUnfree = import nixpkgs { inherit system; config.allowUnfree = true; };
+
         devShell = import ./nix/devshell.nix {
-          inherit pkgs common rustToolchain;
+          inherit pkgs common rustToolchain pkgsUnfree;
         };
 
         # ML/spike devshell — vLLM + transformers stack for spike/track-grading/.
