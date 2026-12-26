@@ -138,7 +138,7 @@ pub const DEFAULT_SPLITTER: &str = "htdemucs";
 
 /// All splitters, in the order the settings show them
 pub fn splitters() -> &'static [&'static dyn Splitter] {
-    static ALL: [&dyn Splitter; 1] = [&super::htdemucs::HTDEMUCS];
+    static ALL: [&dyn Splitter; 2] = [&super::htdemucs::HTDEMUCS, &super::roformer::BS_ROFORMER_SW];
     &ALL
 }
 

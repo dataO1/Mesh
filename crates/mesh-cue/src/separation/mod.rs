@@ -12,6 +12,7 @@
 //!        ▼
 //! Splitter (splitter.rs registry)
 //!   htdemucs.rs   Normal
+//!   roformer.rs   High quality (GPU only)
 //! ```
 //!
 //! A splitter returns float stems at the rate and length of its input. The
@@ -23,6 +24,7 @@ mod error;
 mod htdemucs;
 mod model;
 mod postprocess;
+mod roformer;
 mod service;
 mod session;
 mod splitter;

@@ -209,7 +209,10 @@ fn open_gpu_only(
     commit: impl FnOnce(ort::session::builder::SessionBuilder) -> ort::Result<Session>,
 ) -> Result<Session> {
     #[cfg(feature = "cuda")]
+    // Grow the memory arena only by what is requested (the default doubles
+    // it), so video memory use stays close to what the model needs
     let provider = ort::execution_providers::CUDAExecutionProvider::default()
+        .with_arena_extend_strategy(ort::ep::ArenaExtendStrategy::SameAsRequested)
         .build()
         .error_on_failure();
     #[cfg(all(feature = "directml", not(feature = "cuda")))]
@@ -245,10 +248,32 @@ pub fn classify_gpu_error(message: &str) -> SeparationError {
     ]
     .iter()
     .any(|pattern| lower.contains(pattern));
+    let reason = short_gpu_reason(message);
     if out_of_memory {
-        SeparationError::GpuOutOfMemory(message.to_string())
+        SeparationError::GpuOutOfMemory(reason)
     } else {
-        SeparationError::GpuUnavailable(message.to_string())
+        SeparationError::GpuUnavailable(reason)
+    }
+}
+
+/// The readable part of an ONNX Runtime GPU error. The raw text carries C++
+/// signatures and source paths. The useful part is the CUDA failure text or
+/// the library loading error.
+fn short_gpu_reason(message: &str) -> String {
+    if let Some((_, rest)) = message.rsplit_once("CUDA failure ") {
+        // "100: no CUDA-capable device is detected ; GPU=-1 ; ..."
+        let text = rest.split(" ; ").next().unwrap_or(rest);
+        let text = text.split_once(": ").map_or(text, |(_, t)| t);
+        return text.trim().to_string();
+    }
+    if let Some((_, err)) = message.split_once("with error: ") {
+        return err.lines().next().unwrap_or(err).trim().to_string();
+    }
+    let first_line = message.lines().next().unwrap_or(message).trim();
+    if first_line.chars().count() > 200 {
+        format!("{}...", first_line.chars().take(200).collect::<String>())
+    } else {
+        first_line.to_string()
     }
 }
 
@@ -286,13 +311,16 @@ fn run_gpu_probe() -> std::result::Result<&'static str, String> {
     let provider = gpu_provider_name().ok_or_else(|| "this build of Mesh has no GPU support".to_string())?;
     let model = probe_model();
     let mut session = open_gpu_only(Path::new("<gpu probe>"), |b| b.commit_from_memory(&model))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| match e {
+            SeparationError::GpuUnavailable(reason) | SeparationError::GpuOutOfMemory(reason) => reason,
+            other => other.to_string(),
+        })?;
 
     let input = ort::value::Tensor::from_array(([4usize], vec![1.0f32, 2.0, 3.0, 4.0]))
         .map_err(|e| e.to_string())?;
     let outputs = session
         .run(ort::inputs!["x" => input])
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| short_gpu_reason(&e.to_string()))?;
     let (_, y) = outputs["y"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
     if y != [2.0, 4.0, 6.0, 8.0] {
         return Err(format!("GPU returned wrong values: {:?}", y));
@@ -385,5 +413,22 @@ mod tests {
             classify_gpu_error("Failed to load library libonnxruntime_providers_cuda.so"),
             SeparationError::GpuUnavailable(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::short_gpu_reason;
+
+    #[test]
+    fn extracts_cuda_failure_text() {
+        let raw = "/src/cuda_call.cc:121 std::conditional_t<...> CUDA failure 100: no CUDA-capable device is detected ; GPU=-1 ; hostname=x ; file=y";
+        assert_eq!(short_gpu_reason(raw), "no CUDA-capable device is detected");
+    }
+
+    #[test]
+    fn extracts_library_error() {
+        let raw = "provider_bridge_ort.cc:1844 [ONNXRuntimeError] : 1 : FAIL : Failed to load library libonnxruntime_providers_cuda.so with error: libcublasLt.so.12: cannot open shared object file: No such file or directory\n";
+        assert_eq!(short_gpu_reason(raw), "libcublasLt.so.12: cannot open shared object file: No such file or directory");
     }
 }
