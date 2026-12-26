@@ -703,9 +703,7 @@ impl StemBuffers {
             target_rate
         );
 
-        // Calculate output length
-        let ratio = target_rate as f64 / source_rate as f64;
-        let output_len = (self.len() as f64 * ratio).ceil() as usize;
+        let output_len = resampled_len(self.len(), source_rate, target_rate);
 
         // Create output buffers
         let mut output = StemBuffers::with_length(output_len);
@@ -740,74 +738,93 @@ impl Drop for StemBuffers {
     }
 }
 
+/// Number of output frames when `input_len` frames are converted from
+/// `source_rate` to `target_rate`: `input_len * target / source`, rounded up.
+///
+/// Integer maths: the float ratio can round one frame too many.
+pub fn resampled_len(input_len: usize, source_rate: u32, target_rate: u32) -> usize {
+    (input_len as u64 * target_rate as u64).div_ceil(source_rate as u64) as usize
+}
+
+/// Convert planar channels from `source_rate` to `target_rate`, returning
+/// exactly `output_len` frames per channel.
+///
+/// The FFT resampler outputs its first real sample after `output_delay()`
+/// frames. Those frames are dropped, so output frame `i` lines up with input
+/// time `i / target_rate`. Silence is fed after the input until the last
+/// requested frame has come out, so the tail is not cut off.
+fn resample_planar(
+    input: &[Vec<f32>],
+    source_rate: u32,
+    target_rate: u32,
+    output_len: usize,
+) -> Result<Vec<Vec<f32>>, AudioFileError> {
+    let channels = input.len();
+    let input_len = input.first().map_or(0, |c| c.len());
+
+    let mut resampler = FftFixedInOut::<f32>::new(
+        source_rate as usize,
+        target_rate as usize,
+        1024, // chunk size
+        channels,
+    )
+    .map_err(|e| AudioFileError::IoError(format!("Resampler init failed: {}", e)))?;
+
+    let delay = resampler.output_delay();
+    let chunk_size = resampler.input_frames_max();
+    let needed = delay + output_len;
+
+    let mut output: Vec<Vec<f32>> = (0..channels)
+        .map(|_| Vec::with_capacity(needed + resampler.output_frames_max()))
+        .collect();
+    let mut chunk_in = vec![vec![0.0f32; chunk_size]; channels];
+    let mut chunk_out = resampler.output_buffer_allocate(true);
+
+    let mut pos = 0;
+    while output.first().map_or(false, |c| c.len() < needed) {
+        // Input frames for this chunk, zero-padded past the end of the input
+        let start = pos.min(input_len);
+        let end = (pos + chunk_size).min(input_len);
+        let frames_in = end - start;
+        for (ch, buf) in chunk_in.iter_mut().enumerate() {
+            buf[..frames_in].copy_from_slice(&input[ch][start..end]);
+            buf[frames_in..].fill(0.0);
+        }
+
+        let (_, frames_out) = resampler
+            .process_into_buffer(&chunk_in, &mut chunk_out, None)
+            .map_err(|e| AudioFileError::IoError(format!("Resampling failed: {}", e)))?;
+        for (ch, buf) in output.iter_mut().enumerate() {
+            buf.extend_from_slice(&chunk_out[ch][..frames_out]);
+        }
+
+        pos += chunk_size;
+    }
+
+    for buf in &mut output {
+        buf.drain(..delay.min(buf.len()));
+        buf.truncate(output_len);
+    }
+    Ok(output)
+}
+
 /// Resample a stereo buffer using FFT-based resampling
+///
+/// Fills all of `output`. Callers size it with [`resampled_len`].
 fn resample_stereo_buffer(
     input: &StereoBuffer,
     output: &mut StereoBuffer,
     source_rate: u32,
     target_rate: u32,
 ) -> Result<(), AudioFileError> {
-    const CHANNELS: usize = 2;
+    let (left, right): (Vec<f32>, Vec<f32>) =
+        input.as_slice().iter().map(|s| (s.left, s.right)).unzip();
 
-    // Create resampler
-    let mut resampler = FftFixedInOut::<f32>::new(
-        source_rate as usize,
-        target_rate as usize,
-        1024, // chunk size
-        CHANNELS,
-    ).map_err(|e| AudioFileError::IoError(format!("Resampler init failed: {}", e)))?;
+    let planar = resample_planar(&[left, right], source_rate, target_rate, output.len())?;
 
-    // Convert StereoBuffer to separate channel vectors (rubato expects Vec<Vec<f32>>)
-    let input_len = input.len();
-    let mut left_in: Vec<f32> = Vec::with_capacity(input_len);
-    let mut right_in: Vec<f32> = Vec::with_capacity(input_len);
-
-    for sample in input.as_slice() {
-        left_in.push(sample.left);
-        right_in.push(sample.right);
+    for (i, sample) in output.as_mut_slice().iter_mut().enumerate() {
+        *sample = StereoSample::new(planar[0][i], planar[1][i]);
     }
-
-    // Process in chunks
-    let chunk_size = resampler.input_frames_max();
-    let output_chunk_size = resampler.output_frames_max();
-
-    let mut left_out: Vec<f32> = Vec::with_capacity(output.len());
-    let mut right_out: Vec<f32> = Vec::with_capacity(output.len());
-
-    let mut pos = 0;
-    while pos < input_len {
-        let end = (pos + chunk_size).min(input_len);
-        let frames_in = end - pos;
-
-        // Prepare input chunk (pad with zeros if needed)
-        let mut chunk_in = vec![vec![0.0f32; chunk_size]; CHANNELS];
-        chunk_in[0][..frames_in].copy_from_slice(&left_in[pos..end]);
-        chunk_in[1][..frames_in].copy_from_slice(&right_in[pos..end]);
-
-        // Process
-        let chunk_out = resampler.process(&chunk_in, None)
-            .map_err(|e| AudioFileError::IoError(format!("Resampling failed: {}", e)))?;
-
-        // Calculate how many output frames correspond to input frames
-        let frames_out = if frames_in == chunk_size {
-            output_chunk_size
-        } else {
-            // Last partial chunk - scale proportionally
-            ((frames_in as f64 / chunk_size as f64) * output_chunk_size as f64).ceil() as usize
-        };
-
-        left_out.extend_from_slice(&chunk_out[0][..frames_out.min(chunk_out[0].len())]);
-        right_out.extend_from_slice(&chunk_out[1][..frames_out.min(chunk_out[1].len())]);
-
-        pos += chunk_size;
-    }
-
-    // Copy to output buffer
-    let out_len = output.len().min(left_out.len());
-    for i in 0..out_len {
-        output.as_mut_slice()[i] = StereoSample::new(left_out[i], right_out[i]);
-    }
-
     Ok(())
 }
 
@@ -815,6 +832,7 @@ fn resample_stereo_buffer(
 ///
 /// This is the mono equivalent of `resample_stereo_buffer`, used for
 /// resampling analysis audio to Essentia's expected 44100 Hz rate.
+/// The output has [`resampled_len`] samples.
 ///
 /// Returns `Ok(input.to_vec())` if source_rate == target_rate (no-op).
 pub fn resample_mono_audio(
@@ -825,56 +843,13 @@ pub fn resample_mono_audio(
     if source_rate == target_rate {
         return Ok(input.to_vec());
     }
-
-    let input_len = input.len();
-    if input_len == 0 {
+    if input.is_empty() {
         return Ok(Vec::new());
     }
 
-    const CHANNELS: usize = 1;
-
-    let mut resampler = FftFixedInOut::<f32>::new(
-        source_rate as usize,
-        target_rate as usize,
-        1024,
-        CHANNELS,
-    )
-    .map_err(|e| AudioFileError::IoError(format!("Mono resampler init failed: {}", e)))?;
-
-    let chunk_size = resampler.input_frames_max();
-    let output_chunk_size = resampler.output_frames_max();
-
-    let ratio = target_rate as f64 / source_rate as f64;
-    let expected_output_len = (input_len as f64 * ratio).ceil() as usize;
-    let mut output = Vec::with_capacity(expected_output_len);
-
-    let mut pos = 0;
-    while pos < input_len {
-        let end = (pos + chunk_size).min(input_len);
-        let frames_in = end - pos;
-
-        // Prepare input chunk (pad with zeros if needed for last chunk)
-        let mut chunk_in = vec![vec![0.0f32; chunk_size]; CHANNELS];
-        chunk_in[0][..frames_in].copy_from_slice(&input[pos..end]);
-
-        let chunk_out = resampler
-            .process(&chunk_in, None)
-            .map_err(|e| AudioFileError::IoError(format!("Mono resampling failed: {}", e)))?;
-
-        let frames_out = if frames_in == chunk_size {
-            output_chunk_size
-        } else {
-            ((frames_in as f64 / chunk_size as f64) * output_chunk_size as f64).ceil() as usize
-        };
-
-        output.extend_from_slice(&chunk_out[0][..frames_out.min(chunk_out[0].len())]);
-        pos += chunk_size;
-    }
-
-    // Trim to expected length (rubato may produce slightly more)
-    output.truncate(expected_output_len);
-
-    Ok(output)
+    let output_len = resampled_len(input.len(), source_rate, target_rate);
+    let mut planar = resample_planar(&[input.to_vec()], source_rate, target_rate, output_len)?;
+    Ok(planar.remove(0))
 }
 
 /// FLAC audio file reader
@@ -1216,8 +1191,7 @@ impl AudioFileReader {
                 "    Resampling single stem {:?} from {} Hz to {} Hz",
                 stem, self.format.sample_rate, target_sample_rate
             );
-            let ratio = target_sample_rate as f64 / self.format.sample_rate as f64;
-            let output_len = (frame_count as f64 * ratio).ceil() as usize;
+            let output_len = resampled_len(frame_count, self.format.sample_rate, target_sample_rate);
             let mut resampled = StereoBuffer::silence(output_len);
             resample_stereo_buffer(
                 &buffer, &mut resampled, self.format.sample_rate, target_sample_rate,
@@ -1878,4 +1852,83 @@ mod tests {
         assert_eq!(stems.drums.len(), 100);
     }
 
+}
+
+#[cfg(test)]
+mod resample_tests {
+    use super::*;
+
+    /// Index of the largest absolute sample
+    fn peak_index(samples: &[f32]) -> usize {
+        samples
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|(i, _)| i)
+            .unwrap()
+    }
+
+    fn click_stays_on_time(source_rate: u32, target_rate: u32) {
+        // 2.5 s of silence with a click at exactly 1.000 s and one near the end
+        let len = source_rate as usize * 5 / 2;
+        let mut input = vec![0.0f32; len];
+        input[source_rate as usize] = 1.0;
+        let tail_click = len - 10;
+        input[tail_click] = 1.0;
+
+        let output = resample_mono_audio(&input, source_rate, target_rate).unwrap();
+
+        assert_eq!(output.len(), resampled_len(len, source_rate, target_rate));
+
+        let first_half = &output[..output.len() / 2];
+        let click = peak_index(first_half) as i64;
+        assert!(
+            (click - target_rate as i64).abs() <= 1,
+            "{source_rate} -> {target_rate}: click at {click}, expected {target_rate}"
+        );
+
+        // The click 10 source frames before the end must survive in the tail
+        let expected_tail = (tail_click as f64 * target_rate as f64 / source_rate as f64).round() as i64;
+        let second_half_start = output.len() / 2;
+        let tail = (second_half_start + peak_index(&output[second_half_start..])) as i64;
+        assert!(
+            (tail - expected_tail).abs() <= 1,
+            "{source_rate} -> {target_rate}: tail click at {tail}, expected {expected_tail}"
+        );
+        assert!(output[tail as usize].abs() > 0.5, "tail click lost: {}", output[tail as usize]);
+    }
+
+    #[test]
+    fn click_stays_on_time_44100_to_48000() {
+        click_stays_on_time(44100, 48000);
+    }
+
+    #[test]
+    fn click_stays_on_time_48000_to_44100() {
+        click_stays_on_time(48000, 44100);
+    }
+
+    #[test]
+    fn stereo_stem_resample_is_aligned_and_sized() {
+        let len = 44100 * 2;
+        let mut stems = StemBuffers::with_length(len);
+        stems.drums.as_mut_slice()[44100] = StereoSample::new(1.0, -1.0);
+
+        let out = stems.resample(44100, 48000).unwrap();
+        assert_eq!(out.len(), resampled_len(len, 44100, 48000));
+
+        let left: Vec<f32> = out.drums.as_slice().iter().map(|s| s.left).collect();
+        let right: Vec<f32> = out.drums.as_slice().iter().map(|s| s.right).collect();
+        assert!((peak_index(&left) as i64 - 48000).abs() <= 1);
+        assert!((peak_index(&right) as i64 - 48000).abs() <= 1);
+        assert!(right[peak_index(&right)] < -0.5);
+    }
+
+    #[test]
+    fn resampled_len_is_exact_ratio() {
+        assert_eq!(resampled_len(44100, 44100, 48000), 48000);
+        assert_eq!(resampled_len(48000, 48000, 44100), 44100);
+        assert_eq!(resampled_len(1, 44100, 48000), 2);
+        assert_eq!(resampled_len(0, 44100, 48000), 0);
+    }
 }
