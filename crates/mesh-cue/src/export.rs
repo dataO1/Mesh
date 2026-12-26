@@ -8,66 +8,66 @@
 //! All metadata (BPM, key, cue points, loops, etc.) is stored in the database,
 //! NOT in the audio file.
 //!
-//! If the source audio is at a different sample rate (e.g., 44100 Hz from demucs),
-//! it is resampled to SAMPLE_RATE (48000 Hz) before encoding.
+//! The import converts stems to SAMPLE_RATE and applies headroom gain before
+//! calling this, so samples above full scale should not reach it.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use flacenc::component::BitRepr;
 use flacenc::error::Verify;
 use mesh_core::audio_file::StemBuffers;
 use mesh_core::types::SAMPLE_RATE;
-use std::borrow::Cow;
 use std::path::Path;
+
+/// Bit depth of stored stem files. `flacenc` encodes 24-bit too, and the
+/// reader accepts it, so changing this is enough to store 24-bit files.
+pub const STORED_BIT_DEPTH: u32 = 16;
 
 /// Export stem buffers to an 8-channel FLAC file (audio only)
 ///
 /// # Arguments
 /// * `path` - Output file path
-/// * `buffers` - Source stem buffers
-/// * `source_sample_rate` - Sample rate of the source buffers (e.g., 44100 Hz from demucs)
-///
-/// If `source_sample_rate` differs from SAMPLE_RATE (48000 Hz), the audio is
-/// automatically resampled to ensure correct playback speed.
+/// * `buffers` - Stem buffers at SAMPLE_RATE (48 kHz)
+/// * `sample_rate` - Sample rate of `buffers`; must equal SAMPLE_RATE
 ///
 /// All metadata (BPM, key, cue points, loops) should be stored in the database.
-pub fn export_stem_file(
-    path: &Path,
-    buffers: &StemBuffers,
-    source_sample_rate: u32,
-) -> Result<()> {
+pub fn export_stem_file(path: &Path, buffers: &StemBuffers, sample_rate: u32) -> Result<()> {
     log::info!("export_stem_file: Starting FLAC export to {:?}", path);
-    log::info!("  Buffer length: {} samples @ {} Hz", buffers.len(), source_sample_rate);
-    log::info!("  Target sample rate: {} Hz", SAMPLE_RATE);
+    log::info!("  Buffer length: {} samples @ {} Hz", buffers.len(), sample_rate);
 
-    // Resample if source rate differs from target rate
-    let buffers: Cow<StemBuffers> = if source_sample_rate != SAMPLE_RATE {
-        log::info!("  Resampling from {} Hz to {} Hz...", source_sample_rate, SAMPLE_RATE);
-        let resampled = buffers
-            .resample(source_sample_rate, SAMPLE_RATE)
-            .context("Failed to resample stems")?;
-        log::info!("  Resampled: {} samples -> {} samples", buffers.len(), resampled.len());
-        Cow::Owned(resampled)
-    } else {
-        Cow::Borrowed(buffers)
-    };
+    if sample_rate != SAMPLE_RATE {
+        bail!(
+            "export_stem_file: stems must be converted to {} Hz before export (got {} Hz)",
+            SAMPLE_RATE,
+            sample_rate
+        );
+    }
 
     let num_samples = buffers.len();
     let num_channels = 8usize;
 
-    // Interleave f32 stems into i32 buffer (16-bit range)
+    // Interleave f32 stems into i32 buffer (STORED_BIT_DEPTH range)
     // Order: Vocals L, Vocals R, Drums L, Drums R, Bass L, Bass R, Other L, Other R
     log::info!("  Interleaving {} samples x {} channels...", num_samples, num_channels);
+    let mut quantizer = Quantizer::new(STORED_BIT_DEPTH);
     let mut interleaved = vec![0i32; num_samples * num_channels];
     for i in 0..num_samples {
         let base = i * num_channels;
-        interleaved[base]     = f32_to_i32_16bit(buffers.vocals[i].left);
-        interleaved[base + 1] = f32_to_i32_16bit(buffers.vocals[i].right);
-        interleaved[base + 2] = f32_to_i32_16bit(buffers.drums[i].left);
-        interleaved[base + 3] = f32_to_i32_16bit(buffers.drums[i].right);
-        interleaved[base + 4] = f32_to_i32_16bit(buffers.bass[i].left);
-        interleaved[base + 5] = f32_to_i32_16bit(buffers.bass[i].right);
-        interleaved[base + 6] = f32_to_i32_16bit(buffers.other[i].left);
-        interleaved[base + 7] = f32_to_i32_16bit(buffers.other[i].right);
+        interleaved[base]     = quantizer.quantize(buffers.vocals[i].left);
+        interleaved[base + 1] = quantizer.quantize(buffers.vocals[i].right);
+        interleaved[base + 2] = quantizer.quantize(buffers.drums[i].left);
+        interleaved[base + 3] = quantizer.quantize(buffers.drums[i].right);
+        interleaved[base + 4] = quantizer.quantize(buffers.bass[i].left);
+        interleaved[base + 5] = quantizer.quantize(buffers.bass[i].right);
+        interleaved[base + 6] = quantizer.quantize(buffers.other[i].left);
+        interleaved[base + 7] = quantizer.quantize(buffers.other[i].right);
+    }
+    if quantizer.clipped > 0 {
+        log::warn!(
+            "export_stem_file: {} samples above full scale were clipped (peak {:.3}); \
+             the import's headroom gain should have prevented this",
+            quantizer.clipped,
+            quantizer.peak
+        );
     }
 
     // Configure FLAC encoder
@@ -88,7 +88,10 @@ pub fn export_stem_file(
 
     // Create source from interleaved samples
     let source = flacenc::source::MemSource::from_samples(
-        &interleaved, num_channels, 16, SAMPLE_RATE as usize,
+        &interleaved,
+        num_channels,
+        STORED_BIT_DEPTH as usize,
+        SAMPLE_RATE as usize,
     );
 
     // Encode
@@ -106,7 +109,7 @@ pub fn export_stem_file(
         .with_context(|| format!("Failed to write FLAC file: {:?}", path))?;
 
     let file_size = sink.as_slice().len();
-    let raw_size = num_samples * num_channels * 2; // 16-bit = 2 bytes
+    let raw_size = num_samples * num_channels * (STORED_BIT_DEPTH as usize / 8);
     log::info!(
         "export_stem_file: FLAC export complete, {} samples, {:.1} MB ({:.1}% of raw)",
         num_samples,
@@ -116,8 +119,58 @@ pub fn export_stem_file(
     Ok(())
 }
 
-/// Convert f32 sample [-1.0, 1.0] to i32 in 16-bit range
-#[inline]
-fn f32_to_i32_16bit(sample: f32) -> i32 {
-    (sample.clamp(-1.0, 1.0) * 32767.0) as i32
+/// Converts f32 samples to integers of a given bit depth, rounding to the
+/// nearest value. Full scale 1.0 maps to the largest positive code, so a
+/// track normalised to peak 1.0 is never clipped. Values beyond the integer
+/// range are clamped and counted.
+struct Quantizer {
+    scale: f32,
+    min: i32,
+    max: i32,
+    clipped: u64,
+    peak: f32,
+}
+
+impl Quantizer {
+    fn new(bits: u32) -> Self {
+        let max = (1i32 << (bits - 1)) - 1;
+        Self { scale: max as f32, min: -max - 1, max, clipped: 0, peak: 0.0 }
+    }
+
+    #[inline]
+    fn quantize(&mut self, sample: f32) -> i32 {
+        let value = (sample * self.scale).round();
+        if value > self.max as f32 || value < self.min as f32 {
+            self.clipped += 1;
+            self.peak = self.peak.max(sample.abs());
+        }
+        // `as` saturates at the i32 range; clamp to the bit depth
+        (value as i32).clamp(self.min, self.max)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounds_to_nearest() {
+        let mut q = Quantizer::new(16);
+        // 0.6 LSB rounds up, truncation would give 0
+        assert_eq!(q.quantize(0.6 / 32767.0), 1);
+        assert_eq!(q.quantize(-0.6 / 32767.0), -1);
+        assert_eq!(q.quantize(0.4 / 32767.0), 0);
+        assert_eq!(q.quantize(1.0), 32767);
+        assert_eq!(q.quantize(-1.0), -32767);
+        assert_eq!(q.clipped, 0);
+    }
+
+    #[test]
+    fn clamps_and_counts_overs() {
+        let mut q = Quantizer::new(16);
+        assert_eq!(q.quantize(1.5), 32767);
+        assert_eq!(q.quantize(-1.5), -32768);
+        assert_eq!(q.clipped, 2);
+        assert!((q.peak - 1.5).abs() < 1e-6);
+    }
 }
