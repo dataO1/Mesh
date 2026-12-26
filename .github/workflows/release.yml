@@ -389,6 +389,13 @@ jobs:
       # once locally to produce the LoRA-v2 tuned encoder; mesh-cue auto-installs
       # the ONNX into ~/.cache/mesh-cue/ml-models/ on first launch.
 
+      # NOTE: The High quality separation model
+      # (bs_roformer_sw_6stem_13s_fp16.onnx, 357,936,365 bytes, SHA-256
+      # 2fd77c88e3fb049eed18d7e3b3c1dbf3c401f61e9c04e58375c557a5a27157fe) is a
+      # prebuilt ONNX from the DotCharter releases, not built here. It was
+      # uploaded to the 'models' release by hand once. The upload below only
+      # replaces the files it builds, so it leaves that file in place.
+
       - name: Upload models to permanent release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

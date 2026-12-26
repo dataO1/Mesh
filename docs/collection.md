@@ -43,7 +43,7 @@ Import happens in mesh-cue. Place your audio files in the `import/` folder, then
 
 ### Two Import Modes
 
-**Mixed Audio mode** is for regular audio files. This is the mode you will use most of the time. Mesh runs the Demucs neural network to separate each file into 4 stems (Vocals, Drums, Bass, Other). Processing time depends on your hardware:
+**Mixed Audio mode** is for regular audio files. This is the mode you will use most of the time. Mesh runs a stem separation model to split each file into 4 stems (Vocals, Drums, Bass, Other). Processing time depends on your hardware:
 
 | Hardware | Time per track (3 min) |
 |----------|:----------------------:|
@@ -51,7 +51,7 @@ Import happens in mesh-cue. Place your audio files in the `import/` folder, then
 | NVIDIA GPU (CUDA) | 15-30 seconds |
 | DirectML GPU (Windows) | 15-30 seconds |
 
-You can configure the Demucs model (standard or fine-tuned), quality shifts (1-5, higher is better but slower), and whether to use GPU acceleration. These options are in the import settings.
+Choose the **Separation Quality** in Settings > Import: **Normal** (htdemucs, fast, works on any computer) or **High quality** (BS-Roformer SW, best separation, needs a GPU with about 6 GB of free memory). Shift Augmentation (1-5 passes) applies to Normal only. The High quality model (358 MB) is downloaded on first use.
 
 **Stems mode** is for tracks you have already separated outside of mesh. Files must follow this naming convention:
 

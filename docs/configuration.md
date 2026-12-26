@@ -174,10 +174,10 @@ These settings control stem separation when importing audio in Mixed Audio mode.
 | Setting | Description |
 |---------|-------------|
 | Backend | ONNX Runtime (the only available backend). |
-| Model | **Demucs 4-stem** -- standard separation model. **Demucs 4-stem Fine-tuned** -- slightly better separation quality. |
+| Separation Quality | **Normal** (default) -- htdemucs. Fast, works on any computer, uses the GPU when one works and the CPU otherwise. **High quality** -- BS-Roformer SW. Best separation, requires a graphics card (GPU) with about 6 GB of free memory and takes longer. It never falls back to the CPU: without a working GPU it is greyed out, and a GPU failure during import fails that track with a message. Old configs with `model: demucs4-stems` or `demucs4-stems-ft` load as Normal. |
 | GPU Acceleration | When enabled, Mesh attempts to use the GPU for separation. Falls back to CPU automatically if no compatible GPU is found. |
 | Segment Length | Length of each audio segment processed at a time, in seconds. Range: 5--60. Shorter segments use less RAM but may introduce minor artifacts at boundaries. |
-| Shifts | Number of offset passes for improved separation quality. **Off** (1x), **Low** (2x), **Medium** (3x), **High** (4x), **Maximum** (5x). More shifts produce cleaner stems but take proportionally longer. |
+| Shifts | Normal only. Number of offset passes for improved separation quality. **Off** (1x), **Low** (2x), **Medium** (3x), **High** (4x), **Maximum** (5x). More shifts produce cleaner stems but take proportionally longer. |
 
 ---
 

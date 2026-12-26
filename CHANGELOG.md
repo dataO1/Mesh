@@ -8,6 +8,16 @@ All notable changes to Mesh are documented in this file.
 
 ### Added
 
+- **High quality stem separation** — Settings > Import > Separation
+  Quality offers **Normal** (htdemucs, unchanged) and **High quality**
+  (BS-Roformer SW, run the way UVR 6 runs it, guitar and piano go into
+  Other). High quality needs a graphics card with about 6 GB of free
+  memory and never falls back to the CPU: it is greyed out when no GPU
+  works, and a GPU failure fails that track with a message suggesting
+  Normal while the rest of the batch continues. The model (358 MB) is
+  downloaded on first use and checked by size and SHA-256. Both options
+  have tooltips, and Shift Augmentation only shows for Normal.
+
 - **Configurable suggestion slots** — Three suggestion slots, each set to
   Key, Energy, Style or Off in Settings > Suggestions (default: Key,
   Energy, Off). Only assigned dimensions are scored, so suggestions are no
@@ -159,6 +169,15 @@ All notable changes to Mesh are documented in this file.
 
 ### Changed
 
+- **One headroom gain for all stems at import** — If any stem peaks above
+  full scale after conversion to 48 kHz, all four stems are turned down
+  by the same amount (never per stem, never up), instead of being
+  hard-clipped. Stored loudness is measured on the same audio, so the
+  player's loudness adjustment brings the track back to the target level.
+- **Separation splitters** — Stem separation models are now splitters
+  in one registry. Separated stems go straight into the import in memory
+  instead of through temporary WAV files.
+
 - **Suggestions consider all playing decks** — A candidate must be
   key-compatible with every active deck (falling back to any deck when
   nothing passes), the key reward is the average over all decks, style
@@ -217,12 +236,33 @@ All notable changes to Mesh are documented in this file.
 
 ### Removed
 
+- **Demucs 4-stem Fine-tuned** — Configs that selected it load as Normal.
+  A cached `htdemucs_ft` model file is left alone.
+
 - **Blend Mode setting** — It had no effect on suggestion scoring. Config
   files that still contain it load without error.
 - **Co-play bonus in suggestion scores** — Play history is still recorded
   and still highlights proven follow-up rows.
 
 ### Fixed
+
+- **Sample rate conversion was 11.7 ms late** — The resampler's delay was
+  kept and the last 11.7 ms of audio were cut off. This affected imports
+  (stored audio vs beat grid), the player loading 44.1 kHz files and
+  re-analysis. Conversion is now sample-aligned with the full tail.
+- **ML analysis of 44.1 kHz imports heard the audio 8.8% too fast** — The
+  similarity vector and energy score of imported 44.1 kHz tracks were
+  computed from audio labelled at the wrong rate, so they differed from
+  re-analysed tracks. Run **Re-analyse Metadata > Tags (genre, mood, ML)**
+  once on the whole collection so old and new tracks compare correctly.
+- **Key detection read pitches 1.47 semitones sharp** — The analysis told
+  Essentia the audio was 48 kHz while it was 44.1 kHz. Run **Re-analyse
+  Metadata > Key** to correct existing keys.
+- **Splitter input at the wrong rate** — Files that were not 44.1 kHz went
+  into htdemucs unconverted. They are now converted to the model's rate.
+- **16-bit export rounds instead of truncating.**
+- Tracks imported before this release keep any clipping and their old
+  grid offset. Re-importing fixes both, re-analysing beats fixes the grid.
 
 - **More candidates score well: bells widened, balance gate softened**
   — User feedback indicated even strong-match candidates were displaying

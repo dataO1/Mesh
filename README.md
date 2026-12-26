@@ -180,7 +180,7 @@ Launch **mesh-player**, browse your collection, and load tracks onto the 4 decks
 
 <br>
 
-- **AI stem separation** — Import regular audio files and automatically separate into Vocals, Drums, Bass, and Other using Demucs. Standard or fine-tuned models, 1-5 processing shifts for quality vs speed. GPU acceleration via CUDA (Linux) or DirectML (Windows)
+- **AI stem separation** — Import regular audio files and automatically separate into Vocals, Drums, Bass, and Other with Normal (Demucs, any computer, 1-5 processing shifts) or High quality (BS-Roformer SW, GPU only). GPU acceleration via CUDA (Linux) or DirectML (Windows)
 - **BPM detection** — Two backends: Simple (Essentia RhythmExtractor) for speed, or Advanced ([Beat This!](https://github.com/CPJKU/beat_this) ONNX model) for accuracy. Advanced mode includes downbeat detection and eliminates half-tempo errors on DnB and fast tempos
 - **Key detection** — Automatic musical key identification via Essentia
 - **Beat grid editing** — Nudge grid in ~2.5ms increments, align to playhead position, adjust BPM. Grid updates instantly on the waveform
@@ -410,7 +410,7 @@ Mesh is not accepting code contributions at this time. If you find a bug or have
 
 AGPL-3.0 — see [LICENSE](LICENSE).
 
-Uses [Essentia](https://essentia.upf.edu/) (AGPL-3.0) for audio analysis and [Demucs](https://github.com/facebookresearch/demucs) (MIT) for stem separation. Genre and mood classification models from the [Essentia model hub](https://essentia.upf.edu/models.html) (CC BY-NC-SA 4.0). Beat detection model from [Beat This!](https://github.com/CPJKU/beat_this) (MIT).
+Uses [Essentia](https://essentia.upf.edu/) (AGPL-3.0) for audio analysis and [Demucs](https://github.com/facebookresearch/demucs) (MIT) for stem separation. The High quality separation model (BS-Roformer SW, `bs_roformer_sw_6stem_13s_fp16.onnx`) comes from the [DotCharter](https://github.com/SomeeName/DotCharter) releases. Its trainer is unknown and its weights have no stated licence. No DotCharter code is used. Genre and mood classification models from the [Essentia model hub](https://essentia.upf.edu/models.html) (CC BY-NC-SA 4.0). Beat detection model from [Beat This!](https://github.com/CPJKU/beat_this) (MIT).
 
 ---
 
