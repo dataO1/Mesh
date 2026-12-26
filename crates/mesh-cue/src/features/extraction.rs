@@ -4,7 +4,10 @@
 //! The 16-dim HNSW vector is no longer stored — these features are only used
 //! to seed IntensityComponents for composite scoring.
 
-use mesh_core::types::SAMPLE_RATE;
+/// Rate of the analysis audio. Import and re-analysis pass 44.1 kHz mono.
+/// Essentia turns FFT bins into Hz with this value, and the energy
+/// statistics use it as the 1 s segment length.
+const ANALYSIS_RATE: u32 = 44100;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -54,7 +57,7 @@ pub struct AudioFeatures {
 /// thread-safety limitations.
 ///
 /// # Arguments
-/// * `samples` - Mono audio samples at the system sample rate (48kHz)
+/// * `samples` - Mono audio samples at 44100 Hz (`ANALYSIS_RATE`)
 ///
 /// # Returns
 /// Complete AudioFeatures vector ready for HNSW indexing
@@ -78,7 +81,7 @@ pub fn extract_audio_features(samples: &[f32]) -> Result<AudioFeatures, FeatureE
     }
 
     let essentia = Essentia::new();
-    let sample_rate = SAMPLE_RATE as f32;
+    let sample_rate = ANALYSIS_RATE as f32;
 
     // =========================================================================
     // RHYTHM FEATURES
@@ -524,7 +527,7 @@ fn compute_energy_statistics(
     use essentia::data::GetFromDataContainer;
 
     // Split into segments (1 second each)
-    let segment_size = SAMPLE_RATE as usize;
+    let segment_size = ANALYSIS_RATE as usize;
     let mut energies = Vec::new();
 
     let mut energy_algo = essentia
