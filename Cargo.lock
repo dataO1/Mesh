@@ -4261,7 +4261,6 @@ dependencies = [
  "mesh-widgets",
  "nmrs",
  "raw-window-handle 0.6.2",
- "rayon",
  "rtrb",
  "serde",
  "serde_json",

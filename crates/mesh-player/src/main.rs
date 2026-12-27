@@ -41,8 +41,9 @@ const CLIENT_NAME: &str = "mesh-player";
 /// These optimizations eliminate the most common sources of audio glitches:
 /// - Page faults (mlockall)
 /// - CPU idle state wakeup latency (cpu_dma_latency)
-/// - Rayon worker preemption (SCHED_FIFO)
 /// - Core contention (CPU affinity)
+///
+/// The audio threads set themselves up, see `mesh_core::rt`.
 #[cfg(feature = "embedded-rt")]
 mod rt_init {
     use std::io::Write;
@@ -104,7 +105,7 @@ mod rt_init {
     ///
     /// The A76 is 2-3x faster for single-threaded work than A55. Without pinning,
     /// the scheduler can place the render thread on A55 cores (1-3) where it competes
-    /// with audio rayon workers. Core 4 = first A76 on RK3588S.
+    /// with the audio workers. Core 4 = first A76 on RK3588S.
     pub fn pin_render_thread() {
         unsafe {
             let mut cpuset: libc::cpu_set_t = std::mem::zeroed();
@@ -124,55 +125,6 @@ mod rt_init {
                 log::info!("[RT] Render thread pinned to core 4 (A76)");
             }
         }
-    }
-
-    /// Configure a rayon worker thread for RT audio processing.
-    /// Called from rayon's start_handler on each worker thread.
-    /// - Pins each worker to a dedicated A55 core (1, 2, or 3 by round-robin)
-    ///   Core 0 is reserved for JACK RT thread
-    /// - Sets SCHED_FIFO priority 70 (below PipeWire's 88, above normal tasks)
-    /// - Pre-faults 512KB of stack to avoid minor page faults during processing
-    pub fn setup_rayon_worker(thread_idx: usize) {
-        // Pin each worker to its own A55 LITTLE core (1, 2, 3)
-        // Core 0 is reserved for JACK RT — one worker per core eliminates contention
-        // A55 in-order pipeline gives deterministic WCET (1.2-1.5x avg vs A76's 2-5x)
-        let core = 1 + (thread_idx % 3);
-        unsafe {
-            let mut cpuset: libc::cpu_set_t = std::mem::zeroed();
-            libc::CPU_ZERO(&mut cpuset);
-            libc::CPU_SET(core, &mut cpuset);
-            let ret = libc::sched_setaffinity(
-                0,
-                std::mem::size_of::<libc::cpu_set_t>(),
-                &cpuset,
-            );
-            if ret != 0 {
-                log::warn!(
-                    "[RT] sched_setaffinity to core {} failed for rayon worker {}: {}",
-                    core, thread_idx, std::io::Error::last_os_error()
-                );
-            } else {
-                log::info!("[RT] rayon-audio-{} pinned to core {} (A55)", thread_idx, core);
-            }
-        }
-
-        // Set SCHED_FIFO priority 70 — prevents preemption by non-RT tasks during audio callback
-        unsafe {
-            let param = libc::sched_param { sched_priority: 70 };
-            let ret = libc::sched_setscheduler(0, libc::SCHED_FIFO, &param);
-            if ret != 0 {
-                log::warn!(
-                    "[RT] sched_setscheduler(FIFO, 70) failed for rayon worker: {}",
-                    std::io::Error::last_os_error()
-                );
-            }
-        }
-
-        // Pre-fault 512KB of stack pages to avoid minor faults during audio processing.
-        // mlockall(MCL_FUTURE) locks pages on first touch, but the first touch still
-        // causes a minor fault (kernel allocates the page).
-        let stack = vec![0u8; 512 * 1024];
-        std::hint::black_box(&stack);
     }
 }
 
@@ -203,20 +155,6 @@ fn main() -> iced::Result {
     // Hold cpu_dma_latency fd open for the entire process lifetime
     #[cfg(feature = "embedded-rt")]
     let _cpu_dma_latency_guard = rt_init::disable_cpu_idle();
-
-    // Initialize Rayon thread pool before audio starts
-    // This prevents lazy initialization from causing latency in the audio callback
-    // (Rayon's default lazy init would happen on first parallel call, which is in audio callback)
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(3) // 3 workers on A55 cores 1-3 (core 0 = JACK RT)
-        .thread_name(|i| format!("rayon-audio-{}", i))
-        .start_handler(|_thread_idx| {
-            #[cfg(feature = "embedded-rt")]
-            rt_init::setup_rayon_worker(_thread_idx);
-        })
-        .build_global()
-        .expect("Failed to initialize Rayon thread pool");
-    log::info!("Rayon thread pool initialized with 3 threads");
 
     // Pin render/main thread to A76 big core for 2-3x better single-threaded perf
     #[cfg(feature = "embedded-rt")]
@@ -277,8 +215,8 @@ fn main() -> iced::Result {
                 eprintln!("Running in UI-only mode (no audio output)");
                 eprintln!();
                 eprintln!("Check that audio devices are available and not in use by other applications.");
-                // Default to 44100 Hz when audio is not available
-                (None, None, None, None, None, None, None, None, 44100, "mesh-player".to_string(), None, None, None)
+                // No audio, but everything still counts in engine samples
+                (None, None, None, None, None, None, None, None, mesh_core::types::SAMPLE_RATE, "mesh-player".to_string(), None, None, None)
             }
         };
 

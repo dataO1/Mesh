@@ -149,7 +149,8 @@ pub struct AudioConfig {
     /// Preferred buffer size
     pub buffer_size: BufferSize,
 
-    /// Preferred sample rate (None = use device default, typically 44100 or 48000)
+    /// Preferred sample rate of the sound card (None = 48000, the engine's rate).
+    /// Other rates are converted at the output.
     pub sample_rate: Option<u32>,
 }
 

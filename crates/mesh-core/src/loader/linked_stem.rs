@@ -131,7 +131,7 @@ pub type LinkedStemResultReceiver = Arc<Mutex<Receiver<LinkedStemLoadResult>>>;
 /// Shared linked stem loader - can be used by any UI (mesh-player, mesh-cue)
 ///
 /// Handles background loading of linked stems with time-stretching and alignment.
-/// Spawns dedicated OS threads per stem (not rayon) to avoid starving the audio engine.
+/// Spawns dedicated OS threads per stem (not rayon).
 ///
 /// # Message-Driven Usage
 ///
@@ -276,8 +276,6 @@ fn loader_thread(
     while let Ok(request) = rx.recv() {
         // Spawn a dedicated OS thread per stem load — NOT rayon::spawn.
         // Linked stem loads are long-running (500ms-2s) and I/O-bound.
-        // Using the global rayon pool would starve the audio engine's
-        // par_iter calls which need those same 4 workers every ~5ms.
         let tx_clone = tx.clone();
         let rate = sample_rate.load(Ordering::SeqCst);
         let db = db_service.clone();

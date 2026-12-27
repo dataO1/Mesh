@@ -7,7 +7,7 @@ use crate::effect::Effect;
 use crate::db::DatabaseService;
 use crate::loader::{HostTrackParams, LinkedStemLoader, LinkedStemResultReceiver};
 use crate::music::semitones_to_match;
-use crate::types::{DeckId, PlayState, Stem, StereoBuffer, StereoSample, NUM_DECKS, NUM_STEMS};
+use crate::types::{DeckId, PlayState, Stem, StereoBuffer, StereoSample, NUM_DECKS, NUM_STEMS, SAMPLE_RATE};
 
 use super::audio_pool::AudioPool;
 use super::head_filler::{HeadFiller, Moment};
@@ -52,8 +52,6 @@ pub struct AudioEngine {
     latency_counts: [bool; NUM_DECKS],
     /// Pre-allocated buffers for deck processing
     deck_buffers: [StereoBuffer; NUM_DECKS],
-    /// Output sample rate (from audio backend) - used for sample rate conversion
-    output_sample_rate: u32,
 
     // ─────────────────────────────────────────────────────────────
     // Inter-deck phase synchronization
@@ -106,28 +104,22 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
-    /// Create a new audio engine with the specified output sample rate
+    /// Create a new audio engine
     ///
-    /// The sample rate should come from the audio backend (CPAL).
-    /// Audio files will be resampled to match this rate on load.
-    ///
-    /// # Arguments
-    /// * `output_sample_rate` - Sample rate from audio backend
-    /// * `db_service` - Database service for loading track metadata
-    pub fn new_with_sample_rate(output_sample_rate: u32, db_service: Arc<DatabaseService>) -> Self {
-        log::info!("AudioEngine created with sample rate: {} Hz", output_sample_rate);
+    /// The engine always runs at 48 kHz ([`SAMPLE_RATE`]). The audio backend
+    /// converts at the output if the sound card needs another rate.
+    pub fn new(db_service: Arc<DatabaseService>) -> Self {
         Self {
             decks: std::array::from_fn(|i| Deck::new(DeckId::new(i))),
             global_bpm: DEFAULT_BPM,
             mixer: Mixer::new(),
             latency_compensator: LatencyCompensator::new(),
-            pool: AudioPool::new(std::thread::available_parallelism().map_or(1, |n| n.get()).min(NUM_DECKS)),
+            pool: AudioPool::new(crate::rt::audio_threads().min(NUM_DECKS)),
             filler: HeadFiller::spawn(),
             clock: 0,
             applied_gain: [1.0; NUM_DECKS],
             latency_counts: [false; NUM_DECKS],
             deck_buffers: std::array::from_fn(|_| StereoBuffer::silence(MAX_BUFFER_SIZE)),
-            output_sample_rate,
             // Phase sync tracking
             deck_play_start: [None; NUM_DECKS],
             frame_counter: 0,
@@ -148,18 +140,13 @@ impl AudioEngine {
             loudness_config: LoudnessConfig::default(),
             screen_width: 1920,
             // Linked stem loader (auto-loads stems from track metadata)
-            linked_stem_loader: LinkedStemLoader::new(output_sample_rate, db_service),
+            linked_stem_loader: LinkedStemLoader::new(SAMPLE_RATE, db_service),
             // Output latency measurement (shared with UI)
             output_latency_samples: Arc::new(AtomicU64::new(0)),
             internal_latency_samples: Arc::new(AtomicU32::new(0)),
             // Set recording
             recording_producers: Vec::new(),
         }
-    }
-
-    /// Get the output sample rate
-    pub fn sample_rate(&self) -> u32 {
-        self.output_sample_rate
     }
 
     /// Get a reference to a deck
@@ -1311,6 +1298,7 @@ impl AudioEngine {
     /// 3. Effects: mute/solo and effect chains, one task per stem
     /// 4. Align the stems, sum them and mix
     pub fn process(&mut self, master_out: &mut StereoBuffer, cue_out: &mut StereoBuffer) {
+        let begin = std::time::Instant::now();
         // Increment frame counter for phase sync tracking
         self.frame_counter = self.frame_counter.wrapping_add(1);
 
@@ -1385,6 +1373,7 @@ impl AudioEngine {
 
         // Mix deck outputs to master and cue
         self.mixer.process(&mut self.deck_buffers, master_out, cue_out);
+        self.filler.note_callback(begin.elapsed());
     }
 }
 
@@ -1412,7 +1401,7 @@ mod tests {
     pub(super) fn test_engine() -> AudioEngine {
         let temp = TempDir::new().unwrap();
         let db_service = DatabaseService::in_memory(temp.path()).unwrap();
-        AudioEngine::new_with_sample_rate(44100, db_service)
+        AudioEngine::new(db_service)
     }
 
     #[test]

@@ -169,6 +169,29 @@ All notable changes to Mesh are documented in this file.
 
 ### Changed
 
+- **Mutes, solos, effects and jumps react at once** — The time stretcher now
+  comes before mute/solo and effects, and decks read ahead by its latency.
+  Before, all of these were heard about 120 ms late on a stretched deck.
+  This needs more processing power; the log shows the longest audio
+  callback so far (`[AUDIO] longest callback so far`).
+
+- **Effects play out** — Echoes and reverbs ring on after pause, mute, jumps,
+  bypass, preset changes and unloading, instead of being cut off.
+
+- **Transparent master limiter** — Two stages with lookahead and a ceiling of
+  -1 dBFS replace the old limiter, followed by a plain safety clamp at 0 dBFS.
+  The clip light shows when the limiter works by more than 1 dB. The master
+  and the cue output are both 5 ms later, so they stay aligned.
+
+- **Loudness targets are -9, -12 (new default) and -15 LUFS** — A saved -9
+  stays -9. Other old values move to the closest option.
+
+- **The engine always runs at 48 kHz** — If the sound card needs another
+  rate, only the output is converted. Recordings are always 48 kHz.
+
+- **Audio threads on the embedded device** — The audio callback has its own
+  core instead of sharing one with the UI, and fixed workers replace Rayon.
+
 - **One headroom gain for all stems at import** — If any stem peaks above
   full scale after conversion to 48 kHz, all four stems are turned down
   by the same amount (never per stem, never up), instead of being
@@ -245,6 +268,22 @@ All notable changes to Mesh are documented in this file.
   and still highlights proven follow-up rows.
 
 ### Fixed
+
+- **Clicks on jumps, loops, mutes and slicer changes** — They all crossfade
+  now. Loops keep their exact length and fade before the seam.
+
+- **Loops skipped part of their start** — A loop played past its end and cut
+  as much from the start of the next lap, on average 10.6 ms at 1024 frames.
+
+- **Beat sync was off between decks of different tempos** — The phase was not
+  scaled by the tempo.
+
+- **Loop in/out and beat selection could snap to the next beat** — They used
+  the read position, which was ahead of what was heard.
+
+- **Linked stems at another tempo had gaps.**
+
+- **Intro length of opener suggestions** was calculated with 44.1 kHz.
 
 - **Sample rate conversion was 11.7 ms late** — The resampler's delay was
   kept and the last 11.7 ms of audio were cut off. This affected imports

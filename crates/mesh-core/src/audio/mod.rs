@@ -40,6 +40,7 @@
 mod backend;
 mod config;
 mod device;
+mod engine_output;
 mod error;
 
 // Platform-specific backends

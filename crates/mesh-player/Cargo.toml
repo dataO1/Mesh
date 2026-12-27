@@ -19,7 +19,7 @@ pd-effects = ["mesh-core/pd-effects"]
 # Without this feature, Windows builds hide the console (GUI-only)
 console = []
 # Real-time audio optimizations for embedded (OrangePi 5 / RK3588)
-# Enables mlockall, CPU affinity, SCHED_FIFO for rayon, /dev/cpu_dma_latency
+# Enables mlockall, CPU affinity, /dev/cpu_dma_latency
 embedded-rt = ["dep:libc", "mesh-core/embedded-rt", "mesh-midi/embedded-rt"]
 
 [[bin]]
@@ -69,7 +69,6 @@ mesh-widgets.workspace = true
 mesh-midi = { path = "../mesh-midi" }
 iced.workspace = true
 tokio.workspace = true
-rayon.workspace = true
 basedrop = "0.1"
 log = "0.4"
 env_logger = "0.11"

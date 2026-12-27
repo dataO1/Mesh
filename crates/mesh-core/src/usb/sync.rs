@@ -10,8 +10,7 @@
 
 use crate::db::{DatabaseService, MeshDb, MlAnalysisData, PlaylistQuery, TrackRow, CuePoint, SavedLoop, StemLink, CuePointQuery, SavedLoopQuery, StemLinkQuery, TrackQuery, SimilarityQuery};
 use super::cache::get_or_open_usb_database;
-// NOTE: No rayon here — USB drives are sequential I/O, and par_iter would
-// pollute the global rayon pool that the audio engine depends on.
+// NOTE: No rayon here — USB drives are sequential I/O.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -308,7 +307,7 @@ pub fn scan_local_collection_from_db(
     };
 
     // Get file metadata for all unique tracks (sequential — local disk I/O
-    // benefits from readahead, and this avoids polluting the global rayon pool)
+    // benefits from readahead)
     let track_list: Vec<(String, PathBuf, TrackRow)> = track_data
         .into_iter()
         .map(|(filename, (path, track))| (filename, path, track))

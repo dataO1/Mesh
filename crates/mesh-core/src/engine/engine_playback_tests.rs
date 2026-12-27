@@ -376,3 +376,33 @@ fn end_of_track_stops_the_deck() {
     assert_eq!(rig.engine.decks[0].state(), PlayState::Stopped);
     assert_eq!(rig.position(0), 48_000 * 40 - 1);
 }
+
+/// Not a check, prints the load of four stretched decks:
+/// `cargo test --release -p mesh-core --lib -- --ignored --nocapture engine_load`
+#[test]
+#[ignore]
+fn engine_load() {
+    let mut rig = Rig::new(true);
+    for (deck, bpm) in [170.0, 172.0, 176.0, 178.0].into_iter().enumerate() {
+        rig.load(deck, bpm, 0, beats(bpm, 0));
+        rig.send(EngineCommand::Play { deck });
+    }
+    rig.send(EngineCommand::SetGlobalBpm(174.0));
+    rig.run(100);
+    let mut times = Vec::new();
+    for i in 0..2_000 {
+        // A jump every quarter of a second
+        if i % 47 == 0 {
+            rig.send(EngineCommand::BeatJumpForward { deck: i / 47 % 4 });
+        }
+        rig.engine.process_commands(&mut rig.queue);
+        let (mut master, mut cue) = (StereoBuffer::silence(BUFFER), StereoBuffer::silence(BUFFER));
+        let begin = Instant::now();
+        rig.engine.process(&mut master, &mut cue);
+        let took = begin.elapsed();
+        times.push(took);
+        std::thread::sleep(Duration::from_micros(5_333).saturating_sub(took));
+    }
+    times.sort();
+    println!("median {:.2?}, 99 % {:.2?}, longest {:.2?}", times[1_000], times[1_980], times[1_999]);
+}

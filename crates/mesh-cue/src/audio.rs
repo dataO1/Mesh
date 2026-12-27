@@ -106,7 +106,7 @@ impl AudioState {
                 Arc::new(SlicerAtomics::new()),
             ],
             linked_stem_atomics: Arc::new(LinkedStemAtomics::new()),
-            sample_rate: 44100,
+            sample_rate: mesh_core::types::SAMPLE_RATE,
             linked_stem_receiver: None,
         }
     }

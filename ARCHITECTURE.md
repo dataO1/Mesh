@@ -414,7 +414,7 @@ mesh-player/
 
 | Operation | Latency | Thread |
 |-----------|---------|--------|
-| Audio process callback | 2.9ms (128 samples @ 44.1kHz) | JACK RT |
+| Audio process callback | 5.33ms (256 samples @ 48kHz) | JACK RT |
 | Atomic state read | ~5ns | UI |
 | Command send (SPSC) | ~50ns | UI → Audio |
 | Track load (full) | 2-5s | Background |

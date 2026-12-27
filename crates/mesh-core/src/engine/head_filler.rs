@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, Thread};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::stretch_head::StretchHead;
 use super::timeline::Timeline;
@@ -17,6 +17,8 @@ use crate::effect::MultibandHost;
 /// Buffers of time kept for handing the head back
 const SPARE_BUFFERS: u64 = 1;
 const QUEUE: usize = 64;
+/// How often new longest times are logged
+const REPORT_EVERY: Duration = Duration::from_secs(10);
 
 /// When a running deck is at the requested position
 #[derive(Clone, Copy)]
@@ -57,9 +59,17 @@ enum Task {
     Discard(#[allow(dead_code)] Box<MultibandHost>),
 }
 
+/// State shared with the thread
+#[derive(Default)]
+struct Shared {
+    clock: AtomicU64,
+    /// Longest audio callback so far in ns
+    longest_callback: AtomicU64,
+}
+
 /// Fills heads, either on its own thread or directly (tests)
 pub struct HeadFiller {
-    clock: Arc<AtomicU64>,
+    shared: Arc<Shared>,
     worker: Option<Worker>,
 }
 
@@ -72,30 +82,35 @@ struct Worker {
 impl HeadFiller {
     /// Filler with a background thread
     pub fn spawn() -> Self {
-        let clock = Arc::new(AtomicU64::new(0));
+        let shared = Arc::<Shared>::default();
         let (tasks, task_rx) = rtrb::RingBuffer::new(QUEUE);
         let (result_tx, results) = rtrb::RingBuffer::new(QUEUE);
-        let worker_clock = Arc::clone(&clock);
+        let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name("mesh-stretch-fill".into())
             .spawn(move || {
                 crate::rt::setup_fill_thread();
-                run(task_rx, result_tx, &worker_clock);
+                run(task_rx, result_tx, &worker_shared);
             })
             .map(|handle| Worker { tasks, results, thread: handle.thread().clone() })
             .map_err(|e| log::error!("Could not start the stretch fill thread: {e}"))
             .ok();
-        Self { clock, worker }
+        Self { shared, worker }
     }
 
     /// Filler that does everything on the calling thread
     pub fn direct() -> Self {
-        Self { clock: Arc::new(AtomicU64::new(0)), worker: None }
+        Self { shared: Arc::default(), worker: None }
     }
 
     /// Tell the filler the clock at the start of the current buffer
     pub fn set_clock(&self, clock: u64) {
-        self.clock.store(clock, Ordering::Release);
+        self.shared.clock.store(clock, Ordering::Release);
+    }
+
+    /// Note how long the audio callback took. The thread logs new maxima.
+    pub fn note_callback(&self, took: Duration) {
+        self.shared.longest_callback.fetch_max(took.as_nanos() as u64, Ordering::Relaxed);
     }
 
     /// Have a head filled. Without a thread the result comes back directly.
@@ -139,16 +154,20 @@ fn fill(
     FilledHead { deck, epoch, head: request.head, start }
 }
 
-fn run(mut tasks: rtrb::Consumer<Task>, mut results: rtrb::Producer<FilledHead>, clock: &AtomicU64) {
+fn run(mut tasks: rtrb::Consumer<Task>, mut results: rtrb::Producer<FilledHead>, shared: &Shared) {
+    let mut longest_fill = Duration::ZERO;
+    let mut reported = (Duration::ZERO, Duration::ZERO);
+    let mut last_report = Instant::now();
     while !results.is_abandoned() {
         match tasks.pop() {
             Ok(Task::Fill(request)) => {
+                let begin = Instant::now();
                 let filled = fill(request, |head, (moment, ratio, transpose)| {
                     let buffer = moment.buffer.max(1) as u64;
                     let mut at = 0;
                     // The time runs on while we catch up
                     loop {
-                        let passed = clock.load(Ordering::Acquire).saturating_sub(moment.clock);
+                        let passed = shared.clock.load(Ordering::Acquire).saturating_sub(moment.clock);
                         let target = (passed / buffer + 1 + SPARE_BUFFERS) * buffer;
                         if target <= at {
                             break Some(moment.clock + at);
@@ -158,9 +177,20 @@ fn run(mut tasks: rtrb::Consumer<Task>, mut results: rtrb::Producer<FilledHead>,
                     }
                 });
                 let _ = results.push(filled);
+                longest_fill = longest_fill.max(begin.elapsed());
             }
             Ok(Task::Discard(chain)) => drop(chain),
-            Err(_) => thread::park_timeout(Duration::from_millis(100)),
+            Err(_) => {
+                if last_report.elapsed() >= REPORT_EVERY {
+                    last_report = Instant::now();
+                    let callback = Duration::from_nanos(shared.longest_callback.load(Ordering::Relaxed));
+                    if (callback, longest_fill) != reported {
+                        reported = (callback, longest_fill);
+                        log::info!("[AUDIO] longest callback so far {callback:.2?}, longest jump preparation {longest_fill:.2?}");
+                    }
+                }
+                thread::park_timeout(Duration::from_millis(100));
+            }
         }
     }
 }

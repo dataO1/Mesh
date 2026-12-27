@@ -52,10 +52,11 @@ use cpal::{BufferSize as CpalBufferSize, SampleFormat, Stream, StreamConfig};
 
 use super::config::{AudioConfig, BufferSize, OutputMode, DEFAULT_BUFFER_SIZE, MAX_BUFFER_SIZE};
 use super::device::{find_device_by_id, get_cpal_default_device};
+use super::engine_output::EngineOutput;
 use super::error::{AudioError, AudioResult};
 use crate::db::DatabaseService;
 use crate::engine::{command_channel, AudioEngine, EngineCommand};
-use crate::types::{StereoBuffer, StereoSample};
+use crate::types::{StereoSample, SAMPLE_RATE};
 
 use super::backend::{AudioHandle, AudioSystemResult, CommandSender, StereoPair};
 
@@ -173,7 +174,7 @@ fn start_master_only(
     );
 
     // Create engine and extract atomics
-    let engine = AudioEngine::new_with_sample_rate(sample_rate, db_service);
+    let engine = AudioEngine::new(db_service);
     let deck_atomics = engine.deck_atomics();
     let slicer_atomics = engine.slicer_atomics();
     let linked_stem_atomics = engine.linked_stem_atomics();
@@ -190,13 +191,13 @@ fn start_master_only(
     let (direct_tx, direct_rx) = rtrb::RingBuffer::<EngineCommand>::new(64);
 
     // Create the audio callback state (lock-free triple buffer approach)
-    let callback_state = AudioCallbackState::new(engine, command_rx, direct_rx, OutputMode::MasterOnly);
+    let callback_state = EngineOutput::new(engine, command_rx, direct_rx, sample_rate)?;
     let callback_state = Arc::new(std::sync::Mutex::new(callback_state));
 
     // Build the stream (pass output latency atomic for real-time measurement)
     let stream = build_output_stream(
         &device, &stream_config, callback_state,
-        output_latency_samples.clone(), sample_rate,
+        output_latency_samples.clone(),
     )?;
     stream
         .play()
@@ -221,7 +222,7 @@ fn start_master_only(
         linked_stem_receiver,
         clip_indicator,
         level_atomics,
-        sample_rate,
+        sample_rate: SAMPLE_RATE,
         buffer_size,
         latency_ms,
         output_latency_samples,
@@ -304,7 +305,7 @@ fn start_master_and_cue(
     );
 
     // Create engine and extract atomics
-    let engine = AudioEngine::new_with_sample_rate(sample_rate, db_service);
+    let engine = AudioEngine::new(db_service);
     let deck_atomics = engine.deck_atomics();
     let slicer_atomics = engine.slicer_atomics();
     let linked_stem_atomics = engine.linked_stem_atomics();
@@ -331,7 +332,7 @@ fn start_master_and_cue(
     );
 
     // Create callback state for master stream (owns the engine)
-    let callback_state = AudioCallbackState::new(engine, command_rx, direct_rx, OutputMode::MasterAndCue);
+    let callback_state = EngineOutput::new(engine, command_rx, direct_rx, sample_rate)?;
     let callback_state = Arc::new(std::sync::Mutex::new(callback_state));
 
     // Build master stream with cue producer (pass output latency atomic for measurement)
@@ -341,7 +342,6 @@ fn start_master_and_cue(
         callback_state,
         cue_producer,
         output_latency_samples.clone(),
-        sample_rate,
     )?;
 
     // Build cue stream with cue consumer (lock-free, no shared state)
@@ -374,88 +374,13 @@ fn start_master_and_cue(
         linked_stem_receiver,
         clip_indicator,
         level_atomics,
-        sample_rate,
+        sample_rate: SAMPLE_RATE,
         buffer_size,
         latency_ms,
         output_latency_samples,
         internal_latency_samples,
         direct_command_producer: direct_tx,
     })
-}
-
-/// State for audio callbacks
-///
-/// In single-output mode: owned exclusively by the master stream callback
-/// In dual-output mode: owned by master stream, cue samples sent via ring buffer
-struct AudioCallbackState {
-    /// The audio engine (owned exclusively by audio thread)
-    engine: AudioEngine,
-    /// Command receiver from UI
-    command_rx: rtrb::Consumer<EngineCommand>,
-    /// Direct command receiver for timing-critical MIDI commands
-    direct_command_rx: rtrb::Consumer<EngineCommand>,
-    /// Pre-allocated master buffer
-    master_buffer: StereoBuffer,
-    /// Pre-allocated cue buffer
-    cue_buffer: StereoBuffer,
-}
-
-impl AudioCallbackState {
-    fn new(
-        engine: AudioEngine,
-        command_rx: rtrb::Consumer<EngineCommand>,
-        direct_command_rx: rtrb::Consumer<EngineCommand>,
-        _output_mode: OutputMode,
-    ) -> Self {
-        Self {
-            engine,
-            command_rx,
-            direct_command_rx,
-            master_buffer: StereoBuffer::silence(MAX_BUFFER_SIZE),
-            cue_buffer: StereoBuffer::silence(MAX_BUFFER_SIZE),
-        }
-    }
-
-    /// Process audio and fill buffers (called by master stream)
-    fn process(&mut self, n_frames: usize) {
-        // Set working buffer length (RT-safe: no allocation)
-        self.master_buffer.set_len_from_capacity(n_frames);
-        self.cue_buffer.set_len_from_capacity(n_frames);
-
-        // Process commands from UI (lock-free)
-        self.engine.process_commands(&mut self.command_rx);
-        // Process direct MIDI commands (timing-critical, bypasses iced tick)
-        self.engine.process_commands(&mut self.direct_command_rx);
-
-        // Process audio through the engine
-        self.engine
-            .process(&mut self.master_buffer, &mut self.cue_buffer);
-    }
-
-    /// Get master output samples
-    fn master_samples(&self) -> &[StereoSample] {
-        self.master_buffer.as_slice()
-    }
-
-    /// Get cue output samples
-    fn cue_samples(&self) -> &[StereoSample] {
-        self.cue_buffer.as_slice()
-    }
-
-    /// Push master samples to active recording producers
-    fn push_to_recording(&mut self, n_frames: usize) {
-        if !self.engine.recording_producers.is_empty() {
-            let master_slice = self.master_buffer.as_slice();
-            self.engine.recording_producers.retain_mut(|producer| {
-                for &sample in &master_slice[..n_frames] {
-                    if producer.push(sample).is_err() {
-                        break;
-                    }
-                }
-                !producer.is_abandoned()
-            });
-        }
-    }
 }
 
 /// Convert our BufferSize to CPAL's BufferSize
@@ -519,7 +444,7 @@ fn get_output_config(
         // Device doesn't support requested rate - use max supported rate
         let fallback = best_config.max_sample_rate();
         log::warn!(
-            "Audio device doesn't support {}Hz, falling back to {}Hz (tracks will be resampled)",
+            "Audio device doesn't support {}Hz, using {}Hz (converted at the output)",
             target_sample_rate,
             fallback.0
         );
@@ -559,9 +484,8 @@ fn get_output_config(
 fn build_output_stream(
     device: &cpal::Device,
     config: &StreamConfig,
-    state: Arc<std::sync::Mutex<AudioCallbackState>>,
+    state: Arc<std::sync::Mutex<EngineOutput>>,
     output_latency_arc: Arc<AtomicU64>,
-    stream_sample_rate: u32,
 ) -> AudioResult<Stream> {
     let channels = config.channels as usize;
 
@@ -569,21 +493,22 @@ fn build_output_stream(
         .build_output_stream(
             config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                // Measure real output pipeline latency from CPAL timestamps
+                let mut state = state.lock().unwrap();
+
+                // Measure the real output latency from CPAL timestamps, in engine samples
                 let ts = info.timestamp();
                 if let Some(d) = ts.playback.duration_since(&ts.callback) {
-                    let samples = (d.as_secs_f64() * stream_sample_rate as f64) as u64;
-                    output_latency_arc.store(samples, Ordering::Relaxed);
+                    let samples = (d.as_secs_f64() * SAMPLE_RATE as f64) as u64;
+                    output_latency_arc.store(samples + state.latency(), Ordering::Relaxed);
                 }
 
-                let mut state = state.lock().unwrap();
                 let n_frames = data.len() / channels;
 
                 // Process audio
                 state.process(n_frames);
 
                 // Copy master output to buffer
-                let samples = state.master_samples();
+                let samples = state.master();
                 for (i, frame) in data.chunks_mut(channels).enumerate() {
                     if i < samples.len() {
                         let sample = samples[i];
@@ -602,62 +527,11 @@ fn build_output_stream(
                         }
                     }
                 }
-
-                // Push master samples to active recording producers
-                state.push_to_recording(n_frames);
             },
             move |err| {
                 log::error!("Master audio stream error: {}", err);
             },
             None, // No timeout (blocking)
-        )
-        .map_err(|e| AudioError::StreamBuildError(e.to_string()))?;
-
-    Ok(stream)
-}
-
-/// Build the cue output stream (for dual-output mode) - LEGACY, uses shared mutex
-/// Deprecated: Use build_cue_stream_lockfree instead for better performance
-#[allow(dead_code)]
-fn build_cue_stream(
-    device: &cpal::Device,
-    config: &StreamConfig,
-    state: Arc<std::sync::Mutex<AudioCallbackState>>,
-) -> AudioResult<Stream> {
-    let channels = config.channels as usize;
-
-    let stream = device
-        .build_output_stream(
-            config,
-            move |data: &mut [f32], _info: &cpal::OutputCallbackInfo| {
-                let state = state.lock().unwrap();
-
-                // Note: We rely on master stream having processed the audio
-                // In practice, both streams run independently but read from shared buffers
-
-                // Copy cue output to buffer
-                let samples = state.cue_samples();
-                for (i, frame) in data.chunks_mut(channels).enumerate() {
-                    if i < samples.len() {
-                        let sample = samples[i];
-                        frame[0] = sample.left;
-                        if channels > 1 {
-                            frame[1] = sample.right;
-                        }
-                        for ch in frame.iter_mut().skip(2) {
-                            *ch = 0.0;
-                        }
-                    } else {
-                        for ch in frame.iter_mut() {
-                            *ch = 0.0;
-                        }
-                    }
-                }
-            },
-            move |err| {
-                log::error!("Cue audio stream error: {}", err);
-            },
-            None,
         )
         .map_err(|e| AudioError::StreamBuildError(e.to_string()))?;
 
@@ -671,10 +545,9 @@ fn build_cue_stream(
 fn build_master_stream_dual(
     device: &cpal::Device,
     config: &StreamConfig,
-    state: Arc<std::sync::Mutex<AudioCallbackState>>,
+    state: Arc<std::sync::Mutex<EngineOutput>>,
     mut cue_producer: rtrb::Producer<StereoSample>,
     output_latency_arc: Arc<AtomicU64>,
-    stream_sample_rate: u32,
 ) -> AudioResult<Stream> {
     let channels = config.channels as usize;
 
@@ -682,21 +555,22 @@ fn build_master_stream_dual(
         .build_output_stream(
             config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                // Measure real output pipeline latency from CPAL timestamps
+                let mut state = state.lock().unwrap();
+
+                // Measure the real output latency from CPAL timestamps, in engine samples
                 let ts = info.timestamp();
                 if let Some(d) = ts.playback.duration_since(&ts.callback) {
-                    let samples = (d.as_secs_f64() * stream_sample_rate as f64) as u64;
-                    output_latency_arc.store(samples, Ordering::Relaxed);
+                    let samples = (d.as_secs_f64() * SAMPLE_RATE as f64) as u64;
+                    output_latency_arc.store(samples + state.latency(), Ordering::Relaxed);
                 }
 
-                let mut state = state.lock().unwrap();
                 let n_frames = data.len() / channels;
 
                 // Process audio (fills both master and cue buffers)
                 state.process(n_frames);
 
                 // Copy master output to device buffer
-                let master_samples = state.master_samples();
+                let master_samples = state.master();
                 for (i, frame) in data.chunks_mut(channels).enumerate() {
                     if i < master_samples.len() {
                         let sample = master_samples[i];
@@ -716,7 +590,7 @@ fn build_master_stream_dual(
 
                 // Push cue samples to the lock-free ring buffer
                 // The cue stream will read these independently
-                let cue_samples = state.cue_samples();
+                let cue_samples = state.cue();
                 for sample in cue_samples {
                     // If buffer is full, drop oldest samples (cue stream is behind)
                     // This is better than blocking or dropping new samples
@@ -726,9 +600,6 @@ fn build_master_stream_dual(
                         break;
                     }
                 }
-
-                // Push master samples to active recording producers
-                state.push_to_recording(n_frames);
             },
             move |err| {
                 log::error!("Master audio stream error: {}", err);

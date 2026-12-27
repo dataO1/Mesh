@@ -268,7 +268,7 @@ See [docs/smart-suggestions.md](docs/smart-suggestions.md) for the full scoring 
 <br>
 
 - **Zero-dropout loading** — Load new tracks while playing without audio glitches. Lock-free architecture with cyclic buffer pool
-- **Professional time stretching** — [signalsmith-stretch](https://signalsmith-audio.co.uk/code/stretch/) for tempo changes without pitch artifacts
+- **Professional time stretching** — [signalsmith-stretch](https://signalsmith-audio.co.uk/code/stretch/) for tempo changes without pitch artifacts. Decks read ahead, so jumps, loops, mutes and effects react at once
 - **Master bus protection** — Soft limiter + hard clipper prevent distortion and protect speakers
 - **Low-latency audio** — JACK on Linux (with PipeWire bridge), WASAPI on Windows. Typical output latency: 5-12ms
 - **Separate master and cue outputs** — Route headphones to a different audio interface or channel pair for monitoring

@@ -17,7 +17,8 @@ pub const NUM_STEMS: usize = 4;
 
 /// Maximum latency for global compensation (in samples)
 /// ~165ms at 48kHz = 8000 samples
-/// This must accommodate: effect latency (e.g., RAVE ~2048) + timestretch latency (~5760)
+/// This must accommodate the latency of the effect chains (e.g., RAVE ~2048).
+/// The time stretcher needs none: decks read ahead by its latency.
 pub const MAX_LATENCY_SAMPLES: usize = 8000;
 
 /// Audio sample type (32-bit float for processing, stored as 16-bit in files)

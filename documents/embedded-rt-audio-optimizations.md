@@ -113,6 +113,12 @@ competes with track loading and UI rendering for the same cores.
 
 ### 1.3 Fine-Grained Pinning Strategy
 
+> **Outdated in part.** Rayon is no longer used for audio. The callback runs on
+> core 0, three fixed workers on cores 1-3, the UI on core 4 and the thread
+> that prepares jumps on cores 5-7, see `crates/mesh-core/src/rt.rs`. All four
+> stems are stretched before the effects now, so the time stretcher costs about
+> four times as much per deck as estimated below, spread over four cores.
+
 The ideal layout for the embedded image (mesh-player only, no mesh-cue/ML):
 
 | Thread(s) | CPU Cores | Rationale |
@@ -190,7 +196,7 @@ from out-of-order execution and 2x NEON pipes).
 
 ### 1.4 Application-Level Implementation (Rust Code)
 
-#### a) Rayon Thread Pool Affinity
+#### a) Rayon Thread Pool Affinity (replaced by `rt::setup_audio_worker`)
 
 The rayon global thread pool is initialized in `crates/mesh-player/src/main.rs`:
 

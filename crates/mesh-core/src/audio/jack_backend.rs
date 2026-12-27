@@ -33,13 +33,11 @@ use jack::{AudioOut, Client, ClientOptions, Control, Port, ProcessScope};
 
 use super::backend::{AudioHandle, AudioSystemResult, CommandSender, StereoPair};
 use super::config::AudioConfig;
+use super::engine_output::EngineOutput;
 use super::error::{AudioError, AudioResult};
 use crate::db::DatabaseService;
 use crate::engine::{command_channel, AudioEngine, EngineCommand};
-use crate::types::StereoBuffer;
-
-/// Maximum buffer size to pre-allocate (covers all JACK configurations)
-const MAX_BUFFER_SIZE: usize = 8192;
+use crate::types::SAMPLE_RATE;
 
 /// JACK output port names
 const MASTER_LEFT: &str = "master_left";
@@ -84,23 +82,17 @@ impl JackAudioHandle {
 
 /// JACK process handler
 ///
-/// Owns the AudioEngine exclusively - no mutex needed.
-/// Receives commands from UI via lock-free ringbuffer.
+/// Owns the engine exclusively - no mutex needed.
 struct JackProcessor {
     /// Output ports
     master_left: Port<AudioOut>,
     master_right: Port<AudioOut>,
     cue_left: Port<AudioOut>,
     cue_right: Port<AudioOut>,
-    /// The audio engine (OWNED, not shared)
-    engine: AudioEngine,
-    /// Command receiver (consumer side of lock-free queue)
-    command_rx: rtrb::Consumer<EngineCommand>,
-    /// Direct command receiver for timing-critical MIDI commands
-    direct_command_rx: rtrb::Consumer<EngineCommand>,
-    /// Pre-allocated buffers for processing
-    master_buffer: StereoBuffer,
-    cue_buffer: StereoBuffer,
+    /// The audio engine with its command queues (OWNED, not shared)
+    output: EngineOutput,
+    /// Sample rate of the JACK server
+    jack_rate: u32,
     /// Shared output latency atomic (measured from JACK port latency range)
     output_latency_samples: Arc<AtomicU64>,
     /// Whether latency has been measured (only need to do it once; JACK latency is stable)
@@ -115,51 +107,24 @@ impl jack::ProcessHandler for JackProcessor {
         if !self.latency_measured {
             let range = self.master_left.get_latency_range(jack::LatencyType::Playback);
             let latency = if range.1 > 0 { range.1 } else { n_frames as u32 };
-            self.output_latency_samples.store(latency as u64, Ordering::Relaxed);
+            // In engine samples
+            let latency = latency as u64 * SAMPLE_RATE as u64 / self.jack_rate.max(1) as u64;
+            self.output_latency_samples.store(latency + self.output.latency(), Ordering::Relaxed);
             self.latency_measured = true;
-            log::info!("[JACK] Output latency measured: {} samples", latency);
         }
 
-        // Set working buffer length (RT-safe: no allocation)
-        self.master_buffer.set_len_from_capacity(n_frames);
-        self.cue_buffer.set_len_from_capacity(n_frames);
-
-        // Process commands from UI (lock-free, ~50ns per command)
-        self.engine.process_commands(&mut self.command_rx);
-        // Process direct MIDI commands (timing-critical, bypasses iced tick)
-        self.engine.process_commands(&mut self.direct_command_rx);
-
-        // Process audio through the engine
-        self.engine
-            .process(&mut self.master_buffer, &mut self.cue_buffer);
+        self.output.process(n_frames);
 
         // Copy to JACK output buffers
         let master_left_out = self.master_left.as_mut_slice(ps);
         let master_right_out = self.master_right.as_mut_slice(ps);
         let cue_left_out = self.cue_left.as_mut_slice(ps);
         let cue_right_out = self.cue_right.as_mut_slice(ps);
-
-        for i in 0..n_frames {
-            let master = self.master_buffer[i];
-            let cue = self.cue_buffer[i];
-
+        for (i, (master, cue)) in self.output.master().iter().zip(self.output.cue()).enumerate() {
             master_left_out[i] = master.left;
             master_right_out[i] = master.right;
             cue_left_out[i] = cue.left;
             cue_right_out[i] = cue.right;
-        }
-
-        // Push master samples to active recording producers
-        if !self.engine.recording_producers.is_empty() {
-            let master_slice = self.master_buffer.as_slice();
-            self.engine.recording_producers.retain_mut(|producer| {
-                for &sample in &master_slice[..n_frames] {
-                    if producer.push(sample).is_err() {
-                        break; // Buffer full — drop rather than block
-                    }
-                }
-                !producer.is_abandoned()
-            });
         }
 
         Control::Continue
@@ -222,8 +187,8 @@ pub fn start_audio_system(
         .register_port(CUE_RIGHT, AudioOut::default())
         .map_err(|e| AudioError::ConfigError(format!("Failed to register port: {}", e)))?;
 
-    // Create engine with JACK's sample rate
-    let engine = AudioEngine::new_with_sample_rate(sample_rate, db_service);
+    // The engine always runs at 48 kHz, other rates are converted at the output
+    let engine = AudioEngine::new(db_service);
     let deck_atomics = engine.deck_atomics();
     let slicer_atomics = engine.slicer_atomics();
     let linked_stem_atomics = engine.linked_stem_atomics();
@@ -245,11 +210,8 @@ pub fn start_audio_system(
         master_right,
         cue_left,
         cue_right,
-        engine,
-        command_rx,
-        direct_command_rx: direct_rx,
-        master_buffer: StereoBuffer::silence(MAX_BUFFER_SIZE),
-        cue_buffer: StereoBuffer::silence(MAX_BUFFER_SIZE),
+        output: EngineOutput::new(engine, command_rx, direct_rx, sample_rate)?,
+        jack_rate: sample_rate,
         output_latency_samples: output_latency_samples.clone(),
         latency_measured: false,
     };
@@ -296,7 +258,7 @@ pub fn start_audio_system(
         linked_stem_receiver,
         clip_indicator,
         level_atomics,
-        sample_rate,
+        sample_rate: SAMPLE_RATE,
         buffer_size,
         latency_ms,
         output_latency_samples,

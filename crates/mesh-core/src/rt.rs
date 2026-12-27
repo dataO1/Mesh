@@ -1,16 +1,19 @@
 //! Real-time thread utilities for embedded builds (OrangePi 5 / RK3588S).
 //!
 //! Provides CPU affinity helpers for the big.LITTLE architecture:
-//! - A55 cores 0-3 (LITTLE): reserved for RT audio + rayon DSP
-//! - A76 cores 4-7 (big): background work (loaders, DB, HID, GC)
+//! - A55 core 0 (LITTLE): the audio callback
+//! - A55 cores 1-3 (LITTLE): the workers of the audio callback
+//! - A76 core 4 (big): UI
+//! - A76 cores 5-7 (big): preparing jumps, together with the background work
+//!   (loaders, DB, HID, GC), which may use 4-7
 //!
-//! All functions are no-ops when the `embedded-rt` feature is disabled.
+//! Threads are only pinned when the `embedded-rt` feature is enabled.
 
 /// Pin the current thread to A76 big cores 4-7.
 ///
 /// Used for background/IO threads (track loading, preset building, GC,
 /// DB writes, HID I/O) to keep them off the latency-sensitive A55 cores
-/// where JACK RT and rayon DSP workers run.
+/// where the audio callback and its workers run.
 ///
 /// On non-embedded builds this is a no-op.
 #[cfg(feature = "embedded-rt")]
@@ -63,6 +66,18 @@ fn pin_to(cores: std::ops::RangeInclusive<usize>) {
     }
 }
 
+/// Number of threads for the audio callback, itself included.
+///
+/// Embedded: one per A55 core. `available_parallelism` would count only the
+/// cores of the calling thread there, which is pinned to the UI core.
+pub fn audio_threads() -> usize {
+    if cfg!(feature = "embedded-rt") {
+        4
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get())
+    }
+}
+
 /// Set up a worker of the audio callback: real-time priority where the system
 /// allows it. Embedded: cores 1-3 (A55), one worker per core.
 pub fn setup_audio_worker(_index: usize) {
@@ -81,12 +96,15 @@ pub fn setup_audio_worker(_index: usize) {
 }
 
 /// Set up the thread that prepares jumps. It has to be quick, but must never
-/// hold up the audio. Embedded: the fast cores without the UI's (5-7).
+/// hold up the audio. Embedded: real-time priority on the fast cores without
+/// the UI's (5-7). Elsewhere it keeps the normal priority, because there the
+/// audio callback itself may run without real-time priority.
 pub fn setup_fill_thread() {
     #[cfg(feature = "embedded-rt")]
-    pin_to(5..=7);
-    #[cfg(target_os = "linux")]
-    set_fifo(60);
+    {
+        pin_to(5..=7);
+        set_fifo(60);
+    }
 }
 
 /// Pin the audio callback to its own core (embedded: core 0, A55).
