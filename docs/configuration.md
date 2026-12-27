@@ -91,7 +91,7 @@ The former **Blend Mode** setting was removed. Config files that still contain `
 | Setting | Description |
 |---------|-------------|
 | Auto-Gain Normalization | Toggle automatic volume matching. When enabled, each track's gain is adjusted based on its measured LUFS loudness so that all tracks play at a consistent perceived volume. |
-| Target Loudness | The reference level that tracks are normalized to. Options: **-6 LUFS** (Loud), **-9 LUFS** (Medium), **-14 LUFS** (Streaming, default), **-16 LUFS** (Broadcast). |
+| Target Loudness | The reference level that tracks are normalized to. Options: **-9 LUFS** (Loud), **-12 LUFS** (Default, two tracks at full volume stay below full scale), **-15 LUFS** (Quiet). |
 
 ### Slicer
 

@@ -3,7 +3,23 @@
 //! Controls automatic gain compensation to normalize tracks to a target loudness.
 //! Uses LUFS values measured during import (EBU R128 integrated loudness).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Selectable loudness targets in LUFS, loudest first
+pub const TARGET_LUFS_OPTIONS: [f32; 3] = [-9.0, -12.0, -15.0];
+
+/// Default loudness target. Two tracks at full volume stay below full scale.
+pub const DEFAULT_TARGET_LUFS: f32 = -12.0;
+
+/// Options of earlier versions become the nearest current one
+fn deserialize_target_lufs<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let lufs = f32::deserialize(d)?;
+    Ok(match lufs {
+        l if l == -6.0 => -9.0,
+        l if l == -14.0 || l == -16.0 => -15.0,
+        l => l,
+    })
+}
 
 /// Loudness normalization configuration
 ///
@@ -20,7 +36,8 @@ use serde::{Deserialize, Serialize};
 pub struct LoudnessConfig {
     /// Target loudness in LUFS
     /// Tracks are gain-compensated to reach this level.
-    /// Default: -9.0 LUFS (balanced loudness suitable for mixing)
+    /// Default: -12.0 LUFS (leaves room for two tracks at full volume)
+    #[serde(deserialize_with = "deserialize_target_lufs")]
     pub target_lufs: f32,
 
     /// Enable automatic gain compensation based on track LUFS
@@ -42,7 +59,7 @@ pub struct LoudnessConfig {
 impl Default for LoudnessConfig {
     fn default() -> Self {
         Self {
-            target_lufs: -9.0,
+            target_lufs: DEFAULT_TARGET_LUFS,
             auto_gain_enabled: true,
             max_gain_db: 12.0,
             min_gain_db: -24.0,
@@ -51,36 +68,9 @@ impl Default for LoudnessConfig {
 }
 
 impl LoudnessConfig {
-    /// Compute raw gain in dB before safety clamping.
-    ///
-    /// Applies a symmetric perceptual density correction on both boost and cut:
-    ///
-    ///   `gain = delta × (1 + 1 / |target|)`
-    ///
-    /// where `delta = target_lufs − track_lufs`.
-    ///
-    /// **Why symmetric:** the core issue is perceptual density, not LUFS measurement
-    /// accuracy. A track at −4 LUFS, cut to match a −9 LUFS target on the meter,
-    /// still carries the spectral saturation and consistent RMS of a heavily limited
-    /// track — it will punch through a mix even at the same measured level. Equally,
-    /// a −14 LUFS track boosted to −9 LUFS still feels sparse and weak because it
-    /// lacks that density. Both directions require extra correction.
-    ///
-    /// **Why `1/|target|`:** this normalises the bias against 0 LUFS (the density
-    /// ceiling). At a loud mixing standard (−6 LUFS, coefficient ≈ 0.167) density
-    /// differences between tracks are more perceptually significant, so the bias is
-    /// stronger. At a more dynamic standard (−14 LUFS, coefficient ≈ 0.071) LUFS
-    /// is a more honest perceptual measure and the correction weakens accordingly.
-    /// No separate config knob is needed — the target already encodes this.
-    ///
-    /// Example at target=−9: delta=±5 → gain=±5.56 dB (vs ±5.0 dB linear)
-    /// Example at target=−6: delta=±5 → gain=±5.83 dB (vs ±5.0 dB linear)
+    /// Gain in dB before the safety limits: the plain difference to the target
     fn raw_gain_db(&self, track_lufs: f32) -> f32 {
-        let delta = self.target_lufs - track_lufs;
-        // Symmetric bias: same multiplier for boosts and cuts.
-        // At target=-9: multiplier = 1 + 1/9 ≈ 1.111
-        // At target=-6: multiplier = 1 + 1/6 ≈ 1.167
-        delta * (1.0 + 1.0 / self.target_lufs.abs())
+        self.target_lufs - track_lufs
     }
 
     /// Calculate gain compensation in dB for a track
@@ -98,9 +88,9 @@ impl LoudnessConfig {
     /// use mesh_core::config::LoudnessConfig;
     ///
     /// let config = LoudnessConfig::default();
-    /// // Track at -12 LUFS, target -9 LUFS → delta=3, bias multiplier=1.111 → +3.33 dB
-    /// let gain = config.calculate_gain_db(Some(-12.0));
-    /// assert!((gain.unwrap() - 3.333).abs() < 0.01);
+    /// // Track at -7 LUFS, target -12 LUFS → -5 dB
+    /// let gain = config.calculate_gain_db(Some(-7.0));
+    /// assert!((gain.unwrap() + 5.0).abs() < 0.01);
     /// ```
     pub fn calculate_gain_db(&self, track_lufs: Option<f32>) -> Option<f32> {
         if !self.auto_gain_enabled {
@@ -157,69 +147,36 @@ mod tests {
     #[test]
     fn test_default_values() {
         let config = LoudnessConfig::default();
-        assert_eq!(config.target_lufs, -9.0);
+        assert_eq!(config.target_lufs, -12.0);
         assert!(config.auto_gain_enabled);
         assert_eq!(config.max_gain_db, 12.0);
         assert_eq!(config.min_gain_db, -24.0);
     }
 
     #[test]
-    fn test_gain_calculation_boost() {
-        let config = LoudnessConfig::default(); // target = -9.0
-        // Track at -12 LUFS, target -9 LUFS: delta=3, multiplier = 1 + 1/9 ≈ 1.111
-        // Expected: 3 × 1.111 = 3.333 dB (biased boost, not plain 3.0)
-        let gain_db = config.calculate_gain_db(Some(-12.0)).unwrap();
-        assert!((gain_db - 3.333).abs() < 0.01);
-    }
-
-    #[test]
-    fn test_gain_calculation_cut() {
-        let config = LoudnessConfig::default(); // target = -9.0
-        // Track at -4 LUFS, target -9 LUFS: delta=-5, multiplier = 1 + 1/9 ≈ 1.111
-        // Expected: -5 × 1.111 = -5.556 dB (more cut than plain -5, density bias)
-        let gain_db = config.calculate_gain_db(Some(-4.0)).unwrap();
-        assert!((gain_db - (-5.556)).abs() < 0.01);
-    }
-
-    #[test]
-    fn test_boost_bias_scales_with_delta() {
-        // Larger deficit → larger proportional extra boost
-        let config = LoudnessConfig { target_lufs: -6.0, ..Default::default() };
-        let gain_small = config.calculate_gain_db_direct(-8.0); // delta=2
-        let gain_large = config.calculate_gain_db_direct(-14.0); // delta=8
-        // Both should exceed their plain linear values, and the ratio of extras should scale
-        assert!(gain_small > 2.0);
-        assert!(gain_large > 8.0);
-        let extra_small = gain_small - 2.0;
-        let extra_large = gain_large - 8.0;
-        // Extra boost grows proportionally: large/small ≈ 8/2 = 4
-        assert!((extra_large / extra_small - 4.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn test_cut_has_symmetric_bias() {
-        // Loud tracks get the same density bias as quiet tracks — symmetric formula
-        let config = LoudnessConfig { target_lufs: -6.0, ..Default::default() };
-        let gain = config.calculate_gain_db_direct(-4.0); // delta=-2, multiplier=1+1/6=1.167
-        assert!((gain - (-2.333)).abs() < 0.01);
-    }
-
-    #[test]
-    fn test_gain_clamping() {
+    fn gain_is_the_difference_to_the_target() {
         let config = LoudnessConfig::default();
+        assert_eq!(config.calculate_gain_db(Some(-15.0)), Some(3.0));
+        assert_eq!(config.calculate_gain_db(Some(-7.0)), Some(-5.0));
+        assert_eq!(config.calculate_gain_db(Some(-12.0)), Some(0.0));
+    }
 
-        // Very quiet track: raw gain 21 * 1.111 = 23.33, limited to max boost
-        let gain_db = config.calculate_gain_db(Some(-30.0)).unwrap();
-        assert_eq!(gain_db, 12.0);
+    #[test]
+    fn gain_is_limited() {
+        let config = LoudnessConfig::default();
+        assert_eq!(config.calculate_gain_db(Some(-30.0)), Some(12.0));
+        assert_eq!(config.calculate_gain_db(Some(15.0)), Some(-24.0));
+    }
 
-        // Very loud track: raw gain -24 * 1.111 = -26.67, limited to max cut
-        let gain_db = config.calculate_gain_db(Some(15.0)).unwrap();
-        assert_eq!(gain_db, -24.0);
-
-        // Loud but inside the limits: keeps the density-corrected value.
-        // delta = -9 - 10 = -19, * (1 + 1/9) = -21.11
-        let gain_db = config.calculate_gain_db(Some(10.0)).unwrap();
-        assert!((gain_db - (-21.111)).abs() < 0.01);
+    #[test]
+    fn old_targets_become_current_options() {
+        let load = |yaml: &str| serde_yaml::from_str::<LoudnessConfig>(yaml).unwrap().target_lufs;
+        assert_eq!(load("target_lufs: -6.0"), -9.0);
+        assert_eq!(load("target_lufs: -9.0"), -9.0);
+        assert_eq!(load("target_lufs: -14.0"), -15.0);
+        assert_eq!(load("target_lufs: -16.0"), -15.0);
+        assert_eq!(load("auto_gain_enabled: true"), DEFAULT_TARGET_LUFS);
+        assert!(TARGET_LUFS_OPTIONS.contains(&DEFAULT_TARGET_LUFS));
     }
 
     #[test]
@@ -241,13 +198,8 @@ mod tests {
 
     #[test]
     fn test_linear_gain_conversion() {
-        // Track at -12 LUFS, target -6 LUFS: delta=6, multiplier=1+1/6=1.167 → 7.0 dB → ~2.239x
-        let config = LoudnessConfig {
-            target_lufs: -6.0,
-            ..Default::default()
-        };
+        let config = LoudnessConfig { target_lufs: -6.0, ..Default::default() };
         let linear = config.calculate_gain_linear(Some(-12.0));
-        let expected = 10.0_f32.powf(7.0 / 20.0); // ~2.239
-        assert!((linear - expected).abs() < 0.01);
+        assert!((linear - 10.0_f32.powf(6.0 / 20.0)).abs() < 0.001);
     }
 }

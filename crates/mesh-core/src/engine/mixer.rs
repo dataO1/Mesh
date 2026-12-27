@@ -7,7 +7,6 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
-use rayon::prelude::*;
 
 use super::master_clipper::MasterClipper;
 use super::master_limiter::MasterLimiter;
@@ -473,13 +472,18 @@ pub struct Mixer {
     level_atomics: Arc<LevelAtomics>,
     /// Master bus lookahead limiter (transparent, before clipper)
     limiter: MasterLimiter,
-    /// Master bus safety clipper (ClipOnly2-style, after limiter)
+    /// Master bus safety clipper (clamp at 0 dBFS, after limiter)
     clipper: MasterClipper,
+    /// Delays the cue bus by the limiter's latency, so that cue and master
+    /// stay aligned in the headphones
+    cue_delay: Vec<StereoSample>,
+    cue_delay_pos: usize,
 }
 
 impl Mixer {
     /// Create a new mixer
     pub fn new() -> Self {
+        let limiter = MasterLimiter::new();
         Self {
             channels: std::array::from_fn(|_| ChannelStrip::new()),
             master_volume: 1.0,
@@ -487,7 +491,9 @@ impl Mixer {
             cue_volume: 0.8,
             auto_cue: true,
             level_atomics: Arc::new(LevelAtomics::new()),
-            limiter: MasterLimiter::new(),
+            cue_delay: vec![StereoSample::silence(); limiter.latency_samples()],
+            cue_delay_pos: 0,
+            limiter,
             clipper: MasterClipper::new(),
         }
     }
@@ -532,9 +538,9 @@ impl Mixer {
         self.cue_mix
     }
 
-    /// Get the master clipper's clip indicator atomic (for UI)
+    /// Flag for the UI's clip light: the limiter reduces by more than 1 dB
     pub fn clip_indicator(&self) -> Arc<AtomicBool> {
-        self.clipper.clip_indicator()
+        self.limiter.indicator()
     }
 
     /// Set cue/headphone volume (0.0 to 1.0)
@@ -553,8 +559,6 @@ impl Mixer {
     /// master_out: Output buffer for master mix
     /// cue_out: Output buffer for cue/headphone mix
     ///
-    /// Uses Rayon for parallel channel strip processing - each deck's EQ/filter
-    /// chain runs on a separate thread, then results are summed to master/cue.
     pub fn process(
         &mut self,
         deck_buffers: &mut [StereoBuffer; NUM_DECKS],
@@ -565,14 +569,11 @@ impl Mixer {
         master_out.fill_silence();
         cue_out.fill_silence();
 
-        // Phase 1: Parallel channel strip processing (EQ, filters)
-        // Each channel processes its deck buffer independently
-        self.channels
-            .par_iter_mut()
-            .zip(deck_buffers.par_iter_mut())
-            .for_each(|(channel, buffer)| {
-                channel.process(buffer);
-            });
+        // Phase 1: channel strips (EQ, filters). A few biquads per deck cost
+        // less than waking other threads for them.
+        for (channel, buffer) in self.channels.iter_mut().zip(deck_buffers.iter_mut()) {
+            channel.process(buffer);
+        }
 
         // Phase 2: Sequential summing to master/cue buses + per-channel peak tracking
         // This is fast O(n) and must be sequential to avoid race conditions
@@ -618,11 +619,11 @@ impl Mixer {
         // Apply master volume
         master_out.scale(self.master_volume);
 
-        // Safety clipper: shaves transient peaks cleanly (zero latency)
-        self.clipper.process(master_out);
-
-        // Lookahead limiter: transparent gain reduction for sustained overs
+        // Limiter first: transparent gain reduction, output stays below its ceiling
         self.limiter.process(master_out);
+
+        // Safety clipper last: never acts unless something went wrong before it
+        self.clipper.process(master_out);
 
         // Publish master peak after all processing
         let master_peak = master_out.as_slice().iter()
@@ -632,7 +633,8 @@ impl Mixer {
         // Mix cue/master for headphones (cue_out becomes the headphone output)
         for i in 0..buffer_len {
             let master = master_out[i];
-            let cue = cue_out[i];
+            let cue = std::mem::replace(&mut self.cue_delay[self.cue_delay_pos], cue_out[i]);
+            self.cue_delay_pos = (self.cue_delay_pos + 1) % self.cue_delay.len();
 
             // Crossfade between cue and master, then apply cue volume
             cue_out.as_mut_slice()[i] = StereoSample::new(
@@ -689,6 +691,33 @@ mod tests {
         assert_eq!(mixer.master_volume(), 1.0);
         assert_eq!(mixer.cue_mix(), 0.0);
         assert_eq!(mixer.cue_volume(), 0.8);
+    }
+
+    #[test]
+    fn cue_and_master_stay_aligned_and_master_is_limited() {
+        let mut mixer = Mixer::new();
+        mixer.set_cue_mix(0.5);
+        mixer.set_cue_volume(1.0);
+        mixer.channel_mut(0).unwrap().cue_enabled = true;
+        let (mut headphones, mut master) = (Vec::new(), Vec::new());
+        for block in 0..8 {
+            let mut decks: [StereoBuffer; NUM_DECKS] = std::array::from_fn(|_| StereoBuffer::silence(256));
+            if block == 1 {
+                decks[0].as_mut_slice()[10] = StereoSample::new(0.5, 0.5);
+            }
+            if block == 6 {
+                decks[1].as_mut_slice().fill(StereoSample::new(3.0, 3.0));
+            }
+            let (mut m, mut c) = (StereoBuffer::silence(256), StereoBuffer::silence(256));
+            mixer.process(&mut decks, &mut m, &mut c);
+            headphones.extend(c.iter().map(|s| s.left));
+            master.extend(m.iter().map(|s| s.left));
+        }
+        let first = |v: &[f32]| v.iter().position(|s| s.abs() > 0.2).unwrap();
+        // Both halves of the headphone mix arrive in the same sample
+        assert_eq!(first(&headphones), first(&master));
+        assert!((headphones[first(&headphones)] - 0.5).abs() < 0.05);
+        assert!(master.iter().all(|s| s.abs() <= 0.8913), "above -1 dBFS");
     }
 
     #[test]

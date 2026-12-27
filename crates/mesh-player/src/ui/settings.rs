@@ -20,25 +20,25 @@ use std::sync::LazyLock;
 /// Scrollable ID for the settings content area (used for programmatic scrolling via MIDI nav)
 pub static SETTINGS_SCROLLABLE_ID: LazyLock<Id> = LazyLock::new(|| Id::new("mesh_settings_scrollable"));
 
-/// Target LUFS presets for loudness normalization
-/// Index 0 = loudest (DJ standard), Index 3 = quietest (broadcast safe)
-pub const TARGET_LUFS_OPTIONS: [f32; 4] = [-6.0, -9.0, -14.0, -16.0];
+/// Target loudness presets, loudest first
+pub use mesh_core::config::loudness::TARGET_LUFS_OPTIONS;
 
 /// Get the display name for a LUFS target
 fn lufs_preset_name(index: usize) -> &'static str {
     match index {
-        0 => "-6 LUFS (Loud)",
-        1 => "-9 LUFS (Medium)",
-        2 => "-14 LUFS (Streaming)",
-        3 => "-16 LUFS (Broadcast)",
-        _ => "-6 LUFS (Loud)",
+        0 => "-9 LUFS (Loud)",
+        2 => "-15 LUFS (Quiet)",
+        _ => "-12 LUFS (Default)",
     }
 }
 
-/// Find the index of a LUFS value in the presets (or default to 0)
+/// Index of the preset closest to a LUFS value
 fn lufs_to_index(lufs: f32) -> usize {
-    TARGET_LUFS_OPTIONS.iter()
-        .position(|&v| (v - lufs).abs() < 0.01)
+    (0..TARGET_LUFS_OPTIONS.len())
+        .min_by(|&a, &b| {
+            let distance = |i: usize| (TARGET_LUFS_OPTIONS[i] - lufs).abs();
+            distance(a).total_cmp(&distance(b))
+        })
         .unwrap_or(0)
 }
 

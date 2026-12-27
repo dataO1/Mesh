@@ -1,190 +1,204 @@
-//! Master lookahead limiter — transparent feed-forward true-peak limiting
+//! Master limiter: transparent two-stage lookahead peak limiter
 //!
-//! Placed before the safety clipper in the master signal chain:
-//!   master volume → **limiter** → clipper → output
+//! Master signal chain: master volume → **limiter** → safety clipper → output
 //!
-//! Uses a 1.5 ms lookahead to anticipate peaks and smoothly reduce gain
-//! *before* they arrive at the output. The result is transparent limiting
-//! with no audible pumping or harmonic distortion — only gain changes.
+//! All levels are gain reduction in dB (0 = none). Per sample:
 //!
-//! # Algorithm
+//! 1. `need`: how much the louder channel exceeds the ceiling. One gain for
+//!    both channels, so the stereo image stays put.
+//! 2. **Hold**: the highest `need` of the last `W + HOLD` samples, so the gain
+//!    does not follow the waveform of a bass note.
+//! 3. **Slow stage**: follows the held value and carries the average reduction.
+//! 4. **Fast stage**: covers what the slow stage does not reach (short peaks).
+//! 5. **Smoothing**: three box filters in a row, `W` samples long together.
+//! 6. The audio is delayed by `W - 1` samples, so the smoothed gain has fully
+//!    arrived when the peak does. The output never exceeds the ceiling.
 //!
-//! 1. Each input sample is written to a ring-buffer delay line.
-//! 2. The stereo peak is compared against the threshold; a per-sample
-//!    "target gain" is stored in a parallel ring buffer.
-//! 3. A sliding-window minimum over the lookahead window finds the lowest
-//!    target gain in the upcoming audio — this is the gain we must reach
-//!    by the time that peak arrives at the output.
-//! 4. An exponential envelope follower smooths the gain:
-//!    - **Attack**: converges 99 % within the lookahead period so gain
-//!      reduction is fully applied before the peak exits the delay.
-//!    - **Release**: 100 ms time-constant for smooth, pump-free recovery.
-//! 5. The delayed audio is scaled by the smoothed gain and output.
+//! There is no true-peak detection: it needs more gain reduction for the same
+//! signal. The ceiling leaves 1 dB for peaks between samples instead.
 //!
-//! # Performance
-//!
-//! The per-sample cost is dominated by the sliding-window min scan
-//! (72 iterations at 48 kHz). At ~3.5 M comparisons/s this is negligible.
-//! No heap allocation occurs during processing.
+//! No allocation and constant memory in `process`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use crate::types::{StereoBuffer, SAMPLE_RATE};
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Constants
-// ═══════════════════════════════════════════════════════════════════════════════
+/// Highest sample value the limiter lets through
+const CEILING_DB: f32 = -1.0;
+/// Lookahead, and the latency of the limiter
+const LOOKAHEAD_SECS: f64 = 0.005;
+/// Extra time the reduction is held after a peak
+const HOLD_SECS: f64 = 0.020;
+/// Slow stage time constants
+const SLOW_ATTACK_SECS: f64 = 0.100;
+const SLOW_RELEASE_SECS: f64 = 1.000;
+/// Fast stage release time constant
+const FAST_RELEASE_SECS: f64 = 0.060;
+/// Reduction from which the clip indicator lights up
+const INDICATOR_DB: f64 = 1.0;
+/// Reductions below this (dB) count as none
+const SILENT_DB: f64 = 1e-5;
 
-/// Maximum ring-buffer size (supports up to ~5 ms at 192 kHz).
-const MAX_DELAY: usize = 1024;
+/// Highest value of the last `window` samples (monotonic queue, fixed memory)
+struct SlidingMax {
+    window: u64,
+    /// (sample index, value), values falling from front to back
+    ring: Vec<(u64, f64)>,
+    head: usize,
+    len: usize,
+    now: u64,
+}
 
-/// Lookahead time in seconds (1.5 ms — 72 samples at 48 kHz).
-const LOOKAHEAD_SECS: f32 = 0.0015;
+impl SlidingMax {
+    fn new(window: usize) -> Self {
+        Self { window: window as u64, ring: vec![(0, 0.0); window + 1], head: 0, len: 0, now: 0 }
+    }
 
-/// Release time-constant in seconds.
-/// 100 ms gives smooth recovery without audible pumping.
-const RELEASE_SECS: f32 = 0.1;
+    #[inline]
+    fn process(&mut self, value: f64) -> f64 {
+        let cap = self.ring.len();
+        while self.len > 0 && self.ring[(self.head + self.len - 1) % cap].1 <= value {
+            self.len -= 1;
+        }
+        self.ring[(self.head + self.len) % cap] = (self.now, value);
+        self.len += 1;
+        while self.ring[self.head].0 + self.window <= self.now {
+            self.head = (self.head + 1) % cap;
+            self.len -= 1;
+        }
+        self.now += 1;
+        self.ring[self.head].1
+    }
+}
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Limiter
-// ═══════════════════════════════════════════════════════════════════════════════
+/// Moving average
+struct BoxFilter {
+    ring: Vec<f64>,
+    pos: usize,
+    sum: f64,
+}
 
-/// Transparent feed-forward lookahead limiter.
-///
-/// The limiter only ever *reduces* gain — it never boosts. When the input
-/// is below the threshold the output is bit-identical to the (delayed) input.
+impl BoxFilter {
+    fn new(len: usize) -> Self {
+        Self { ring: vec![0.0; len.max(1)], pos: 0, sum: 0.0 }
+    }
+
+    #[inline]
+    fn process(&mut self, value: f64) -> f64 {
+        self.sum += value - self.ring[self.pos];
+        self.ring[self.pos] = value;
+        self.pos += 1;
+        if self.pos == self.ring.len() {
+            self.pos = 0;
+            // Start each round from an exact sum, so rounding errors cannot grow
+            self.sum = self.ring.iter().sum();
+        }
+        self.sum / self.ring.len() as f64
+    }
+}
+
+/// Stereo-linked two-stage lookahead limiter
 pub struct MasterLimiter {
-    /// Threshold in linear amplitude
-    threshold: f32,
-    /// Lookahead in samples (derived from LOOKAHEAD_SECS × SAMPLE_RATE)
-    lookahead: usize,
-
-    // — Ring buffers (fixed-size, no heap allocation) ————————————————————————
-
-    /// Stereo audio delay line: `delay[channel][position]`
-    delay: [[f32; MAX_DELAY]; 2],
-    /// Per-sample target gain (threshold / peak, or 1.0 when below threshold)
-    target_gains: [f32; MAX_DELAY],
-    /// Shared write cursor for all ring buffers
-    write_pos: usize,
-
-    // — Envelope follower ————————————————————————————————————————————————————
-
-    /// Current smoothed gain applied to the output (1.0 = unity)
-    gain: f32,
-    /// Attack coefficient: `coeff^lookahead ≈ 0.01` (99 % convergence)
-    attack_coeff: f32,
-    /// Release coefficient: exponential decay with `RELEASE_SECS` τ
-    release_coeff: f32,
+    ceiling: f32,
+    hold: SlidingMax,
+    slow: f64,
+    slow_attack: f64,
+    slow_release: f64,
+    fast: f64,
+    fast_release: f64,
+    smoothing: [BoxFilter; 3],
+    delay: Vec<[f32; 2]>,
+    delay_pos: usize,
+    indicator: Arc<AtomicBool>,
 }
 
 impl MasterLimiter {
-    /// Create a limiter with the default threshold of −0.3 dBFS
-    /// (matches the clipper ceiling so the limiter does all the heavy
-    /// lifting and the clipper only catches edge-case residuals).
+    /// Limiter with the default ceiling of -1 dBFS
     pub fn new() -> Self {
-        Self::with_threshold_db(-0.3)
+        Self::with_ceiling_db(CEILING_DB)
     }
 
-    /// Create a limiter with a custom threshold in dBFS.
-    pub fn with_threshold_db(db: f32) -> Self {
-        let threshold = 10.0_f32.powf(db / 20.0);
-
-        let lookahead = (LOOKAHEAD_SECS * SAMPLE_RATE as f32).round() as usize;
-        let lookahead = lookahead.clamp(1, MAX_DELAY);
-
-        // Attack: 99 % convergence in `lookahead` samples.
-        //   coeff^N = 0.01  →  coeff = exp(ln 0.01 / N)
-        let attack_coeff = (-4.605_17 / lookahead as f32).exp();
-
-        // Release: first-order exponential with RELEASE_SECS time-constant.
-        //   coeff = exp(-1 / (τ × fs))
-        let release_coeff = (-1.0 / (RELEASE_SECS * SAMPLE_RATE as f32)).exp();
-
+    /// Limiter with a custom ceiling in dBFS
+    pub fn with_ceiling_db(db: f32) -> Self {
+        let rate = SAMPLE_RATE as f64;
+        let lookahead = (LOOKAHEAD_SECS * rate).round() as usize;
+        let (a, b) = (lookahead / 2, lookahead / 3);
+        let c = lookahead - a - b;
+        // Length of the three box filters in a row
+        let width = a + b + c - 2;
+        let hold = (HOLD_SECS * rate).round() as usize;
+        let one_pole = |secs: f64| 1.0 - (-1.0 / (secs * rate)).exp();
         Self {
-            threshold,
-            lookahead,
-            delay: [[0.0; MAX_DELAY]; 2],
-            target_gains: [1.0; MAX_DELAY],
-            write_pos: 0,
-            gain: 1.0,
-            attack_coeff,
-            release_coeff,
+            ceiling: 10.0_f32.powf(db / 20.0),
+            hold: SlidingMax::new(width + hold),
+            slow: 0.0,
+            slow_attack: one_pole(SLOW_ATTACK_SECS),
+            slow_release: one_pole(SLOW_RELEASE_SECS),
+            fast: 0.0,
+            fast_release: (-1.0 / (FAST_RELEASE_SECS * rate)).exp(),
+            smoothing: [BoxFilter::new(a), BoxFilter::new(b), BoxFilter::new(c)],
+            delay: vec![[0.0; 2]; width - 1],
+            delay_pos: 0,
+            indicator: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    /// Latency in samples introduced by this limiter.
+    /// Latency in samples
     pub fn latency_samples(&self) -> usize {
-        self.lookahead
+        self.delay.len()
     }
 
-    /// Process a stereo buffer in-place.
-    ///
-    /// Each sample is delayed by `lookahead` samples and scaled by the
-    /// smoothed gain envelope. The gain is always ≤ 1.0.
+    /// Flag set when the limiter works noticeably (more than 1 dB).
+    /// The audio thread sets it, the UI reads and clears it.
+    pub fn indicator(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.indicator)
+    }
+
+    /// Process a stereo buffer in place
     pub fn process(&mut self, buffer: &mut StereoBuffer) {
+        let mut most = 0.0_f64;
         for sample in buffer.iter_mut() {
-            // ── 1. Peak detection on the *input* (before delay) ──────────
             let peak = sample.left.abs().max(sample.right.abs());
-
-            let target = if peak > self.threshold {
-                self.threshold / peak
+            let need = if peak > self.ceiling {
+                20.0 * (peak as f64 / self.ceiling as f64).log10()
             } else {
-                1.0
+                0.0
             };
+            let held = self.hold.process(need);
 
-            // ── 2. Store target gain in the ring buffer ──────────────────
-            self.target_gains[self.write_pos] = target;
+            let speed = if held > self.slow { self.slow_attack } else { self.slow_release };
+            self.slow += speed * (held - self.slow);
+            if held == 0.0 && self.slow < SILENT_DB {
+                self.slow = 0.0;
+            }
+            self.fast = (held - self.slow).max(0.0).max(self.fast * self.fast_release);
+            if self.fast < SILENT_DB {
+                self.fast = 0.0;
+            }
 
-            // ── 3. Sliding-window minimum over the lookahead window ──────
-            //    This tells us the worst-case gain we'll need before the
-            //    corresponding audio sample exits the delay line.
-            let min_gain = self.window_min_gain();
+            let mut reduction = self.slow + self.fast;
+            // Never below what is needed, also after the snaps to zero above
+            reduction = reduction.max(held);
+            for filter in &mut self.smoothing {
+                reduction = filter.process(reduction);
+            }
+            most = most.max(reduction);
 
-            // ── 4. Smooth the gain envelope ──────────────────────────────
-            if min_gain < self.gain {
-                // Attack: fast convergence toward the target
-                self.gain = self.gain * self.attack_coeff
-                    + min_gain * (1.0 - self.attack_coeff);
+            let delayed = std::mem::replace(&mut self.delay[self.delay_pos], [sample.left, sample.right]);
+            self.delay_pos = (self.delay_pos + 1) % self.delay.len();
+            if reduction > SILENT_DB {
+                let gain = 10.0_f64.powf(-reduction / 20.0) as f32;
+                sample.left = delayed[0] * gain;
+                sample.right = delayed[1] * gain;
             } else {
-                // Release: slow return toward unity
-                self.gain = self.gain * self.release_coeff
-                    + min_gain * (1.0 - self.release_coeff);
-            }
-
-            // ── 5. Read delayed audio ────────────────────────────────────
-            let read_pos =
-                (self.write_pos + MAX_DELAY - self.lookahead) % MAX_DELAY;
-            let out_left = self.delay[0][read_pos] * self.gain;
-            let out_right = self.delay[1][read_pos] * self.gain;
-
-            // ── 6. Write current input into the delay line ───────────────
-            self.delay[0][self.write_pos] = sample.left;
-            self.delay[1][self.write_pos] = sample.right;
-
-            // ── 7. Output ────────────────────────────────────────────────
-            sample.left = out_left;
-            sample.right = out_right;
-
-            // Advance ring-buffer cursor
-            self.write_pos = (self.write_pos + 1) % MAX_DELAY;
-        }
-    }
-
-    /// Find the minimum target gain across the current lookahead window.
-    ///
-    /// Scans `lookahead` entries (72 at 48 kHz). The cost is ~3.5 M
-    /// comparisons/s which is negligible on any modern CPU.
-    #[inline]
-    fn window_min_gain(&self) -> f32 {
-        let mut min = 1.0_f32;
-        // Scan from write_pos backward through the lookahead window
-        for i in 0..self.lookahead {
-            let pos = (self.write_pos + MAX_DELAY - i) % MAX_DELAY;
-            let g = self.target_gains[pos];
-            if g < min {
-                min = g;
+                sample.left = delayed[0];
+                sample.right = delayed[1];
             }
         }
-        min
+        if most > INDICATOR_DB {
+            self.indicator.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -194,114 +208,92 @@ impl Default for MasterLimiter {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Tests
-// ═══════════════════════════════════════════════════════════════════════════════
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::StereoSample;
 
-    fn make_buffer(samples: &[(f32, f32)]) -> StereoBuffer {
-        let mut buf = StereoBuffer::with_capacity(samples.len());
-        buf.resize(samples.len());
-        for (i, &(l, r)) in samples.iter().enumerate() {
-            buf.as_mut_slice()[i] = StereoSample::new(l, r);
+    fn run(limiter: &mut MasterLimiter, input: &[f32]) -> Vec<f32> {
+        let mut out = Vec::new();
+        for chunk in input.chunks(256) {
+            let mut buf = StereoBuffer::from_vec(chunk.iter().map(|&s| StereoSample::new(s, -0.5 * s)).collect());
+            limiter.process(&mut buf);
+            out.extend(buf.iter().map(|s| s.left));
         }
-        buf
+        out
+    }
+
+    fn noise(n: usize, level: f32) -> Vec<f32> {
+        let mut x = 0x1234_5678_u32;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x as f32 / u32::MAX as f32 * 2.0 - 1.0) * level
+            })
+            .collect()
     }
 
     #[test]
-    fn test_below_threshold_is_transparent() {
+    fn output_is_only_delayed_below_the_ceiling() {
         let mut limiter = MasterLimiter::new();
-        let threshold = limiter.threshold;
-
-        // Feed silence to fill the delay line
-        let mut warmup = make_buffer(&[(0.0, 0.0); 128]);
-        limiter.process(&mut warmup);
-
-        // Signal at half threshold should pass through unchanged
-        let level = threshold * 0.5;
-        let mut buf = make_buffer(&[(level, -level); 128]);
-        limiter.process(&mut buf);
-
-        // After the lookahead delay, output should match input
-        for i in limiter.lookahead..128 {
-            let s = buf.as_slice()[i];
-            assert!(
-                (s.left - level).abs() < 1e-5,
-                "left[{}] = {}, expected {}",
-                i, s.left, level
-            );
-            assert!(
-                (s.right - (-level)).abs() < 1e-5,
-                "right[{}] = {}, expected {}",
-                i, s.right, -level
-            );
-        }
+        let input = noise(20_000, 0.88);
+        let out = run(&mut limiter, &input);
+        let d = limiter.latency_samples();
+        assert_eq!(&out[d..], &input[..input.len() - d]);
+        assert!(!limiter.indicator().load(Ordering::Relaxed));
     }
 
     #[test]
-    fn test_hot_signal_is_reduced() {
-        let mut limiter = MasterLimiter::new();
-        let threshold = limiter.threshold;
+    fn latency_is_five_milliseconds() {
+        let d = MasterLimiter::new().latency_samples();
+        assert!((230..=240).contains(&d), "{d}");
+    }
 
-        // Warmup
-        let mut warmup = make_buffer(&[(0.0, 0.0); 128]);
-        limiter.process(&mut warmup);
-
-        // Signal 6 dB above threshold
-        let hot = threshold * 2.0;
-        let mut buf = make_buffer(&[(hot, hot); 256]);
-        limiter.process(&mut buf);
-
-        // After convergence the output should be near the threshold.
-        // Allow generous tolerance because the exponential attack
-        // doesn't reach the exact target instantly.
-        for i in 128..256 {
-            let s = buf.as_slice()[i];
-            assert!(
-                s.left <= threshold * 1.05,
-                "left[{}] = {} exceeds threshold {} by more than 5 %",
-                i, s.left, threshold
-            );
+    #[test]
+    fn never_exceeds_the_ceiling() {
+        let ceiling = 10.0_f32.powf(CEILING_DB / 20.0) * 1.000_01;
+        let sine: Vec<f32> =
+            (0..96_000).map(|i| 4.0 * (2.0 * std::f32::consts::PI * 50.0 * i as f32 / 48_000.0).sin()).collect();
+        let mut steps = vec![0.1; 48_000];
+        for i in (1_000..47_000).step_by(3_777) {
+            steps[i] = 3.9;
+            steps[i + 1] = -2.0;
+        }
+        for input in [noise(96_000, 4.0), sine, steps] {
+            let mut limiter = MasterLimiter::new();
+            let peak = run(&mut limiter, &input).iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+            assert!(peak <= ceiling, "peak {peak}");
+            assert!(limiter.indicator().load(Ordering::Relaxed));
         }
     }
 
     #[test]
-    fn test_gain_recovers_after_transient() {
-        let mut limiter = MasterLimiter::new();
-        let threshold = limiter.threshold;
-
-        // Warmup with silence
-        let mut warmup = make_buffer(&[(0.0, 0.0); 128]);
-        limiter.process(&mut warmup);
-
-        // Short transient burst (hot)
-        let hot = threshold * 2.0;
-        let mut burst = make_buffer(&[(hot, hot); 32]);
-        limiter.process(&mut burst);
-
-        // Followed by quiet signal for 300 ms (~3 release time-constants).
-        // With τ = 100 ms, after 300 ms: residual ≈ exp(−3) ≈ 5 %
-        let quiet = threshold * 0.3;
-        let mut tail = make_buffer(&[(quiet, quiet); 14400]); // 300 ms at 48 kHz
-        limiter.process(&mut tail);
-
-        // Gain should have recovered to > 90 % of unity
-        let last = tail.as_slice()[14399];
-        assert!(
-            last.left > quiet * 0.9,
-            "gain didn't recover: output {} vs expected > {}",
-            last.left, quiet * 0.9
-        );
+    fn bass_stays_clean() {
+        // 50 Hz pushed 6 dB over: the gain must not follow the waveform
+        let n = 48_000 * 4;
+        let input: Vec<f32> =
+            (0..n).map(|i| 2.0 * (2.0 * std::f64::consts::PI * 50.0 * i as f64 / 48_000.0).sin() as f32).collect();
+        let out = run(&mut MasterLimiter::new(), &input);
+        let tail = &out[n - 48_000..];
+        let (mut re, mut im) = (0.0_f64, 0.0_f64);
+        for (i, &s) in tail.iter().enumerate() {
+            let p = 2.0 * std::f64::consts::PI * 50.0 * i as f64 / 48_000.0;
+            re += s as f64 * p.cos();
+            im += s as f64 * p.sin();
+        }
+        let fundamental = 2.0 * (re * re + im * im) / tail.len() as f64;
+        let total: f64 = tail.iter().map(|&s| (s as f64).powi(2)).sum();
+        let distortion = ((total - fundamental).max(0.0) / fundamental).sqrt();
+        assert!(distortion < 0.001, "distortion {distortion}");
     }
 
     #[test]
-    fn test_latency() {
-        let limiter = MasterLimiter::new();
-        // At 48 kHz, 1.5 ms → 72 samples
-        assert_eq!(limiter.latency_samples(), 72);
+    fn recovers_to_unity() {
+        let mut limiter = MasterLimiter::new();
+        run(&mut limiter, &vec![2.0; 4_800]);
+        let out = run(&mut limiter, &vec![0.25; 48_000 * 15]);
+        assert_eq!(*out.last().unwrap(), 0.25);
     }
 }

@@ -20,7 +20,7 @@
 //! ```
 
 mod io;
-mod loudness;
+pub mod loudness;
 mod paths;
 
 pub use io::{load_config, save_config};

@@ -210,7 +210,7 @@ Launch **mesh-player**, browse your collection, and load tracks onto the 4 decks
 - **8 hot cues** — Instant jump points, color-coded, beat-snapped
 - **Waveform layouts** — Horizontal (default) or Vertical (time flows top-to-bottom). Three abstraction levels (Low / Medium / High) control visual detail
 - **Set recording** — Record master output to WAV on all connected USB sticks simultaneously. Automatic tracklist TXT file generated from session history with timestamps
-- **Auto-gain** — LUFS-based loudness normalization with configurable target: -6 (loud), -9 (medium), -14 (streaming), -16 (broadcast)
+- **Auto-gain** — LUFS-based loudness normalization with configurable target: -9 (loud), -12 (default), -15 (quiet)
 - **Collection browser** — Search, sort, and browse playlists. Load tracks to specific decks. USB hot-plug detection. Played tracks dimmed
 - **3-band EQ + filter** — Per-deck low/mid/high EQ and sweepable DJ filter (HP/LP combo, 60 Hz - 20 kHz)
 - **Mixer** — Per-channel volume, cue enable, master volume, cue volume, cue/master mix
