@@ -3,6 +3,10 @@
 //! Wraps the signalsmith-stretch library to provide BPM-synchronized playback.
 //! The stretcher adjusts audio tempo to match a global BPM without pitch change.
 
+mod aligned;
+
+pub use aligned::AlignedStretcher;
+
 use signalsmith_stretch::Stretch;
 
 use crate::types::{StereoBuffer, SAMPLE_RATE};

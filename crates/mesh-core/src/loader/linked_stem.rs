@@ -22,7 +22,7 @@ use basedrop::Shared;
 
 use crate::audio_file::{LoadedTrack, StemLinkReference};
 use crate::db::DatabaseService;
-use crate::engine::{gc::gc_handle, LinkedStemData, StemLink};
+use crate::engine::{gc::gc_handle, pre_stretch, LinkedStemData};
 use crate::types::{Stem, StereoBuffer};
 
 
@@ -330,27 +330,22 @@ fn handle_linked_stem_load(request: LinkedStemLoadRequest, tx: Sender<LinkedStem
 
             // Pre-stretch to host BPM
             let stretch_start = std::time::Instant::now();
-            let mut stem_link = StemLink::new_with_sample_rate(sample_rate);
-            let stretched_buffer = stem_link.pre_stretch(&source_buffer, source_bpm, request.host_bpm);
+            let stretched_buffer = pre_stretch(&source_buffer, source_bpm, request.host_bpm);
 
-            // Scale drop marker position by stretch ratio and compensate for stretcher latency
+            // The stretched buffer is not shifted, so the drop marker only needs scaling
             let stretch_ratio = request.host_bpm / source_bpm;
-            let stretcher_latency = stem_link.stretcher_latency();
 
             let stretched_drop_marker = if stretch_ratio > 0.0 && (stretch_ratio - 1.0).abs() >= 0.001 {
-                // Stretching occurred - compensate for stretcher latency
-                let scaled_drop = ((source_drop_marker as f64) / stretch_ratio).round() as u64;
-                scaled_drop + stretcher_latency as u64
+                ((source_drop_marker as f64) / stretch_ratio).round() as u64
             } else {
                 source_drop_marker
             };
 
             log::info!(
-                "[STRETCH] ratio={:.4}, source_drop={}, stretched_drop={}, latency_comp={}",
+                "[STRETCH] ratio={:.4}, source_drop={}, stretched_drop={}",
                 stretch_ratio,
                 source_drop_marker,
-                stretched_drop_marker,
-                stretcher_latency
+                stretched_drop_marker
             );
 
             log::info!(

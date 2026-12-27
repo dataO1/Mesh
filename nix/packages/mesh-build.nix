@@ -23,6 +23,9 @@ let
       # Rust source files + compile-time includes (WGSL shaders)
       pkgs.lib.hasSuffix ".rs" baseName ||
       pkgs.lib.hasSuffix ".wgsl" baseName ||
+      # Vendored C++ library (crates/signalsmith-stretch)
+      pkgs.lib.hasSuffix ".h" baseName ||
+      pkgs.lib.hasSuffix ".cpp" baseName ||
       # Assets: fonts (.ttf) and images (.png) for compile-time include_bytes!()
       pkgs.lib.hasSuffix ".ttf" baseName ||
       pkgs.lib.hasSuffix ".png" baseName ||

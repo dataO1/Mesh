@@ -36,8 +36,8 @@ use std::thread;
 
 use basedrop::Shared;
 
-use crate::timestretch::TimeStretcher;
-use crate::types::{StereoBuffer, StereoSample, NUM_STEMS, SAMPLE_RATE};
+use crate::timestretch::AlignedStretcher;
+use crate::types::{StereoBuffer, StereoSample, NUM_STEMS};
 
 /// Maximum threads to use for parallel stretching.
 /// Stretch threads run at nice(10) so JACK's SCHED_FIFO audio thread preempts them.
@@ -46,6 +46,9 @@ const MAX_STRETCH_THREADS: usize = 8;
 /// Minimum segment size for parallel stretching (in samples)
 /// Below this, single-threaded is faster due to overhead
 const MIN_PARALLEL_SEGMENT: usize = 2_000_000; // ~40 seconds at 48kHz
+
+/// Overlap between the parts of a stem that is stretched in parallel (10 ms)
+const SEGMENT_CROSSFADE: usize = 480;
 
 /// Information about a linked stem from another track
 #[derive(Clone)]
@@ -118,29 +121,15 @@ pub struct StemLink {
     /// Calculated from: 10^((host_lufs - linked_lufs) / 20)
     /// Brings the linked stem to the host track's level before deck LUFS compensation
     pub gain: f32,
-
-    /// Time stretcher for pre-stretching linked stems
-    /// Used when linking and when host BPM changes
-    stretcher: TimeStretcher,
 }
 
 impl StemLink {
     /// Create a new stem link with default state
     pub fn new() -> Self {
-        Self::new_with_sample_rate(SAMPLE_RATE)
-    }
-
-    /// Create a new stem link with specified sample rate
-    ///
-    /// Uses the cheaper time stretcher preset since linked stems are
-    /// pre-stretched in the background where speed matters more than
-    /// maximum quality.
-    pub fn new_with_sample_rate(sample_rate: u32) -> Self {
         Self {
             linked: None,
             use_linked: false,
             gain: 1.0, // Unity gain (no correction)
-            stretcher: TimeStretcher::new_cheaper(sample_rate),
         }
     }
 
@@ -223,212 +212,103 @@ impl StemLink {
             }
         };
     }
-
-    /// Pre-stretch a source buffer to match target BPM
-    ///
-    /// This is called when:
-    /// 1. A new stem link is created
-    /// 2. The global/host BPM changes
-    ///
-    /// Returns the stretched buffer.
-    ///
-    /// Uses parallel processing - splits the buffer into segments and processes
-    /// them concurrently across multiple CPU cores for maximum throughput.
-    pub fn pre_stretch(
-        &mut self,
-        source: &StereoBuffer,
-        source_bpm: f64,
-        target_bpm: f64,
-    ) -> StereoBuffer {
-        if source_bpm <= 0.0 || target_bpm <= 0.0 {
-            return source.clone();
-        }
-
-        let ratio = target_bpm / source_bpm;
-        if (ratio - 1.0).abs() < 0.001 {
-            // No significant stretch needed
-            return source.clone();
-        }
-
-        // Use parallel stretching for large buffers, but limit threads to avoid
-        // starving the audio thread. Use std::thread instead of rayon to avoid
-        // contention with rayon's global pool (which may be used for other work).
-        if source.len() >= MIN_PARALLEL_SEGMENT && MAX_STRETCH_THREADS > 1 {
-            return Self::pre_stretch_parallel(source, ratio);
-        }
-
-        // For smaller buffers, use single-threaded chunked processing
-        Self::pre_stretch_chunked(&mut self.stretcher, source, ratio)
-    }
-
-    /// Parallel pre-stretching using dedicated threads (not rayon)
-    ///
-    /// Uses std::thread to avoid starving rayon's global pool and the audio thread.
-    /// Limits parallelism to MAX_STRETCH_THREADS to leave CPU headroom.
-    fn pre_stretch_parallel(source: &StereoBuffer, ratio: f64) -> StereoBuffer {
-        let source_len = source.len();
-        let total_output_len = ((source_len as f64) / ratio).ceil() as usize;
-
-        // Use at most MAX_STRETCH_THREADS segments
-        let num_segments = MAX_STRETCH_THREADS.min(source_len / MIN_PARALLEL_SEGMENT).max(1);
-
-        if num_segments == 1 {
-            // Fall back to single-threaded
-            let mut stretcher = TimeStretcher::new_cheaper(SAMPLE_RATE);
-            return Self::pre_stretch_chunked(&mut stretcher, source, ratio);
-        }
-
-        let segment_input_size = source_len / num_segments;
-
-        // Clone source data for thread safety (each thread gets its own segment)
-        let source_data: Vec<StereoSample> = source.as_slice().to_vec();
-
-        // Spawn threads for each segment
-        let handles: Vec<_> = (0..num_segments)
-            .map(|i| {
-                let start = i * segment_input_size;
-                let end = if i == num_segments - 1 {
-                    source_len
-                } else {
-                    (i + 1) * segment_input_size
-                };
-
-                // Clone segment data for this thread
-                let segment_data: Vec<StereoSample> = source_data[start..end].to_vec();
-                let segment_ratio = ratio;
-
-                thread::spawn(move || {
-                    // Lower priority so JACK audio thread (SCHED_FIFO) preempts us
-                    #[cfg(unix)]
-                    unsafe { libc::nice(10); }
-                    let mut stretcher = TimeStretcher::new_cheaper(SAMPLE_RATE);
-                    let segment = StereoBuffer::from_vec(segment_data);
-                    Self::pre_stretch_chunked(&mut stretcher, &segment, segment_ratio)
-                })
-            })
-            .collect();
-
-        // Wait for all threads and collect results
-        let stretched_segments: Vec<StereoBuffer> = handles
-            .into_iter()
-            .map(|h| h.join().expect("Stretch thread panicked"))
-            .collect();
-
-        // Combine segments (simple concatenation - no overlap needed since each
-        // segment processes independently from clean boundaries)
-        let mut output = StereoBuffer::silence(total_output_len);
-        let output_slice = output.as_mut_slice();
-
-        let mut output_pos = 0usize;
-        for stretched in stretched_segments.iter() {
-            let stretched_slice = stretched.as_slice();
-            let copy_len = stretched_slice.len().min(total_output_len - output_pos);
-            if copy_len > 0 {
-                output_slice[output_pos..output_pos + copy_len]
-                    .copy_from_slice(&stretched_slice[..copy_len]);
-                output_pos += copy_len;
-            }
-        }
-
-        output
-    }
-
-    /// Single-threaded chunked pre-stretching
-    fn pre_stretch_chunked(
-        stretcher: &mut TimeStretcher,
-        source: &StereoBuffer,
-        ratio: f64,
-    ) -> StereoBuffer {
-        const OUTPUT_CHUNK_SIZE: usize = 4096;
-
-        let total_output_len = ((source.len() as f64) / ratio).ceil() as usize;
-        let mut output = StereoBuffer::silence(total_output_len);
-
-        stretcher.set_ratio(ratio);
-        let source_slice = source.as_slice();
-
-        // Pre-allocate workspace buffers
-        let max_input_chunk = ((OUTPUT_CHUNK_SIZE as f64) * ratio * 2.0).ceil() as usize + 1;
-        let mut input_workspace = StereoBuffer::with_capacity(max_input_chunk);
-        let mut output_workspace = StereoBuffer::with_capacity(OUTPUT_CHUNK_SIZE);
-
-        let mut input_pos = 0usize;
-        let mut output_pos = 0usize;
-        let mut fractional_input = 0.0f64;
-
-        while output_pos < total_output_len && input_pos < source.len() {
-            let output_chunk_len = OUTPUT_CHUNK_SIZE.min(total_output_len - output_pos);
-
-            fractional_input += (output_chunk_len as f64) * ratio;
-            let input_chunk_len = fractional_input.floor() as usize;
-            fractional_input -= input_chunk_len as f64;
-
-            let input_end = (input_pos + input_chunk_len).min(source.len());
-            let actual_input_len = input_end - input_pos;
-
-            if actual_input_len == 0 {
-                break;
-            }
-
-            input_workspace.resize(actual_input_len);
-            output_workspace.resize(output_chunk_len);
-
-            input_workspace
-                .as_mut_slice()
-                .copy_from_slice(&source_slice[input_pos..input_end]);
-
-            stretcher.process(&input_workspace, &mut output_workspace);
-
-            let output_end = (output_pos + output_chunk_len).min(total_output_len);
-            output.as_mut_slice()[output_pos..output_end]
-                .copy_from_slice(&output_workspace.as_slice()[..output_end - output_pos]);
-
-            input_pos = input_end;
-            output_pos = output_end;
-        }
-
-        // Flush remaining samples
-        if output_pos < total_output_len {
-            let remaining = total_output_len - output_pos;
-            let mut flush_buf = StereoBuffer::silence(remaining);
-            stretcher.flush(&mut flush_buf);
-            output.as_mut_slice()[output_pos..]
-                .copy_from_slice(&flush_buf.as_slice()[..remaining]);
-        }
-
-        output
-    }
-
-    /// Re-stretch the existing linked buffer to a new BPM
-    ///
-    /// Called when the host track's BPM changes. This re-stretches from
-    /// the original BPM to the new target BPM.
-    pub fn re_stretch_to_bpm(&mut self, _new_target_bpm: f64) {
-        if let Some(ref mut _linked) = self.linked {
-            // We need to recalculate from original
-            // Note: This is expensive - we should ideally keep the original unstretched buffer
-            // For now, we'll note this limitation
-            log::warn!(
-                "re_stretch_to_bpm called but original buffer not preserved. \
-                 Linked stem may have quality loss. Consider keeping original buffer."
-            );
-            // TODO: Store original unstretched buffer for quality re-stretching
-        }
-    }
-
-    /// Get the stretcher's total latency in samples
-    ///
-    /// This latency is introduced during pre-stretching and shifts audio content
-    /// forward in the output buffer. Must be compensated for in drop marker calculation.
-    pub fn stretcher_latency(&self) -> usize {
-        self.stretcher.total_latency()
-    }
 }
 
 impl Default for StemLink {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Stretch a whole stem from `source_bpm` to `target_bpm`.
+///
+/// Output sample `n` is source sample `n * target_bpm / source_bpm`: nothing
+/// is shifted, so markers only need scaling. Long stems are split over several
+/// threads. Each part starts filled with the real audio around its start and
+/// is crossfaded into the next one, so the joints are seamless.
+pub fn pre_stretch(source: &StereoBuffer, source_bpm: f64, target_bpm: f64) -> StereoBuffer {
+    if source_bpm <= 0.0 || target_bpm <= 0.0 || source.is_empty() {
+        return source.clone();
+    }
+    let ratio = target_bpm / source_bpm;
+    if (ratio - 1.0).abs() < 0.001 {
+        return source.clone();
+    }
+
+    let total = (source.len() as f64 / ratio).ceil() as usize;
+    let parts = (source.len() / MIN_PARALLEL_SEGMENT).clamp(1, MAX_STRETCH_THREADS);
+    let part_len = total.div_ceil(parts);
+
+    let rendered: Vec<Vec<StereoSample>> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..parts)
+            .map(|i| {
+                scope.spawn(move || {
+                    // Lower priority, so the audio thread preempts us
+                    #[cfg(unix)]
+                    unsafe {
+                        libc::nice(10);
+                    }
+                    let start = i * part_len;
+                    let end = ((i + 1) * part_len + SEGMENT_CROSSFADE).min(total);
+                    stretch_range(source.as_slice(), ratio, start, end)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("Stretch thread panicked")).collect()
+    });
+
+    let mut output = StereoBuffer::silence(total);
+    let out = output.as_mut_slice();
+    for (i, part) in rendered.iter().enumerate() {
+        let start = i * part_len;
+        for (k, &sample) in part.iter().enumerate() {
+            let fade_in = if i > 0 && k < SEGMENT_CROSSFADE {
+                (k as f32 + 0.5) / SEGMENT_CROSSFADE as f32
+            } else {
+                1.0
+            };
+            let mixed = &mut out[start + k];
+            mixed.left = mixed.left * (1.0 - fade_in) + sample.left * fade_in;
+            mixed.right = mixed.right * (1.0 - fade_in) + sample.right * fade_in;
+        }
+    }
+    output
+}
+
+/// Render output samples `start..end` of the stretched source
+fn stretch_range(source: &[StereoSample], ratio: f64, start: usize, end: usize) -> Vec<StereoSample> {
+    const CHUNK: usize = 1024;
+    // Silence outside of the source
+    let read = |from: i64, out: &mut [f32]| {
+        for (i, frame) in out.chunks_exact_mut(2).enumerate() {
+            let sample = usize::try_from(from + i as i64)
+                .ok()
+                .and_then(|p| source.get(p).copied())
+                .unwrap_or(StereoSample::silence());
+            frame.copy_from_slice(&[sample.left, sample.right]);
+        }
+    };
+
+    let exact = start as f64 * ratio;
+    let position = exact.round() as i64;
+    let mut stretcher = AlignedStretcher::new_cheaper(2);
+    let mut next = position + stretcher.prime(ratio, |offset, out| read(position + offset, out)) as i64;
+
+    let mut fraction = 0.0;
+    let mut input = vec![0.0; (CHUNK as f64 * ratio).ceil() as usize * 2 + 2];
+    let mut block = vec![0.0; CHUNK * 2];
+    let mut rendered = Vec::with_capacity(end - start);
+    while rendered.len() < end - start {
+        let frames = CHUNK.min(end - start - rendered.len());
+        fraction += frames as f64 * ratio;
+        let take = fraction as usize;
+        fraction -= take as f64;
+        read(next, &mut input[..take * 2]);
+        stretcher.process(&input[..take * 2], &mut block[..frames * 2]);
+        next += take as i64;
+        rendered.extend(block[..frames * 2].chunks_exact(2).map(|f| StereoSample::new(f[0], f[1])));
+    }
+    rendered
 }
 
 /// Lock-free linked stem state for UI access
@@ -616,6 +496,44 @@ impl LinkedStemData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_stems_have_no_gaps() {
+        // Long enough for three parts
+        let n = MIN_PARALLEL_SEGMENT * 3 + 1000;
+        let tone = |i: usize| 0.5 * (i as f64 * 220.0 * std::f64::consts::TAU / 48_000.0).sin() as f32;
+        let source = StereoBuffer::from_vec((0..n).map(|i| StereoSample::new(tone(i), tone(i))).collect());
+        let out = pre_stretch(&source, 170.0, 174.0);
+        assert_eq!(out.len(), (n as f64 * 170.0 / 174.0).ceil() as usize);
+        // Level of every 10 ms, without the first and last block
+        for (i, block) in out.as_slice().chunks_exact(480).enumerate().skip(1) {
+            if (i + 2) * 480 > out.len() {
+                break;
+            }
+            let rms = (block.iter().map(|s| s.left * s.left).sum::<f32>() / 480.0).sqrt();
+            assert!((0.28..0.42).contains(&rms), "level {rms} at {} ms", i * 10);
+        }
+    }
+
+    #[test]
+    fn stretched_content_only_scales() {
+        let mut source = StereoBuffer::silence(MIN_PARALLEL_SEGMENT * 2 + 5000);
+        let marks = [30_000_usize, 1_900_000, MIN_PARALLEL_SEGMENT + 40_000];
+        for &m in &marks {
+            for j in 0..200 {
+                let v = (-(j as f32) / 40.0).exp() * (j as f32 * 0.8).sin();
+                source.as_mut_slice()[m + j] = StereoSample::new(v, v);
+            }
+        }
+        let out = pre_stretch(&source, 174.0, 170.0);
+        for m in marks {
+            let want = m as f64 * 174.0 / 170.0;
+            let from = want as usize - 2000;
+            let heard = from + out.as_slice()[from..].iter().position(|s| s.left.abs() > 0.3).unwrap();
+            assert!((heard as f64 - want).abs() < 72.0, "expected {want}, heard {heard}");
+        }
+    }
+
 
     #[test]
     fn test_position_mapping_at_drop() {
