@@ -18,14 +18,25 @@
 //! - Latency compensation delay lines (16 ring buffers)
 //! - Mixer channel buffers (4 channels)
 //!
-//! ## 2. Parallel Stem Processing
+//! ## 2. Signal Flow
 //!
-//! Each deck processes its 4 stems in parallel using Rayon:
 //! ```text
-//! Deck.process() → Rayon par_iter → [Vocals, Drums, Bass, Other] → Sum
+//! Timeline (loops, slicer, linked stems) → time stretch (4 stems together)
+//!   → mute/solo → effects → latency compensation → sum → mixer → master
 //! ```
-//! The Rayon thread pool is initialized at startup (`main.rs`) with 4 threads
-//! to match `NUM_DECKS`, ensuring worker threads are ready before audio starts.
+//! - Tracks are in memory, so each deck reads ahead by the stretcher's latency.
+//!   [`Deck::position`] is what is heard ([`StretchHead`]).
+//! - Jumps are prepared by a second head on a background thread
+//!   ([`HeadFiller`]) and swapped in with a short crossfade ([`Playback`]).
+//! - Effects come last, so knobs and mutes react at once, and echoes play out
+//!   when a deck jumps, stops or is muted ([`FxChain`]).
+//! - Decks and stems are spread over a few fixed threads ([`AudioPool`]).
+//!
+//! [`StretchHead`]: stretch_head::StretchHead
+//! [`HeadFiller`]: head_filler::HeadFiller
+//! [`Playback`]: playback::Playback
+//! [`FxChain`]: fx_chain::FxChain
+//! [`AudioPool`]: audio_pool::AudioPool
 //!
 //! ## 3. Lock-Free UI Reads
 //!
@@ -41,7 +52,7 @@
 //!
 //! Different effect chains have different latencies. To keep stems phase-aligned:
 //! ```text
-//! Per-stem latency = effect_chain_latency + timestretch_latency
+//! Per-stem latency = effect_chain_latency
 //! Compensation delay = max_latency - stem_latency
 //! ```
 //! The [`LatencyCompensator`] applies per-stem delays after parallel processing
@@ -57,16 +68,22 @@
 //! | Max latency compensation | 4410 samples | 100ms @ 44.1kHz |
 
 mod command;
+mod audio_pool;
 mod deck;
 mod engine;
+mod fx_chain;
 pub mod gc;
+mod head_filler;
 mod latency;
 mod linked_stem;
 mod master_clipper;
 mod master_limiter;
 mod mixer;
+mod playback;
 pub mod scratch;
 mod slicer;
+mod stretch_head;
+mod timeline;
 
 pub use command::*;
 pub use deck::*;

@@ -7,9 +7,10 @@ use crate::effect::Effect;
 use crate::db::DatabaseService;
 use crate::loader::{HostTrackParams, LinkedStemLoader, LinkedStemResultReceiver};
 use crate::music::semitones_to_match;
-use crate::timestretch::TimeStretcher;
 use crate::types::{DeckId, PlayState, Stem, StereoBuffer, StereoSample, NUM_DECKS, NUM_STEMS};
 
+use super::audio_pool::AudioPool;
+use super::head_filler::{HeadFiller, Moment};
 use super::slicer::SlicerPreset;
 use super::{Deck, DeckAtomics, EngineCommand, LatencyCompensator, Mixer, PreparedTrack};
 
@@ -39,12 +40,18 @@ pub struct AudioEngine {
     mixer: Mixer,
     /// Global latency compensator
     latency_compensator: LatencyCompensator,
-    /// Per-deck time stretchers (applied after stem summing)
-    stretchers: [TimeStretcher; NUM_DECKS],
+    /// Worker threads that only the audio callback uses
+    pool: AudioPool,
+    /// Prepares jumps in the background
+    filler: HeadFiller,
+    /// Output frames since the engine started
+    clock: u64,
+    /// Loudness gain of each deck as last applied, for smooth changes
+    applied_gain: [f32; NUM_DECKS],
+    /// Decks whose effect latency counts for the compensation
+    latency_counts: [bool; NUM_DECKS],
     /// Pre-allocated buffers for deck processing
     deck_buffers: [StereoBuffer; NUM_DECKS],
-    /// Pre-allocated buffer for time-stretched output
-    stretch_input: StereoBuffer,
     /// Output sample rate (from audio backend) - used for sample rate conversion
     output_sample_rate: u32,
 
@@ -114,9 +121,12 @@ impl AudioEngine {
             global_bpm: DEFAULT_BPM,
             mixer: Mixer::new(),
             latency_compensator: LatencyCompensator::new(),
-            stretchers: std::array::from_fn(|_| TimeStretcher::new_with_sample_rate(output_sample_rate)),
+            pool: AudioPool::new(std::thread::available_parallelism().map_or(1, |n| n.get()).min(NUM_DECKS)),
+            filler: HeadFiller::spawn(),
+            clock: 0,
+            applied_gain: [1.0; NUM_DECKS],
+            latency_counts: [false; NUM_DECKS],
             deck_buffers: std::array::from_fn(|_| StereoBuffer::silence(MAX_BUFFER_SIZE)),
-            stretch_input: StereoBuffer::silence(MAX_BUFFER_SIZE),
             output_sample_rate,
             // Phase sync tracking
             deck_play_start: [None; NUM_DECKS],
@@ -310,8 +320,8 @@ impl AudioEngine {
         //    Both decks share the same output pipeline, so the sub-beat
         //    audio alignment must use internal engine timing (no compensation).
         let master_pos = master.position() as usize;
-        let output_latency = self.output_latency_samples.load(Ordering::Relaxed) as usize;
-        let heard_pos = master_pos.saturating_sub(output_latency);
+        let output_latency = self.output_latency_samples.load(Ordering::Relaxed) + self.latency_compensator.global_latency() as u64;
+        let heard_pos = master_pos.saturating_sub((output_latency as f64 * master.stretch_ratio()) as usize);
         let master_nearest_beat = master.snap_to_beat(heard_pos);
         let phase_offset = master_pos as i64 - master_nearest_beat as i64;
 
@@ -322,10 +332,15 @@ impl AudioEngine {
         // The same part of a beat has a different length in each track
         let scale = slave.samples_per_beat() / master.samples_per_beat();
         let phase_offset = (phase_offset as f64 * scale).round() as i64;
-        let result = (slave_nearest_beat as i64 + phase_offset).max(0) as usize;
+        let result = on_track(slave_nearest_beat as i64 + phase_offset, slave.samples_per_beat());
 
         // Clamp to track bounds
         result.min(slave_track.duration_samples.saturating_sub(1))
+    }
+
+    /// Whether a deck that starts now has to stay in time with another one
+    fn follows_master(&self, deck_id: usize) -> bool {
+        self.phase_sync_enabled && self.master_deck_id().is_some_and(|master| master != deck_id)
     }
 
     /// Calculate phase-locked position for a deck jumping while it's the master
@@ -359,7 +374,7 @@ impl AudioEngine {
 
         // Apply to target
         let target_nearest_beat = deck.snap_to_beat(target_position);
-        let result = (target_nearest_beat as i64 + phase_offset).max(0) as usize;
+        let result = on_track(target_nearest_beat as i64 + phase_offset, deck.samples_per_beat());
 
         result.min(track.duration_samples.saturating_sub(1))
     }
@@ -412,8 +427,7 @@ impl AudioEngine {
     /// The expensive work (string cloning for cue labels) is done in
     /// `PreparedTrack::prepare()` which should be called from a background thread.
     ///
-    /// Note: Effect chain reset is deferred to minimize mutex hold time.
-    /// Effects will reset on the next audio frame (inaudible).
+    /// Effects are not reset, echoes of the previous track play out.
     pub fn load_track_fast(&mut self, deck: usize, prepared: PreparedTrack) {
         if deck >= NUM_DECKS {
             return;
@@ -432,41 +446,14 @@ impl AudioEngine {
 
             // Set stretch ratio for this deck based on track BPM vs global BPM
             let ratio = self.global_bpm / track_bpm;
-            log::debug!(
-                "Track loaded on deck {}: track_bpm={:.2}, global_bpm={:.2}, ratio={:.4}",
-                deck, track_bpm, self.global_bpm, ratio
-            );
             d.set_stretch_ratio(ratio);
 
             // ─────────────────────────────────────────────────────────────
             // Auto-apply LUFS gain compensation
             // ─────────────────────────────────────────────────────────────
-            log::info!(
-                "[LUFS] engine.load_track_fast: deck {} - track_lufs={:?}, loudness_config.enabled={}",
-                deck,
-                track_lufs,
-                self.loudness_config.auto_gain_enabled
-            );
             let lufs_gain = self.loudness_config.calculate_gain_linear(track_lufs);
             d.set_lufs_gain(lufs_gain, track_lufs);
-            if let Some(lufs) = track_lufs {
-                log::info!(
-                    "[LUFS] Deck {}: LUFS auto-gain applied: {:.3}x ({:+.1} dB), track={:.1} LUFS, target={:.1} LUFS",
-                    deck, lufs_gain, self.loudness_config.target_lufs - lufs, lufs, self.loudness_config.target_lufs
-                );
-            } else {
-                log::warn!(
-                    "[LUFS] Deck {}: No LUFS value available, using gain=1.0 (no normalization)",
-                    deck
-                );
-            }
         }
-
-        // Update time stretcher for this deck's BPM
-        self.stretchers[deck].set_bpm(track_bpm, self.global_bpm);
-
-        // Clear latency compensation buffers for this deck
-        self.latency_compensator.clear_deck(deck);
 
         // Update stem latencies for this deck
         self.update_deck_latencies(deck);
@@ -475,10 +462,6 @@ impl AudioEngine {
         // Auto-load linked stems from track metadata
         // ─────────────────────────────────────────────────────────────
         if !stem_links.is_empty() {
-            log::info!(
-                "Auto-loading {} linked stem(s) for deck {} from track metadata",
-                stem_links.len(), deck
-            );
             let host = HostTrackParams {
                 deck_idx: deck,
                 bpm: track_bpm,
@@ -496,9 +479,7 @@ impl AudioEngine {
     pub fn unload_track(&mut self, deck: usize) {
         if let Some(d) = self.decks.get_mut(deck) {
             d.unload_track();
-            self.stretchers[deck].reset();
-            self.latency_compensator.clear_deck(deck);
-            // Recalculate latencies (empty deck will report 0)
+            // Counts as empty once its effects have played out
             self.update_deck_latencies(deck);
         }
     }
@@ -508,16 +489,11 @@ impl AudioEngine {
         self.global_bpm = bpm.clamp(MIN_BPM, MAX_BPM);
 
         // Update all deck stretch ratios and stretchers
-        for (i, deck) in self.decks.iter_mut().enumerate() {
+        for deck in &mut self.decks {
             if let Some(track) = deck.track() {
                 let track_bpm = track.bpm();
                 let ratio = self.global_bpm / track_bpm;
-                log::debug!(
-                    "BPM changed - deck {}: track_bpm={:.2}, global_bpm={:.2}, ratio={:.4}",
-                    i, track_bpm, self.global_bpm, ratio
-                );
                 deck.set_stretch_ratio(ratio);
-                self.stretchers[i].set_bpm(track_bpm, self.global_bpm);
             }
         }
     }
@@ -576,48 +552,19 @@ impl AudioEngine {
 
     /// Update latency compensation for a deck's stems
     ///
-    /// Calculates total latency for each stem including:
-    /// - Effect chain latency (per-stem, varies by effects)
-    /// - Timestretch latency (per-deck, same for all stems)
-    ///
-    /// Empty decks (no track loaded) report 0 latency so they don't inflate
-    /// the global maximum and cause unnecessary compensation on active decks.
+    /// Only effects count: the time stretcher reads ahead by its own latency.
+    /// Empty decks count as 0 once their effects have played out, so they do
+    /// not delay the others.
     fn update_deck_latencies(&mut self, deck: usize) {
-        if let Some(d) = self.decks.get(deck) {
-            // Only compute latency for decks with loaded tracks
-            // Empty decks should not affect global compensation
-            if !d.has_track() {
-                for stem_idx in 0..NUM_STEMS {
-                    self.latency_compensator.set_stem_latency(deck, stem_idx, 0);
-                }
-                return;
-            }
-
-            // Get timestretch latency for this deck (applies to all stems)
-            let stretch_latency = self.stretchers[deck].total_latency() as u32;
-
-            for (stem_idx, stem) in Stem::ALL.iter().enumerate() {
-                let effect_latency = d.stem(*stem).multiband.latency_samples();
-                // Total latency = multiband container + timestretch
-                let total_latency = effect_latency + stretch_latency;
-
-                // Log significant latency values
-                if effect_latency > 0 {
-                    log::debug!(
-                        "[LATENCY] Deck {} {:?}: effect={} stretch={} total={}",
-                        deck, stem, effect_latency, stretch_latency, total_latency
-                    );
-                }
-
-                self.latency_compensator.set_stem_latency(deck, stem_idx, total_latency);
-            }
-
-            // Update the shared internal latency atomic with the global max
-            self.internal_latency_samples.store(
-                self.latency_compensator.global_latency(),
-                Ordering::Relaxed,
-            );
+        let Some(d) = self.decks.get(deck) else { return };
+        let counts = d.has_track() || d.is_ringing();
+        self.latency_counts[deck] = counts;
+        for (stem_idx, stem) in Stem::ALL.iter().enumerate() {
+            let latency = if counts { d.stem(*stem).multiband().latency_samples() } else { 0 };
+            self.latency_compensator.set_stem_latency(deck, stem_idx, latency);
         }
+        // Shared with the UI
+        self.internal_latency_samples.store(self.latency_compensator.global_latency(), Ordering::Relaxed);
     }
 
     /// Notify the engine that a stem's effect chain has changed
@@ -642,13 +589,7 @@ impl AudioEngine {
             match cmd {
                 // Track Management
                 EngineCommand::LoadTrack { deck, track } => {
-                    // NOTE: This log call is NOT RT-safe, but LoadTrack is a rare event
-                    // and we need timing data to diagnose dropouts. For production,
-                    // consider a lock-free log queue.
-                    log::debug!("[PERF] Audio: Processing LoadTrack for deck {}", deck);
-                    let start = std::time::Instant::now();
                     self.load_track_fast(deck, *track);
-                    log::debug!("[PERF] Audio: load_track_fast() took {:?}", start.elapsed());
                 }
                 EngineCommand::UnloadTrack { deck } => {
                     self.unload_track(deck);
@@ -677,7 +618,11 @@ impl AudioEngine {
                             }
                         }
 
+                        let follows = self.follows_master(deck);
                         self.decks[deck].play();
+                        if !was_cueing && follows {
+                            self.decks[deck].keep_time();
+                        }
 
                         // Track when this deck started playing
                         if self.deck_play_start[deck].is_none() {
@@ -713,7 +658,11 @@ impl AudioEngine {
                             }
                         }
 
+                        let follows = self.follows_master(deck);
                         self.decks[deck].toggle_play();
+                        if !was_playing && !was_cueing && follows {
+                            self.decks[deck].keep_time();
+                        }
 
                         // Update play tracking
                         if was_playing {
@@ -771,6 +720,9 @@ impl AudioEngine {
                                     if synced_pos != current_pos {
                                         self.decks[deck].seek(synced_pos);
                                     }
+                                    if self.phase_sync_enabled {
+                                        self.decks[deck].keep_time();
+                                    }
                                 }
                             }
                         }
@@ -810,6 +762,9 @@ impl AudioEngine {
                                     let synced_pos = self.phase_locked_position(deck, current_pos);
                                     if synced_pos != current_pos {
                                         self.decks[deck].seek(synced_pos);
+                                    }
+                                    if self.phase_sync_enabled {
+                                        self.decks[deck].keep_time();
                                     }
                                 }
                             }
@@ -958,7 +913,6 @@ impl AudioEngine {
                                         d.set_slicer_enabled(*stem, false);
                                     }
                                 }
-                                log::debug!("slicer: loaded preset {} for all stems on deck {}", button_idx, deck);
                             }
                         }
                     }
@@ -990,40 +944,16 @@ impl AudioEngine {
                         // Use explicitly passed host_lufs to avoid race conditions
                         // (deck.host_lufs might be stale if another track loaded in between)
                         d.set_linked_stem_with_host_lufs(stem_idx, info, host_lufs);
-                        log::info!(
-                            "Linked stem {} on deck {} from external track (host_lufs={:?})",
-                            stem_idx, deck, host_lufs
-                        );
                     }
                 }
                 EngineCommand::ToggleLinkedStem { deck, stem } => {
                     let stem_idx = stem as usize;
-                    log::info!(
-                        "[STEM_TOGGLE] Engine received ToggleLinkedStem: deck={}, stem={}",
-                        deck, stem_idx
-                    );
                     if let Some(d) = self.decks.get_mut(deck) {
-                        let has_linked = d.stem_link(stem_idx).map_or(false, |l| l.has_linked());
-                        log::info!(
-                            "[STEM_TOGGLE] Before toggle: has_linked={}",
-                            has_linked
-                        );
-                        let is_linked = d.toggle_linked_stem(stem_idx);
-                        log::info!(
-                            "[STEM_TOGGLE] Toggled linked stem {} on deck {}: now {}",
-                            stem_idx, deck,
-                            if is_linked { "LINKED" } else { "ORIGINAL" }
-                        );
-                    } else {
-                        log::warn!("[STEM_TOGGLE] Deck {} not found!", deck);
+                        d.toggle_linked_stem(stem_idx);
                     }
                 }
                 EngineCommand::LoadLinkedStem(req) => {
                     // Manual stem linking request from UI - route through our loader
-                    log::info!(
-                        "Engine received LoadLinkedStem: deck={}, stem={}, path={:?}",
-                        req.deck, req.stem_idx, req.path.file_name()
-                    );
                     if let Err(e) = self.linked_stem_loader.load_linked_stem(
                         req.deck,
                         req.stem_idx,
@@ -1119,11 +1049,6 @@ impl AudioEngine {
                     // Macros are exposed as MultibandHost's top-level parameters (indices 0-3)
                     if let Some(d) = self.decks.get_mut(deck) {
                         if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let mapping_count = multiband.macro_mappings(macro_index).len();
-                            log::debug!(
-                                "[ENGINE_MACRO] SetMacro: deck={} stem={:?} macro={} value={:.3} (has {} mappings)",
-                                deck, stem, macro_index, value, mapping_count
-                            );
                             multiband.set_param(macro_index, value);
                         }
                     }
@@ -1143,16 +1068,8 @@ impl AudioEngine {
                                 max_value,
                                 name: None,
                             };
-                            log::info!(
-                                "[ENGINE_MACRO] Adding mapping: deck={} stem={:?} macro={} -> {:?} effect={} param={} range=[{:.2}, {:.2}]",
-                                deck, stem, macro_index, location, effect_index, param_index, min_value, max_value
-                            );
                             let _ = multiband.add_macro_mapping(macro_index, mapping);
-                        } else {
-                            log::warn!("[ENGINE_MACRO] No multiband for deck={} stem={:?}", deck, stem);
                         }
-                    } else {
-                        log::warn!("[ENGINE_MACRO] No deck={}", deck);
                     }
                 }
                 EngineCommand::ClearMultibandMacroMappings { deck, stem, macro_index } => {
@@ -1237,7 +1154,7 @@ impl AudioEngine {
                 }
                 EngineCommand::SwapMultiband { deck, stem, multiband } => {
                     if let Some(d) = self.decks.get_mut(deck) {
-                        d.swap_multiband(stem, *multiband);
+                        d.swap_multiband(stem, multiband);
                     }
                     self.update_deck_latencies(deck);
                 }
@@ -1352,11 +1269,6 @@ impl AudioEngine {
                     }
                 }
                 EngineCommand::SetLoudnessConfig(config) => {
-                    log::info!(
-                        "Loudness config updated: auto_gain={}, target={:.1} LUFS",
-                        config.auto_gain_enabled,
-                        config.target_lufs
-                    );
                     self.loudness_config = config;
                     // Recalculate LUFS gain for all loaded decks
                     for deck in &mut self.decks {
@@ -1384,29 +1296,20 @@ impl AudioEngine {
                 // Set Recording
                 EngineCommand::StartRecording { producer } => {
                     self.recording_producers.push(*producer);
-                    log::info!("[ENGINE] Recording started ({} active)", self.recording_producers.len());
                 }
                 EngineCommand::StopRecording => {
-                    let count = self.recording_producers.len();
                     self.recording_producers.clear();
-                    log::info!("[ENGINE] Recording stopped ({count} producers dropped)");
                 }
             }
         }
     }
 
-    /// Process one buffer of audio
+    /// Process one buffer of audio into the master and cue outputs
     ///
-    /// Returns master and cue outputs.
-    ///
-    /// ## Time Stretching Flow
-    ///
-    /// 1. Deck reads `output_len * stretch_ratio` samples into stretch_input
-    /// 2. Time stretcher compresses/expands stretch_input to exactly output_len samples
-    /// 3. Result goes to mixer
-    ///
-    /// This enables each deck to play at its native BPM while outputting audio
-    /// synchronized to the global target BPM.
+    /// 1. Prepare: decks swap in finished heads and request new ones
+    /// 2. Render: read ahead and stretch, one task per deck
+    /// 3. Effects: mute/solo and effect chains, one task per stem
+    /// 4. Align the stems, sum them and mix
     pub fn process(&mut self, master_out: &mut StereoBuffer, cue_out: &mut StereoBuffer) {
         // Increment frame counter for phase sync tracking
         self.frame_counter = self.frame_counter.wrapping_add(1);
@@ -1415,54 +1318,54 @@ impl AudioEngine {
         // The master deck is the one that has been playing longest
         let master_id = self.master_deck_id();
         let master_key = master_id.and_then(|id| self.decks[id].track_key());
+        for (i, deck) in self.decks.iter_mut().enumerate() {
+            let semitones = match (deck.track_key(), master_key) {
+                (Some(key), Some(master)) if deck.key_match_enabled() && Some(i) != master_id => {
+                    semitones_to_match(&key, &master)
+                }
+                _ => 0,
+            };
+            deck.set_current_transpose(semitones);
+        }
+
+        let frames = master_out.len();
+        let now = Moment { clock: self.clock, buffer: frames };
+        self.filler.set_clock(self.clock);
+        while let Some(filled) = self.filler.poll() {
+            self.decks[filled.deck].receive_head(filled);
+        }
+        for deck in &mut self.decks {
+            deck.prepare(now, &mut self.filler);
+        }
+
+        self.pool.for_each(&mut self.decks, |deck| deck.render(frames));
+
+        let mut stems = self.decks.iter_mut().flat_map(|deck| deck.stem_jobs());
+        let mut jobs: [_; NUM_DECKS * NUM_STEMS] =
+            std::array::from_fn(|_| stems.next().expect("four stems per deck"));
+        drop(stems);
+        self.pool.for_each(&mut jobs, |job| job.state.process(job.buffer, job.target, job.playing));
 
         for (i, deck) in self.decks.iter_mut().enumerate() {
-            if deck.key_match_enabled() && Some(i) != master_id {
-                // Slave deck with key matching enabled: transpose to match master
-                if let (Some(deck_key), Some(master_key)) = (deck.track_key(), master_key) {
-                    let semitones = semitones_to_match(&deck_key, &master_key);
-                    deck.set_current_transpose(semitones);
-                    self.stretchers[i].set_pitch_semitones(semitones as f64);
-                } else {
-                    // Missing key info: reset to no transpose
-                    deck.set_current_transpose(0);
-                    self.stretchers[i].set_pitch_semitones(0.0);
-                }
-            } else {
-                // Master deck or key matching disabled: no transpose
-                deck.set_current_transpose(0);
-                self.stretchers[i].set_pitch_semitones(0.0);
+            let out = &mut self.deck_buffers[i];
+            out.set_len_from_capacity(frames);
+            out.fill_silence();
+            let gain = deck.lufs_gain();
+            for (stem, buffer) in deck.stem_buffers_mut().iter_mut().enumerate() {
+                self.latency_compensator.process(i, stem, buffer);
+                out.add_buffer(buffer);
+            }
+            // A new track brings a new gain while the old one still fades
+            let from = std::mem::replace(&mut self.applied_gain[i], gain);
+            let step = (gain - from) / frames.max(1) as f32;
+            for (n, sample) in out.iter_mut().enumerate() {
+                *sample = sample.scale(from + step * (n + 1) as f32);
+            }
+            while let Some(chain) = deck.take_finished_chain() {
+                self.filler.discard(chain);
             }
         }
-
-        let output_len = master_out.len();
-
-        // Set working length of deck output buffers (real-time safe: no allocation)
-        // Capacity remains at MAX_BUFFER_SIZE, only the length field changes
-        for buf in &mut self.deck_buffers {
-            buf.set_len_from_capacity(output_len);
-        }
-
-        // Process each deck with per-stem latency compensation and time stretching
-        for deck_idx in 0..NUM_DECKS {
-            // Deck fills stretch_input with variable samples based on stretch_ratio
-            // The deck reads output_len * stretch_ratio samples from the track
-            self.decks[deck_idx].process(
-                &mut self.stretch_input,
-                output_len,
-                Some(&mut self.latency_compensator),
-                deck_idx,
-            );
-
-            // Time-stretch: convert variable input to fixed output_len
-            // stretch_input may be larger (speedup) or smaller (slowdown) than output_len
-            if self.decks[deck_idx].has_track() {
-                self.stretchers[deck_idx].process(&self.stretch_input, &mut self.deck_buffers[deck_idx]);
-            } else {
-                // No track loaded - copy silence from stretch_input to deck_buffer
-                self.deck_buffers[deck_idx].copy_from(&self.stretch_input);
-            }
-        }
+        self.clock += frames as u64;
 
         // Detect decks that stopped naturally (end of track) and update master tracking
         // This ensures a deck reaching end of playback is properly unset as master
@@ -1471,7 +1374,9 @@ impl AudioEngine {
             if self.deck_play_start[deck_idx].is_some() && self.decks[deck_idx].state() == PlayState::Stopped {
                 self.deck_play_start[deck_idx] = None;
                 master_changed = true;
-                log::debug!("deck {}: stopped naturally (end of track), clearing master tracking", deck_idx);
+            }
+            if self.latency_counts[deck_idx] && !self.decks[deck_idx].has_track() && !self.decks[deck_idx].is_ringing() {
+                self.update_deck_latencies(deck_idx);
             }
         }
         if master_changed {
@@ -1481,31 +1386,30 @@ impl AudioEngine {
         // Mix deck outputs to master and cue
         self.mixer.process(&mut self.deck_buffers, master_out, cue_out);
     }
-
-    /// Reset all decks and the mixer
-    pub fn reset(&mut self) {
-        for deck in &mut self.decks {
-            if deck.has_track() {
-                for stem in Stem::ALL {
-                    deck.stem_mut(stem).multiband.reset();
-                }
-            }
-        }
-        for stretcher in &mut self.stretchers {
-            stretcher.reset();
-        }
-        self.latency_compensator.clear();
-        self.mixer.reset();
-    }
 }
+
+/// A synced position in front of the track start moves on by whole beats, so
+/// it stays in phase
+fn on_track(position: i64, samples_per_beat: f64) -> usize {
+    if position >= 0 {
+        return position as usize;
+    }
+    let beats = (-position as f64 / samples_per_beat).ceil();
+    (position as f64 + beats * samples_per_beat).round() as usize
+}
+
+#[cfg(test)]
+#[path = "engine_playback_tests.rs"]
+mod playback_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
 
+
     /// Create an AudioEngine for testing with an in-memory database
-    fn test_engine() -> AudioEngine {
+    pub(super) fn test_engine() -> AudioEngine {
         let temp = TempDir::new().unwrap();
         let db_service = DatabaseService::in_memory(temp.path()).unwrap();
         AudioEngine::new_with_sample_rate(44100, db_service)

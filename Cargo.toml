@@ -43,6 +43,10 @@ dirs = "5.0"
 [profile.dev.package.mesh-core]
 opt-level = 1
 
+# Too slow for real time without optimisation
+[profile.dev.package.signalsmith-stretch]
+opt-level = 3
+
 # Release profile optimized for distribution
 # Use RUSTFLAGS="--remap-path-prefix=/nix/store=nix" to remove Nix paths
 [profile.release]

@@ -30,9 +30,8 @@
 //!
 //! Total latency = crossover_latency + max(band_chain_latencies)
 
-use rayon::prelude::*;
-
 use super::native::LinkwitzRileyCrossover;
+use super::play_out::Slot;
 use super::{Effect, EffectBase, EffectInfo, ParamInfo, ParamValue};
 use crate::types::{StereoBuffer, StereoSample, MAX_LATENCY_SAMPLES};
 
@@ -259,6 +258,10 @@ pub struct BandEffectInfo {
 pub struct Band {
     /// Effects in this band's chain (any Effect type)
     effects: Vec<Box<dyn Effect>>,
+    /// Bypass state per effect
+    slots: Vec<Slot>,
+    /// Work buffer for the output of one effect
+    wet_buffer: StereoBuffer,
     /// Band gain (linear)
     gain: f32,
     /// Whether this band is muted
@@ -288,6 +291,8 @@ impl Band {
     fn new(buffer_size: usize) -> Self {
         Self {
             effects: Vec::new(),
+            slots: Vec::new(),
+            wet_buffer: StereoBuffer::silence(buffer_size),
             gain: 1.0,
             muted: false,
             soloed: false,
@@ -313,49 +318,16 @@ impl Band {
             self.dry_buffer.copy_from(&self.buffer);
         }
 
-        // Process through each effect in the chain with per-effect dry/wet
-        // NOTE: We can't use iter_mut() on both effects and delay_lines simultaneously
-        // due to borrow checker, so we use index-based iteration.
         for i in 0..self.effects.len() {
-            if !self.effects[i].is_bypassed() {
-                let mix = self.effect_dry_wet.get(i).copied().unwrap_or(1.0);
-
-                if mix >= 1.0 {
-                    // 100% wet - normal processing
-                    self.effects[i].process(&mut self.buffer);
-                } else if mix <= 0.0 {
-                    // 0% wet - skip effect entirely
-                    // Still must delay dry signal to maintain time alignment
-                    // with downstream effects
-                    if let Some(dl) = self.effect_dry_delay_lines.get_mut(i) {
-                        if dl.delay() > 0 {
-                            for sample in self.buffer.iter_mut() {
-                                *sample = dl.process(*sample);
-                            }
-                        }
-                    }
-                } else {
-                    // Partial mix - store dry, process, then blend
-                    let mut wet_buffer = self.buffer.clone();
-                    self.effects[i].process(&mut wet_buffer);
-
-                    // Delay dry to match wet's plugin latency
-                    if let Some(dl) = self.effect_dry_delay_lines.get_mut(i) {
-                        if dl.delay() > 0 {
-                            for sample in self.buffer.iter_mut() {
-                                *sample = dl.process(*sample);
-                            }
-                        }
-                    }
-
-                    // Blend: output = dry * (1-mix) + wet * mix
-                    let dry_gain = 1.0 - mix;
-                    for (sample, wet_sample) in self.buffer.iter_mut().zip(wet_buffer.iter()) {
-                        sample.left = sample.left * dry_gain + wet_sample.left * mix;
-                        sample.right = sample.right * dry_gain + wet_sample.right * mix;
-                    }
-                }
-            }
+            let mix = self.effect_dry_wet.get(i).copied().unwrap_or(1.0);
+            let delay = &mut self.effect_dry_delay_lines[i];
+            self.slots[i].process(
+                self.effects[i].as_mut(),
+                mix,
+                |s| delay.process(s),
+                &mut self.buffer,
+                &mut self.wet_buffer,
+            );
         }
 
         // Apply chain dry/wet with latency compensation
@@ -408,7 +380,7 @@ impl Band {
             BandEffectInfo {
                 name: info.name.clone(),
                 category: info.category.clone(),
-                bypassed: effect.is_bypassed(),
+                bypassed: self.slots[index].is_bypassed(),
                 param_names: info.params.iter().map(|p| p.name.clone()).collect(),
                 param_values: params.iter().map(|p| p.normalized).collect(),
             }
@@ -450,6 +422,8 @@ pub struct MultibandHost {
 
     /// Pre-FX chain: effects processed BEFORE multiband split
     pre_fx: Vec<Box<dyn Effect>>,
+    /// Bypass state per effect
+    pre_fx_slots: Vec<Slot>,
 
     /// Native LR24 crossover for frequency band splitting
     crossover: LinkwitzRileyCrossover,
@@ -459,6 +433,8 @@ pub struct MultibandHost {
 
     /// Post-FX chain: effects processed AFTER bands are summed
     post_fx: Vec<Box<dyn Effect>>,
+    /// Bypass state per effect
+    post_fx_slots: Vec<Slot>,
 
     /// Current configuration
     config: MultibandConfig,
@@ -503,6 +479,8 @@ pub struct MultibandHost {
     global_dry_wet: f32,
     /// Buffer for global dry signal
     global_dry_buffer: StereoBuffer,
+    /// Work buffer for the output of one effect
+    wet_buffer: StereoBuffer,
 
     // ── Latency compensation delay lines ──
 
@@ -540,9 +518,11 @@ impl MultibandHost {
         Self {
             base,
             pre_fx: Vec::new(),
+            pre_fx_slots: Vec::new(),
             crossover: LinkwitzRileyCrossover::new(),
             bands,
             post_fx: Vec::new(),
+            post_fx_slots: Vec::new(),
             config: MultibandConfig::default(),
             macro_mappings: Default::default(),
             macro_values: [0.5; NUM_MACROS],
@@ -559,6 +539,7 @@ impl MultibandHost {
             post_fx_dry_buffer: StereoBuffer::silence(buffer_size),
             global_dry_wet: 1.0,
             global_dry_buffer: StereoBuffer::silence(buffer_size),
+            wet_buffer: StereoBuffer::silence(buffer_size),
             // Latency compensation delay lines
             pre_fx_effect_dry_delay_lines: Vec::new(),
             pre_fx_chain_dry_delay_line: DelayLine::new(MAX_LATENCY_SAMPLES),
@@ -729,7 +710,7 @@ impl MultibandHost {
             BandEffectInfo {
                 name: info.name.clone(),
                 category: info.category.clone(),
-                bypassed: effect.is_bypassed(),
+                bypassed: self.pre_fx_slots[index].is_bypassed(),
                 param_names: info.params.iter().map(|p| p.name.clone()).collect(),
                 param_values: params.iter().map(|p| p.normalized).collect(),
             }
@@ -746,6 +727,7 @@ impl MultibandHost {
         }
 
         let effect_index = self.pre_fx.len();
+        self.pre_fx_slots.push(Slot::new(effect.as_ref()));
         self.pre_fx.push(effect);
         self.pre_fx_effect_dry_wet.push(1.0); // Default: 100% wet
         self.pre_fx_effect_dry_delay_lines.push(DelayLine::new(MAX_EFFECT_LATENCY));
@@ -764,6 +746,7 @@ impl MultibandHost {
         }
 
         self.pre_fx.remove(index);
+        self.pre_fx_slots.remove(index);
         if index < self.pre_fx_effect_dry_wet.len() {
             self.pre_fx_effect_dry_wet.remove(index);
         }
@@ -784,7 +767,7 @@ impl MultibandHost {
             });
         }
 
-        self.pre_fx[index].set_bypass(bypass);
+        self.pre_fx_slots[index].set_bypass(self.pre_fx[index].as_mut(), bypass);
         self.update_latency();
         Ok(())
     }
@@ -820,7 +803,7 @@ impl MultibandHost {
             BandEffectInfo {
                 name: info.name.clone(),
                 category: info.category.clone(),
-                bypassed: effect.is_bypassed(),
+                bypassed: self.post_fx_slots[index].is_bypassed(),
                 param_names: info.params.iter().map(|p| p.name.clone()).collect(),
                 param_values: params.iter().map(|p| p.normalized).collect(),
             }
@@ -837,6 +820,7 @@ impl MultibandHost {
         }
 
         let effect_index = self.post_fx.len();
+        self.post_fx_slots.push(Slot::new(effect.as_ref()));
         self.post_fx.push(effect);
         self.post_fx_effect_dry_wet.push(1.0); // Default: 100% wet
         self.post_fx_effect_dry_delay_lines.push(DelayLine::new(MAX_EFFECT_LATENCY));
@@ -855,6 +839,7 @@ impl MultibandHost {
         }
 
         self.post_fx.remove(index);
+        self.post_fx_slots.remove(index);
         if index < self.post_fx_effect_dry_wet.len() {
             self.post_fx_effect_dry_wet.remove(index);
         }
@@ -875,7 +860,7 @@ impl MultibandHost {
             });
         }
 
-        self.post_fx[index].set_bypass(bypass);
+        self.post_fx_slots[index].set_bypass(self.post_fx[index].as_mut(), bypass);
         self.update_latency();
         Ok(())
     }
@@ -920,6 +905,7 @@ impl MultibandHost {
         }
 
         let effect_index = band.effects.len();
+        band.slots.push(Slot::new(effect.as_ref()));
         band.effects.push(effect);
         band.effect_dry_wet.push(1.0); // Default: 100% wet
         band.effect_dry_delay_lines.push(DelayLine::new(MAX_EFFECT_LATENCY));
@@ -950,6 +936,7 @@ impl MultibandHost {
         }
 
         band.effects.remove(effect_index);
+        band.slots.remove(effect_index);
         if effect_index < band.effect_dry_wet.len() {
             band.effect_dry_wet.remove(effect_index);
         }
@@ -995,7 +982,7 @@ impl MultibandHost {
             });
         }
 
-        band.effects[effect_index].set_bypass(bypass);
+        band.slots[effect_index].set_bypass(band.effects[effect_index].as_mut(), bypass);
         self.update_latency();
         Ok(())
     }
@@ -1448,42 +1435,16 @@ impl Effect for MultibandHost {
             self.pre_fx_dry_buffer.copy_from(buffer);
         }
 
-        // Process each pre-fx effect with per-effect dry/wet + latency compensation
         for i in 0..self.pre_fx.len() {
-            if !self.pre_fx[i].is_bypassed() {
-                let mix = self.pre_fx_effect_dry_wet.get(i).copied().unwrap_or(1.0);
-
-                if mix >= 1.0 {
-                    self.pre_fx[i].process(buffer);
-                } else if mix <= 0.0 {
-                    // 0% wet - still delay dry for time alignment
-                    if let Some(dl) = self.pre_fx_effect_dry_delay_lines.get_mut(i) {
-                        if dl.delay() > 0 {
-                            for sample in buffer.iter_mut() {
-                                *sample = dl.process(*sample);
-                            }
-                        }
-                    }
-                } else {
-                    let mut wet_buffer = buffer.clone();
-                    self.pre_fx[i].process(&mut wet_buffer);
-
-                    // Delay dry to match wet's plugin latency
-                    if let Some(dl) = self.pre_fx_effect_dry_delay_lines.get_mut(i) {
-                        if dl.delay() > 0 {
-                            for sample in buffer.iter_mut() {
-                                *sample = dl.process(*sample);
-                            }
-                        }
-                    }
-
-                    let dry_gain = 1.0 - mix;
-                    for (sample, wet_sample) in buffer.iter_mut().zip(wet_buffer.iter()) {
-                        sample.left = sample.left * dry_gain + wet_sample.left * mix;
-                        sample.right = sample.right * dry_gain + wet_sample.right * mix;
-                    }
-                }
-            }
+            let mix = self.pre_fx_effect_dry_wet.get(i).copied().unwrap_or(1.0);
+            let delay = &mut self.pre_fx_effect_dry_delay_lines[i];
+            self.pre_fx_slots[i].process(
+                self.pre_fx[i].as_mut(),
+                mix,
+                |s| delay.process(s),
+                buffer,
+                &mut self.wet_buffer,
+            );
         }
 
         // Apply pre-fx chain dry/wet with latency compensation
@@ -1542,9 +1503,9 @@ impl Effect for MultibandHost {
                 }
             }
 
-            // Step 2b: Process each band through its effect chain (parallel)
+            // Step 2b: Process each band through its effect chain
             let any_soloed = self.any_soloed;
-            self.bands.par_iter_mut().for_each(|band| {
+            for band in &mut self.bands {
                 if !band.muted && (!any_soloed || band.soloed) {
                     band.process();
                 } else {
@@ -1559,7 +1520,7 @@ impl Effect for MultibandHost {
                         *sample = band.alignment_delay_line.process(*sample);
                     }
                 }
-            });
+            }
 
             // Step 2c: Sum all bands back together
             buffer.fill_silence();
@@ -1582,42 +1543,16 @@ impl Effect for MultibandHost {
             self.post_fx_dry_buffer.copy_from(buffer);
         }
 
-        // Process each post-fx effect with per-effect dry/wet + latency compensation
         for i in 0..self.post_fx.len() {
-            if !self.post_fx[i].is_bypassed() {
-                let mix = self.post_fx_effect_dry_wet.get(i).copied().unwrap_or(1.0);
-
-                if mix >= 1.0 {
-                    self.post_fx[i].process(buffer);
-                } else if mix <= 0.0 {
-                    // 0% wet - still delay dry for time alignment
-                    if let Some(dl) = self.post_fx_effect_dry_delay_lines.get_mut(i) {
-                        if dl.delay() > 0 {
-                            for sample in buffer.iter_mut() {
-                                *sample = dl.process(*sample);
-                            }
-                        }
-                    }
-                } else {
-                    let mut wet_buffer = buffer.clone();
-                    self.post_fx[i].process(&mut wet_buffer);
-
-                    // Delay dry to match wet's plugin latency
-                    if let Some(dl) = self.post_fx_effect_dry_delay_lines.get_mut(i) {
-                        if dl.delay() > 0 {
-                            for sample in buffer.iter_mut() {
-                                *sample = dl.process(*sample);
-                            }
-                        }
-                    }
-
-                    let dry_gain = 1.0 - mix;
-                    for (sample, wet_sample) in buffer.iter_mut().zip(wet_buffer.iter()) {
-                        sample.left = sample.left * dry_gain + wet_sample.left * mix;
-                        sample.right = sample.right * dry_gain + wet_sample.right * mix;
-                    }
-                }
-            }
+            let mix = self.post_fx_effect_dry_wet.get(i).copied().unwrap_or(1.0);
+            let delay = &mut self.post_fx_effect_dry_delay_lines[i];
+            self.post_fx_slots[i].process(
+                self.post_fx[i].as_mut(),
+                mix,
+                |s| delay.process(s),
+                buffer,
+                &mut self.wet_buffer,
+            );
         }
 
         // Apply post-fx chain dry/wet with latency compensation
@@ -1731,6 +1666,35 @@ unsafe impl Send for MultibandHost {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bypassed_echo_plays_out_and_the_signal_passes() {
+        use crate::effect::native::DelayEffect;
+        let mut host = MultibandHost::new(256);
+        let mut echo = DelayEffect::new();
+        echo.set_param(0, 0.05); // about 110 ms
+        host.add_post_fx(Box::new(echo)).unwrap();
+        let run = |host: &mut MultibandHost, level: f32| {
+            let mut b = StereoBuffer::from_vec(vec![StereoSample::new(level, level); 256]);
+            host.process(&mut b);
+            b.as_slice()[255].left
+        };
+        for _ in 0..60 {
+            run(&mut host, 0.5);
+        }
+        host.set_post_fx_bypass(0, true).unwrap();
+        assert!(host.post_fx_info(0).unwrap().bypassed);
+        run(&mut host, 0.0);
+        // Nothing goes in, the echo still comes out
+        assert!((0..15).map(|_| run(&mut host, 0.0)).fold(0.0, f32::max) > 0.05);
+        for _ in 0..2_000 {
+            run(&mut host, 0.0);
+        }
+        assert_eq!(run(&mut host, 0.7), 0.7);
+        // Switched on again: no old echo
+        host.set_post_fx_bypass(0, false).unwrap();
+        assert!((0..40).map(|_| run(&mut host, 0.0).abs()).fold(0.0, f32::max) < 1e-3);
+    }
 
     #[test]
     fn test_macro_mapping_apply() {

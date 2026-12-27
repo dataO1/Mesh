@@ -1,0 +1,378 @@
+//! End-to-end tests of the engine: commands in, sound out
+
+use super::tests::test_engine;
+use super::*;
+use crate::audio_file::{BeatGrid, LoadedTrack, StemBuffers, TrackMetadata};
+use crate::effect::native::DelayEffect;
+use crate::effect::MultibandHost;
+use crate::engine::gc::gc_handle;
+use crate::engine::StepSequence;
+use basedrop::Shared;
+use std::time::{Duration, Instant};
+
+const BUFFER: usize = 256;
+const LIMITER_DELAY: usize = 237;
+
+struct Rig {
+    engine: AudioEngine,
+    commands: rtrb::Producer<EngineCommand>,
+    queue: rtrb::Consumer<EngineCommand>,
+    /// Run in real time, for the background thread
+    paced: bool,
+}
+
+impl Rig {
+    fn new(threaded: bool) -> Self {
+        let mut engine = test_engine();
+        if !threaded {
+            engine.filler = HeadFiller::direct();
+        }
+        let (commands, queue) = rtrb::RingBuffer::new(64);
+        let mut rig = Self { engine, commands, queue, paced: threaded };
+        rig.send(EngineCommand::SetLoudnessConfig(LoudnessConfig { auto_gain_enabled: false, ..Default::default() }));
+        rig
+    }
+
+    fn send(&mut self, command: EngineCommand) {
+        assert!(self.commands.push(command).is_ok());
+    }
+
+    /// Track with a drum stem from a function of the position
+    fn load(&mut self, deck: usize, bpm: f64, first_beat: u64, f: impl Fn(usize) -> f32) {
+        let len = 48_000 * 40;
+        let mut stems = StemBuffers::with_length(len);
+        for (p, s) in stems.get_mut(Stem::Drums).as_mut_slice().iter_mut().enumerate() {
+            *s = StereoSample::new(f(p), f(p));
+        }
+        let metadata = TrackMetadata {
+            bpm: Some(bpm),
+            beat_grid: BeatGrid::regenerate(first_beat, bpm, len as u64),
+            ..Default::default()
+        };
+        let track = LoadedTrack {
+            path: "test".into(),
+            stems: Shared::new(&gc_handle(), stems),
+            metadata,
+            duration_samples: len,
+            duration_seconds: len as f64 / 48_000.0,
+        };
+        self.send(EngineCommand::LoadTrack { deck, track: Box::new(PreparedTrack::prepare(track)) });
+    }
+
+    /// Run and return the master output, without the limiter's delay
+    fn run(&mut self, buffers: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        for _ in 0..buffers {
+            let started = Instant::now();
+            self.engine.process_commands(&mut self.queue);
+            let (mut master, mut cue) = (StereoBuffer::silence(BUFFER), StereoBuffer::silence(BUFFER));
+            self.engine.process(&mut master, &mut cue);
+            out.extend(master.iter().map(|s| s.left));
+            if self.paced {
+                std::thread::sleep(Duration::from_micros(5_333).saturating_sub(started.elapsed()));
+            }
+        }
+        out
+    }
+
+    fn position(&self, deck: usize) -> usize {
+        self.engine.decks[deck].position() as usize
+    }
+}
+
+fn burst(p: usize, at: usize) -> f32 {
+    if p < at || p >= at + 200 {
+        return 0.0;
+    }
+    let j = (p - at) as f32;
+    0.8 * (-j / 40.0).exp() * (j * 0.8).sin()
+}
+
+/// Bursts on every beat
+fn beats(bpm: f64, first: usize) -> impl Fn(usize) -> f32 {
+    let spb = 48_000.0 * 60.0 / bpm;
+    move |p| {
+        if p < first {
+            return 0.0;
+        }
+        let beat = ((p - first) as f64 / spb).floor();
+        burst(p, first + (beat * spb).round() as usize)
+    }
+}
+
+/// Start of every burst in the output
+fn onsets(audio: &[f32]) -> Vec<usize> {
+    let mut found: Vec<usize> = Vec::new();
+    for (i, s) in audio.iter().enumerate() {
+        if s.abs() > 0.2 && found.last().is_none_or(|&last| i > last + 2_000) {
+            found.push(i);
+        }
+    }
+    found
+}
+
+#[test]
+fn every_jump_is_heard_at_once_and_exactly() {
+    let target = 700_000;
+    for bpm in [174.0, 168.0] {
+        let mut rig = Rig::new(false);
+        rig.load(0, bpm, 0, move |p| burst(p, target));
+        rig.send(EngineCommand::SetGlobalBpm(174.0));
+        rig.send(EngineCommand::Play { deck: 0 });
+        rig.run(50);
+        // Burst 2000 track samples after the new position
+        rig.send(EngineCommand::Seek { deck: 0, position: target - 2_000 });
+        let out = rig.run(20);
+        let heard = onsets(&out)[0] - LIMITER_DELAY;
+        let want = 2_000.0 * bpm / 174.0;
+        assert!((heard as f64 - want).abs() < 40.0, "{bpm} BPM: expected {want}, heard {heard}");
+    }
+}
+
+#[test]
+fn a_cue_from_standstill_loses_nothing() {
+    for threaded in [false, true] {
+        let mut rig = Rig::new(threaded);
+        rig.load(0, 174.0, 0, |p| burst(p, 500_000));
+        rig.send(EngineCommand::SetGlobalBpm(174.0));
+        rig.send(EngineCommand::SetHotCue { deck: 0, slot: 0, position: 500_000 });
+        rig.run(20);
+        rig.send(EngineCommand::HotCuePress { deck: 0, slot: 0 });
+        let out = rig.run(40);
+        // The attack is there, a few milliseconds after the press at most
+        let peak = out.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.6, "threaded {threaded}: attack {peak}");
+        let heard = onsets(&out)[0] - LIMITER_DELAY;
+        assert!(heard < if threaded { 8 * BUFFER } else { 60 }, "threaded {threaded}: heard after {heard}");
+        // And releasing it goes back
+        rig.send(EngineCommand::HotCueRelease { deck: 0 });
+        rig.run(4);
+        assert_eq!(rig.position(0), 500_000);
+    }
+}
+
+#[test]
+fn decks_with_different_tempos_lock_exactly_from_any_point() {
+    for (master_bpm, slave_bpm) in [(174.0, 170.0), (170.0, 174.0), (174.0, 160.0)] {
+        for (threaded, press_after) in [(false, 211), (false, 230), (false, 247), (true, 223)] {
+            let mut rig = Rig::new(threaded);
+            // The slave plays into another stem level, told apart by its deck
+            rig.load(0, master_bpm, 3_000, beats(master_bpm, 3_000));
+            rig.load(1, slave_bpm, 7_777, beats(slave_bpm, 7_777));
+            rig.send(EngineCommand::SetGlobalBpm(174.0));
+            rig.send(EngineCommand::Play { deck: 0 });
+            rig.run(press_after);
+            rig.send(EngineCommand::Play { deck: 1 });
+            rig.run(60);
+            // Let them play one after the other in the same timeline
+            let master = {
+                rig.send(EngineCommand::SetVolume { deck: 1, volume: 0.0 });
+                rig.run(260)
+            };
+            let slave = {
+                rig.send(EngineCommand::SetVolume { deck: 0, volume: 0.0 });
+                rig.send(EngineCommand::SetVolume { deck: 1, volume: 1.0 });
+                rig.run(260)
+            };
+            let beat = 48_000.0 * 60.0 / 174.0;
+            let phase = |audio: &[f32], offset: usize| {
+                let on = onsets(audio);
+                assert!(on.len() >= 2, "beats missing");
+                let from = (offset + on[1]) as f64;
+                from.rem_euclid(beat)
+            };
+            let (a, b) = (phase(&master, 0), phase(&slave, 260 * BUFFER));
+            let off = (a - b).rem_euclid(beat);
+            let off = off.min(beat - off) / 48.0;
+            assert!(
+                off < 0.75,
+                "{master_bpm}/{slave_bpm}, threaded {threaded}, press after {press_after}: {off:.2} ms apart"
+            );
+        }
+    }
+}
+
+/// Peak above about 2 kHz in dBFS
+fn click(audio: &[f32]) -> f32 {
+    let k = (-std::f32::consts::TAU * 2_000.0 / 48_000.0).exp();
+    let mut x = audio.to_vec();
+    for _ in 0..4 {
+        let (mut px, mut py) = (x[0], 0.0);
+        for v in &mut x {
+            let y = k * (py + *v - px);
+            (px, py) = (*v, y);
+            *v = y;
+        }
+    }
+    20.0 * x[2_000..].iter().fold(1e-9_f32, |m, s| m.max(s.abs())).log10()
+}
+
+#[test]
+fn nothing_clicks() {
+    let tone = |p: usize| 0.8 * (p as f64 * 50.3 * std::f64::consts::TAU / 48_000.0).sin() as f32;
+    let deck = 0;
+    let actions: Vec<(&str, Vec<EngineCommand>)> = vec![
+        ("seek", vec![EngineCommand::Seek { deck, position: 600_123 }]),
+        ("beat jump", vec![EngineCommand::BeatJumpForward { deck }]),
+        ("beat jump back", vec![EngineCommand::BeatJumpBackward { deck }]),
+        ("hot cue", vec![EngineCommand::HotCuePress { deck, slot: 1 }]),
+        ("loop", vec![EngineCommand::SetLoopLengthIndex { deck, index: 1 }, EngineCommand::ToggleLoop { deck }]),
+        ("loop off", vec![EngineCommand::ToggleLoop { deck }]),
+        ("slicer", vec![EngineCommand::SlicerButtonAction { deck, stem: Stem::Drums, button_idx: 0, shift_held: false }]),
+        ("mute", vec![EngineCommand::SetStemMute { deck, stem: Stem::Drums, muted: true }]),
+        ("unmute", vec![EngineCommand::SetStemMute { deck, stem: Stem::Drums, muted: false }]),
+        ("pause", vec![EngineCommand::Pause { deck }]),
+        ("play", vec![EngineCommand::Play { deck }]),
+        ("cue while playing", vec![EngineCommand::CuePress { deck }]),
+    ];
+    for bpm in [174.0, 169.0] {
+        for threaded in [false, true] {
+            let mut rig = Rig::new(threaded);
+            rig.load(deck, bpm, 0, tone);
+            rig.send(EngineCommand::SetGlobalBpm(174.0));
+            rig.send(EngineCommand::SetHotCue { deck, slot: 1, position: 432_109 });
+            rig.send(EngineCommand::Seek { deck, position: 300_000 });
+            rig.run(10);
+            rig.send(EngineCommand::Play { deck });
+            rig.run(40);
+            for (name, commands) in &actions {
+                // EngineCommand is not Clone
+                for command in commands {
+                    let copy = match command {
+                        EngineCommand::Seek { deck, position } => EngineCommand::Seek { deck: *deck, position: *position },
+                        EngineCommand::BeatJumpForward { deck } => EngineCommand::BeatJumpForward { deck: *deck },
+                        EngineCommand::BeatJumpBackward { deck } => EngineCommand::BeatJumpBackward { deck: *deck },
+                        EngineCommand::HotCuePress { deck, slot } => EngineCommand::HotCuePress { deck: *deck, slot: *slot },
+                        EngineCommand::SetLoopLengthIndex { deck, index } => {
+                            EngineCommand::SetLoopLengthIndex { deck: *deck, index: *index }
+                        }
+                        EngineCommand::ToggleLoop { deck } => EngineCommand::ToggleLoop { deck: *deck },
+                        EngineCommand::SlicerButtonAction { deck, stem, button_idx, shift_held } => {
+                            EngineCommand::SlicerButtonAction {
+                                deck: *deck,
+                                stem: *stem,
+                                button_idx: *button_idx,
+                                shift_held: *shift_held,
+                            }
+                        }
+                        EngineCommand::SetStemMute { deck, stem, muted } => {
+                            EngineCommand::SetStemMute { deck: *deck, stem: *stem, muted: *muted }
+                        }
+                        EngineCommand::Pause { deck } => EngineCommand::Pause { deck: *deck },
+                        EngineCommand::Play { deck } => EngineCommand::Play { deck: *deck },
+                        EngineCommand::CuePress { deck } => EngineCommand::CuePress { deck: *deck },
+                        _ => unreachable!(),
+                    };
+                    rig.send(copy);
+                }
+                let out = rig.run(60);
+                let level = click(&out);
+                assert!(level < -42.0, "{name} at {bpm} BPM, threaded {threaded}: {level:.1} dBFS");
+                // The change itself has to be there, not just silence
+                let end = out[45 * BUFFER..].iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+                let silent = ["mute", "pause", "cue while playing"].contains(name);
+                assert_eq!(end < 0.01, silent, "{name}, threaded {threaded}: level {end}");
+            }
+        }
+    }
+}
+
+#[test]
+fn loops_repeat_exactly() {
+    let mut rig = Rig::new(false);
+    rig.load(0, 174.0, 0, beats(174.0, 0));
+    rig.send(EngineCommand::SetGlobalBpm(174.0));
+    rig.send(EngineCommand::Seek { deck: 0, position: 331_000 });
+    rig.send(EngineCommand::Play { deck: 0 });
+    // 1 beat
+    rig.send(EngineCommand::SetLoopLengthIndex { deck: 0, index: 3 });
+    rig.send(EngineCommand::ToggleLoop { deck: 0 });
+    rig.run(20);
+    let on = onsets(&rig.run(2_000));
+    assert!(on.len() > 25);
+    let (first, last) = (on[1], on[on.len() - 1]);
+    let period = (last - first) as f64 / (on.len() - 2) as f64;
+    assert!((period - 48_000.0 * 60.0 / 174.0).abs() < 1.0, "period {period}");
+}
+
+#[test]
+fn slicer_pad_is_heard_at_once() {
+    let spb = 48_000.0 * 60.0 / 174.0;
+    // One burst at the start of slice 5 of the first 4-bar window
+    let slice = (5.0_f64 * spb).round() as usize;
+    let mut rig = Rig::new(false);
+    rig.load(0, 174.0, 0, move |p| burst(p, slice));
+    rig.send(EngineCommand::SetGlobalBpm(174.0));
+    rig.send(EngineCommand::SlicerLoadSequence {
+        deck: 0,
+        stem: Stem::Drums,
+        sequence: Box::new(StepSequence::sequential()),
+    });
+    rig.send(EngineCommand::SetSlicerEnabled { deck: 0, stem: Stem::Drums, enabled: true });
+    rig.send(EngineCommand::Seek { deck: 0, position: 20_000 });
+    rig.send(EngineCommand::Play { deck: 0 });
+    rig.run(10);
+    rig.send(EngineCommand::SlicerButtonAction { deck: 0, stem: Stem::Drums, button_idx: 5, shift_held: true });
+    let on = onsets(&rig.run(40));
+    assert!((on[0] as i64 - LIMITER_DELAY as i64).abs() < 40, "heard after {}", on[0] - LIMITER_DELAY);
+}
+
+#[test]
+fn echoes_play_out_after_pause_mute_and_unload() {
+    let stops: [fn() -> EngineCommand; 3] = [
+        || EngineCommand::Pause { deck: 0 },
+        || EngineCommand::SetStemMute { deck: 0, stem: Stem::Drums, muted: true },
+        || EngineCommand::UnloadTrack { deck: 0 },
+    ];
+    for stop in stops {
+        let mut rig = Rig::new(false);
+        rig.load(0, 174.0, 0, |p| 0.4 * (p as f32 * 0.05).sin());
+        let mut host = Box::new(MultibandHost::new(MAX_BUFFER_SIZE));
+        let mut echo = DelayEffect::new();
+        echo.set_param(0, 0.1);
+        host.add_post_fx(Box::new(echo)).unwrap();
+        rig.send(EngineCommand::SwapMultiband { deck: 0, stem: Stem::Drums, multiband: host });
+        rig.send(EngineCommand::Play { deck: 0 });
+        rig.run(150);
+        rig.send(stop());
+        // The dry sound is gone after 50 ms
+        rig.run(12);
+        let level = |audio: &[f32]| audio.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(level(&rig.run(40)) > 0.03, "echo missing");
+        rig.run(2_500);
+        assert!(level(&rig.run(10)) < 1e-4, "does not end");
+        assert!(!rig.engine.decks[0].stem(Stem::Drums).is_ringing());
+    }
+}
+
+#[test]
+fn tempo_changes_keep_position_and_sound_together() {
+    let at = 400_000;
+    let mut rig = Rig::new(false);
+    rig.load(0, 174.0, 0, move |p| burst(p, at));
+    rig.send(EngineCommand::SetGlobalBpm(174.0));
+    rig.send(EngineCommand::Seek { deck: 0, position: at - 150_000 });
+    rig.send(EngineCommand::Play { deck: 0 });
+    for step in 0..2_000 {
+        rig.send(EngineCommand::SetGlobalBpm(174.0 - 20.0 * (step as f64 * 0.02).sin()));
+        let before = rig.position(0);
+        let out = rig.run(1);
+        if let Some(i) = out.iter().position(|s| s.abs() > 0.2) {
+            let heard = before as f64 + (rig.position(0) - before) as f64 * i as f64 / BUFFER as f64;
+            assert!((heard - at as f64 - LIMITER_DELAY as f64).abs() < 80.0, "position {heard}, burst at {at}");
+            return;
+        }
+    }
+    panic!("burst not heard");
+}
+
+#[test]
+fn end_of_track_stops_the_deck() {
+    let mut rig = Rig::new(false);
+    rig.load(0, 174.0, 0, |_| 0.1);
+    rig.send(EngineCommand::Seek { deck: 0, position: 48_000 * 40 - 5_000 });
+    rig.send(EngineCommand::Play { deck: 0 });
+    rig.run(60);
+    assert_eq!(rig.engine.decks[0].state(), PlayState::Stopped);
+    assert_eq!(rig.position(0), 48_000 * 40 - 1);
+}

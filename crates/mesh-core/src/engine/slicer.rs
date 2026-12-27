@@ -7,10 +7,16 @@
 //!
 //! # Architecture
 //!
-//! The slicer operates after track samples are read but before the multiband container:
+//! The slicer works on track positions, so it sits in the reader, before the
+//! time stretcher:
 //! ```text
-//! Track → Deck.process() → [SLICER] → MultibandHost → TimeStretch → Mixer
+//! Track → [SLICER] → time stretch → effects → mixer
 //! ```
+//!
+//! The reader runs ahead of what is heard and can read the same position more
+//! than once. [`SlicerPattern`] is therefore a plain value: reading a position
+//! never changes it and always gives the same samples. [`SlicerState`] handles
+//! the buttons and builds the pattern.
 //!
 //! # Modes
 //!
@@ -30,17 +36,13 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
-use crate::types::{StereoBuffer, StereoSample};
+use crate::types::StereoSample;
 
 /// Number of slices in the slicer buffer (always 16)
 pub const SLICER_NUM_SLICES: usize = 16;
 
 /// Default buffer size in bars
 pub const SLICER_DEFAULT_BARS: u32 = 4;
-
-/// Maximum buffer size for pre-allocation (16 bars at 200 BPM, 48kHz)
-/// 16 bars * 4 beats/bar * 60/200 sec/beat * 48000 samples/sec ≈ 460800 samples
-pub const SLICER_MAX_BUFFER_SAMPLES: usize = 500_000;
 
 /// Maximum number of simultaneous slices per step (polyphonic layers)
 pub const MAX_SLICE_LAYERS: usize = 2;
@@ -308,666 +310,327 @@ impl Default for SlicerAtomics {
     }
 }
 
-/// Per-stem slicer state
-///
-/// Manages the slicer buffer window, step sequence, and audio processing
-/// for a single stem. The slicer remaps sample positions through the sequence
-/// to create rearranged playback with velocity and layer support.
-pub struct SlicerState {
-    /// Whether the slicer is enabled
+/// One slot of the slicer window, in track positions
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Slot {
+    index: usize,
+    start: usize,
+    end: usize,
+    /// Start of the window the slot belongs to
+    window: f64,
+}
+
+/// Plays one slice from its beginning, once, until the end of the slot in
+/// which it was triggered
+#[derive(Debug, Clone, Copy)]
+struct OneShot {
+    start: usize,
+    end: usize,
+    slice: u8,
+    /// Start of that slot, and what it played up to the press
+    slot_start: usize,
+    previous: SliceStep,
+}
+
+/// Everything needed to read sliced audio at any track position
+#[derive(Debug, Clone, Copy)]
+pub struct SlicerPattern {
     enabled: bool,
-    /// Current buffer window start position in samples (snapped to bar boundary)
-    buffer_start: usize,
-    /// Current buffer window end position in samples
-    buffer_end: usize,
-    /// Samples per slice (buffer_length / 16)
-    samples_per_slice: usize,
-    /// Step sequence with layers and velocities
-    sequence: StepSequence,
-    /// Buffer size in bars (1, 4, 8, or 16)
-    buffer_bars: u32,
-    /// Lock-free atomics for UI access
+    /// Before this position the track plays normally
+    active_from: usize,
+    steps: [SliceStep; SLICER_NUM_SLICES],
+    bars: u32,
+    first_beat: usize,
+    samples_per_beat: f64,
+    one_shot: Option<OneShot>,
+}
+
+impl SlicerPattern {
+    /// Pattern that changes nothing
+    pub fn off() -> Self {
+        Self {
+            enabled: false,
+            active_from: 0,
+            steps: StepSequence::sequential().steps,
+            bars: SLICER_DEFAULT_BARS,
+            first_beat: 0,
+            samples_per_beat: 0.0,
+            one_shot: None,
+        }
+    }
+
+    /// Whether the pattern can change what is played
+    #[inline]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled && self.samples_per_beat > 0.0
+    }
+
+    /// Window length in samples. Kept exact, so that windows stay on the beat
+    /// grid over the whole track.
+    #[inline]
+    fn window_len(&self) -> f64 {
+        self.samples_per_beat * 4.0 * self.bars as f64
+    }
+
+    /// Start of a slice's content within the window that starts at `window`
+    #[inline]
+    fn slice_start(&self, window: f64, slice: usize) -> usize {
+        (window + slice as f64 * self.window_len() / SLICER_NUM_SLICES as f64).round() as usize
+    }
+
+    /// The slot that a position belongs to. None before the first beat.
+    fn slot_at(&self, position: usize) -> Option<Slot> {
+        if position < self.first_beat || self.samples_per_beat <= 0.0 {
+            return None;
+        }
+        let len = self.window_len();
+        let slice_len = len / SLICER_NUM_SLICES as f64;
+        let relative = (position - self.first_beat) as f64;
+        let mut slot = (relative / slice_len) as usize;
+        // Slot borders are rounded to whole samples
+        let border = |slot: usize| {
+            let (w, i) = (slot / SLICER_NUM_SLICES, slot % SLICER_NUM_SLICES);
+            self.slice_start(self.first_beat as f64 + w as f64 * len, i)
+        };
+        if position < border(slot) {
+            slot -= 1;
+        } else if position >= border(slot + 1) {
+            slot += 1;
+        }
+        Some(Slot {
+            index: slot % SLICER_NUM_SLICES,
+            start: border(slot),
+            end: border(slot + 1),
+            window: self.first_beat as f64 + (slot / SLICER_NUM_SLICES) as f64 * len,
+        })
+    }
+
+    /// Fill `out` with the audio for the positions from `position` on.
+    /// `source` is the whole stem.
+    pub fn read(&self, source: &[StereoSample], position: usize, out: &mut [StereoSample]) {
+        let mut done = 0;
+        while done < out.len() {
+            let pos = position + done;
+            let slot = if pos >= self.active_from { self.slot_at(pos) } else { None };
+            let Some(slot) = slot else {
+                // Normal playback until the slicer starts
+                let start = if pos < self.first_beat { self.first_beat } else { self.active_from };
+                let until = if self.samples_per_beat > 0.0 && start > pos { start - pos } else { usize::MAX };
+                let run = until.min(out.len() - done);
+                copy_from_source(source, pos, &mut out[done..done + run]);
+                done += run;
+                continue;
+            };
+
+            let mut run = (slot.end - pos).min(out.len() - done);
+            let mut step = self.steps[slot.index];
+            if let Some(shot) = self.one_shot {
+                if (shot.start..shot.end).contains(&pos) {
+                    run = run.min(shot.end - pos);
+                    let from = self.slice_start(slot.window, shot.slice as usize) + (pos - shot.start);
+                    copy_from_source(source, from, &mut out[done..done + run]);
+                    done += run;
+                    continue;
+                }
+                if (shot.slot_start..shot.start).contains(&pos) {
+                    run = run.min(shot.start - pos);
+                    step = shot.previous;
+                }
+            }
+            self.read_step(source, &slot, &step, pos, &mut out[done..done + run]);
+            done += run;
+        }
+    }
+
+    /// Mix the layers of one step. `out` lies within the slot.
+    fn read_step(
+        &self,
+        source: &[StereoSample],
+        slot: &Slot,
+        step: &SliceStep,
+        pos: usize,
+        out: &mut [StereoSample],
+    ) {
+        let within = pos - slot.start;
+        out.fill(StereoSample::silence());
+        for (&slice, &velocity) in step.slices.iter().zip(&step.velocities) {
+            if slice as usize >= SLICER_NUM_SLICES || velocity <= 0.0 {
+                continue;
+            }
+            let from = self.slice_start(slot.window, slice as usize) + within;
+            for (o, s) in out.iter_mut().zip(source.get(from..).unwrap_or(&[])) {
+                o.left += s.left * velocity;
+                o.right += s.right * velocity;
+            }
+        }
+
+        // Fade out over the last quarter when the next step is muted
+        if self.steps[(slot.index + 1) % SLICER_NUM_SLICES].is_muted() {
+            let len = slot.end - slot.start;
+            let fade = (len / 4).max(1);
+            for (i, o) in out.iter_mut().enumerate() {
+                let left = len - (within + i);
+                if left < fade {
+                    *o = o.scale(left as f32 / fade as f32);
+                }
+            }
+        }
+    }
+}
+
+/// Copy track audio, silence outside of the track
+#[inline]
+pub(super) fn copy_from_source(source: &[StereoSample], from: usize, out: &mut [StereoSample]) {
+    let available = source.len().saturating_sub(from).min(out.len());
+    if available > 0 {
+        out[..available].copy_from_slice(&source[from..from + available]);
+    }
+    out[available..].fill(StereoSample::silence());
+}
+
+/// Per-stem slicer controls
+pub struct SlicerState {
+    pattern: SlicerPattern,
     atomics: Arc<SlicerAtomics>,
-    /// Pre-allocated cache for the full slicer buffer window
-    /// Enables backward slice jumps when sequence reorders earlier slices to play later
-    buffer_cache: Vec<StereoSample>,
-    /// Whether the buffer cache contains valid data
-    buffer_cache_valid: bool,
-    /// Last playhead position for detecting buffer boundary crossings
-    last_playhead: usize,
-    /// First beat sample position from track's beat grid (for grid alignment)
-    first_beat_sample: usize,
-    /// Whether activation is pending (waiting for next beat boundary)
-    pending_enable: bool,
-    /// Last beat index for detecting beat boundary crossings
-    last_beat_index: usize,
-    /// One-shot override: play this slice content instead of sequence lookup
-    one_shot_content: Option<u8>,
-    /// The timing slot when one-shot was triggered
-    one_shot_slot: usize,
-    /// Position offset when triggered (to start from slice beginning)
-    one_shot_start_offset: usize,
 }
 
 impl SlicerState {
     /// Create a new slicer state with default configuration
     pub fn new() -> Self {
-        Self {
-            enabled: false,
-            buffer_start: 0,
-            buffer_end: 0,
-            samples_per_slice: 0,
-            sequence: StepSequence::sequential(),
-            buffer_bars: SLICER_DEFAULT_BARS,
-            atomics: Arc::new(SlicerAtomics::new()),
-            buffer_cache: vec![StereoSample::silence(); SLICER_MAX_BUFFER_SAMPLES],
-            buffer_cache_valid: false,
-            last_playhead: 0,
-            first_beat_sample: 0,
-            pending_enable: false,
-            last_beat_index: 0,
-            one_shot_content: None,
-            one_shot_slot: 0,
-            one_shot_start_offset: 0,
-        }
+        Self { pattern: SlicerPattern::off(), atomics: Arc::new(SlicerAtomics::new()) }
     }
 
-    /// Get a reference to the atomics for UI access
-    #[inline]
+    /// Get a reference to the atomics for lock-free UI access
     pub fn atomics(&self) -> Arc<SlicerAtomics> {
         Arc::clone(&self.atomics)
     }
 
-    /// Check if the slicer is enabled or pending activation
-    ///
-    /// Returns true if enabled OR if activation is pending (waiting for beat boundary).
-    /// This ensures process() gets called to check for beat boundaries.
+    /// Whether the slicer is on or waiting for its first beat
     #[inline]
     pub fn is_enabled(&self) -> bool {
-        self.enabled || self.pending_enable
+        self.pattern.enabled
     }
 
-    /// Check if slicer is actively processing (not just pending)
-    #[inline]
-    pub fn is_active(&self) -> bool {
-        self.enabled
+    /// The current pattern
+    pub fn pattern(&self) -> &SlicerPattern {
+        &self.pattern
     }
 
-    /// Get the buffer start position (in samples)
-    #[inline]
-    pub fn buffer_start(&self) -> usize {
-        self.buffer_start
+    /// Set the track's beat grid
+    pub fn set_grid(&mut self, first_beat: usize, samples_per_beat: f64) {
+        self.pattern.first_beat = first_beat;
+        self.pattern.samples_per_beat = samples_per_beat;
     }
 
-    /// Get the number of samples per slice
-    #[inline]
-    pub fn samples_per_slice(&self) -> usize {
-        self.samples_per_slice
-    }
-
-    /// Enable or disable the slicer
+    /// Switch the slicer on or off.
     ///
-    /// When enabling, the slicer enters a pending state and will activate
-    /// on the next beat boundary. This ensures slice boundaries align with beats.
-    pub fn set_enabled(&mut self, enabled: bool) {
-        if enabled && !self.enabled && !self.pending_enable {
-            // Don't enable immediately - wait for next beat boundary
-            self.pending_enable = true;
-            log::info!(
-                "slicer: PENDING (buffer_bars={}) - will activate on next beat",
-                self.buffer_bars
-            );
-        } else if !enabled {
-            self.enabled = false;
-            self.pending_enable = false;
-            self.buffer_cache_valid = false;
-            log::info!("slicer: DISABLED");
+    /// While playing, pass the heard position: the slicer then starts on the
+    /// next beat. With None it is active at once.
+    pub fn set_enabled(&mut self, enabled: bool, playing_at: Option<usize>) {
+        if enabled && !self.pattern.enabled {
+            let p = &self.pattern;
+            self.pattern.active_from = match playing_at {
+                Some(pos) if p.samples_per_beat > 0.0 && pos >= p.first_beat => {
+                    let beat = ((pos - p.first_beat) as f64 / p.samples_per_beat).floor() + 1.0;
+                    p.first_beat + (beat * p.samples_per_beat).round() as usize
+                }
+                _ => 0,
+            };
         }
-        // UI shows pending state as "active" so user gets feedback
-        self.atomics.active.store(enabled || self.pending_enable, Ordering::Relaxed);
+        self.pattern.enabled = enabled;
+        if !enabled {
+            self.pattern.one_shot = None;
+        }
+        self.atomics.active.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Start of the slicer while it waits for its first beat (0 = running)
+    pub fn active_from(&self) -> usize {
+        self.pattern.active_from
+    }
+
+    /// Stop waiting for the next beat
+    pub fn activate_now(&mut self) {
+        self.pattern.active_from = 0;
     }
 
     /// Set the buffer size in bars (1, 4, 8, or 16)
     pub fn set_buffer_bars(&mut self, bars: u32) {
-        self.buffer_bars = bars.clamp(1, 16);
-        // Invalidate cache when buffer size changes
-        self.buffer_cache_valid = false;
+        self.pattern.bars = bars.clamp(1, 16);
     }
 
     /// Get the current buffer size in bars
-    #[inline]
     pub fn buffer_bars(&self) -> u32 {
-        self.buffer_bars
-    }
-
-    /// Set the first beat sample position from track's beat grid
-    ///
-    /// This is used to align the slicer buffer to the track's beat grid
-    /// rather than assuming beats start at sample 0.
-    pub fn set_first_beat(&mut self, first_beat: usize) {
-        self.first_beat_sample = first_beat;
-        // Invalidate cache when grid changes
-        self.buffer_cache_valid = false;
+        self.pattern.bars
     }
 
     /// Reset the sequence to default order [0, 1, 2, ..., 15] at full velocity
     pub fn reset_queue(&mut self) {
-        log::debug!("slicer: sequence reset to sequential [0..15]");
-        self.sequence = StepSequence::sequential();
-        self.sync_atomics();
+        self.load_sequence(StepSequence::sequential());
     }
 
     /// Load a step sequence
-    ///
-    /// Replaces the entire sequence with the provided pattern.
     pub fn load_sequence(&mut self, sequence: StepSequence) {
-        log::debug!("slicer: loading sequence");
-        self.sequence = sequence;
-        self.sync_atomics();
+        self.pattern.steps = sequence.steps;
+        self.sync_queue();
     }
 
     /// Load from a simple slice array (legacy format, full velocity)
-    ///
-    /// Replaces the entire sequence with the provided 16-step pattern at full velocity.
     pub fn load_preset(&mut self, preset: [u8; 16]) {
-        log::debug!("slicer: loading preset {:?}", &preset[..]);
-        self.sequence = StepSequence::from_slice_array(&preset);
-        self.sync_atomics();
+        self.load_sequence(StepSequence::from_slice_array(&preset));
     }
 
-    /// Handle a button action from the UI
+    /// Shift + pad: put a slice into the slot that is heard now, and play it
+    /// from its beginning right away.
     ///
-    /// This is the unified API for slicer button presses. The UI just reports
-    /// which button was pressed and whether shift was held - all behavior
-    /// logic lives here.
-    ///
-    /// - **Normal press (no shift)**: Load preset pattern at button_idx
-    /// - **Shift+press**: Assign context-aware slice to current timing slot + preview
-    ///
-    /// Context-aware slice mapping:
-    /// - If playhead is in first half of buffer (slots 0-7): button N → slice N
-    /// - If playhead is in second half (slots 8-15): button N → slice N+8
-    pub fn handle_button_action(
-        &mut self,
-        button_idx: usize,
-        shift_held: bool,
-        current_pos: usize,
-        presets: &[[u8; 16]; 8],
-    ) {
-        if shift_held {
-            // Shift+button: Assign slice to current timing slot + one-shot preview
-            let current_slot = self.slice_for_position(current_pos) as usize;
-
-            // Context-aware slice mapping: first half uses 0-7, second half uses 8-15
-            let slice_idx = if current_slot < 8 {
-                button_idx.min(7)  // Clamp to valid slice index
-            } else {
-                (button_idx + 8).min(15)
-            };
-
-            log::debug!(
-                "slicer: shift+button {} -> assign slice {} to slot {} + preview",
-                button_idx, slice_idx, current_slot
-            );
-
-            // Trigger slice (assigns to current slot + one-shot preview)
-            self.trigger_slice(current_pos, slice_idx);
-        } else {
-            // Normal button press: Load preset pattern
-            if button_idx < 8 {
-                log::debug!("slicer: button {} -> load preset", button_idx);
-                self.load_preset(presets[button_idx]);
-            }
-        }
+    /// Pads 0-7 mean slices 0-7 in the first half of the window and slices
+    /// 8-15 in the second half.
+    pub fn trigger_pad(&mut self, position: usize, pad: usize) {
+        let Some(slot) = self.pattern.slot_at(position) else { return };
+        let slice = if slot.index < 8 { pad.min(7) } else { (pad + 8).min(15) } as u8;
+        self.pattern.one_shot = Some(OneShot {
+            start: position,
+            end: slot.end,
+            slice,
+            slot_start: slot.start,
+            previous: self.pattern.steps[slot.index],
+        });
+        self.pattern.steps[slot.index] = SliceStep::single(slice);
+        self.sync_queue();
     }
 
-    /// Set a specific slot in the sequence to a slice index (layer 0, full velocity)
-    ///
-    /// Directly sets a specific slot to a slice index.
-    /// Used by handle_button_action for shift+button slice assignment.
-    pub fn set_slot(&mut self, slot: usize, slice_idx: usize) {
-        if slot < SLICER_NUM_SLICES && slice_idx < SLICER_NUM_SLICES {
-            self.sequence.steps[slot] = SliceStep::single(slice_idx as u8);
-            log::debug!(
-                "slicer: set slot {} = slice {} -> queue={:?}",
-                slot, slice_idx,
-                self.sequence.to_slice_array()
-            );
-            self.sync_atomics();
-        }
-    }
-
-    /// Set a specific step with full control over layers and velocities
-    pub fn set_step(&mut self, slot: usize, step: SliceStep) {
-        if slot < SLICER_NUM_SLICES {
-            self.sequence.steps[slot] = step;
-            self.sync_atomics();
-        }
-    }
-
-    /// Set velocity for a specific layer of a step
-    pub fn set_step_velocity(&mut self, slot: usize, layer: usize, velocity: f32) {
-        if slot < SLICER_NUM_SLICES && layer < MAX_SLICE_LAYERS {
-            self.sequence.steps[slot].velocities[layer] = velocity.clamp(0.0, 1.0);
-            self.sync_atomics();
-        }
-    }
-
-    /// Set slice index for a specific layer of a step
-    pub fn set_step_slice(&mut self, slot: usize, layer: usize, slice_idx: u8) {
-        if slot < SLICER_NUM_SLICES && layer < MAX_SLICE_LAYERS {
-            self.sequence.steps[slot].slices[layer] = slice_idx;
-            self.sync_atomics();
-        }
-    }
-
-    /// Set a step as muted
-    pub fn set_step_muted(&mut self, slot: usize, muted: bool) {
-        if slot < SLICER_NUM_SLICES {
-            if muted {
-                self.sequence.steps[slot] = SliceStep::muted();
-            } else {
-                // Restore to sequential default if unmuting
-                self.sequence.steps[slot] = SliceStep::single(slot as u8);
-            }
-            self.sync_atomics();
-        }
-    }
-
-    /// Trigger a slice with one-shot playback from slice beginning
-    ///
-    /// Sets up a one-shot override that plays the triggered slice's content
-    /// from its beginning, without seeking the deck. The deck continues its
-    /// natural progression, and at the next slot boundary, normal queue
-    /// playback resumes (grid-locked).
-    ///
-    /// The queue is also updated so future loops play the triggered content
-    /// at this timing slot.
-    ///
-    /// Returns None (no seek needed - one-shot handles playback via remap).
-    pub fn trigger_slice(&mut self, current_pos: usize, slice_idx: usize) -> Option<usize> {
-        if slice_idx >= SLICER_NUM_SLICES || self.samples_per_slice == 0 {
-            return None;
-        }
-
-        // Calculate current timing slot and position within slot
-        let relative = current_pos.saturating_sub(self.buffer_start);
-        let current_slot = (relative / self.samples_per_slice).min(SLICER_NUM_SLICES - 1);
-        let pos_within_slot = relative % self.samples_per_slice;
-
-        // Set one-shot override for immediate playback from slice start
-        self.one_shot_content = Some(slice_idx as u8);
-        self.one_shot_slot = current_slot;
-        self.one_shot_start_offset = pos_within_slot;
-
-        // Also update queue for future loops
-        self.set_slot(current_slot, slice_idx);
-
-        log::debug!(
-            "slicer trigger: one-shot slice {} at slot {}, offset {} (start from beginning)",
-            slice_idx, current_slot, pos_within_slot
-        );
-
-        // Return None - don't seek the deck, one-shot handles it
-        None
-    }
-
-    /// Update the buffer window based on the current playhead position
-    ///
-    /// Called when the playhead might have crossed a buffer boundary.
-    /// The buffer window is aligned to the track's beat grid (using first_beat_sample).
-    fn update_buffer_window(&mut self, playhead: usize, samples_per_beat: f64, duration_samples: usize) {
-        if samples_per_beat <= 0.0 {
+    /// Update the display values and drop what lies in the past.
+    /// Call once per buffer with the heard position.
+    pub fn update(&mut self, position: usize) {
+        if !self.pattern.enabled {
             return;
         }
-
-        let samples_per_bar = (samples_per_beat * 4.0) as usize;
-        let buffer_length_bars = self.buffer_bars as usize;
-        let buffer_length_samples = samples_per_bar * buffer_length_bars;
-
-        if buffer_length_samples == 0 || samples_per_bar == 0 {
-            return;
+        if position >= self.pattern.active_from {
+            self.pattern.active_from = 0;
         }
-
-        // Check if playhead has crossed buffer boundary
-        let needs_update = playhead >= self.buffer_end
-            || playhead < self.buffer_start
-            || self.buffer_end == 0;
-
-        if needs_update {
-            // Calculate position relative to beat grid (not absolute sample 0)
-            let grid_relative = playhead.saturating_sub(self.first_beat_sample);
-
-            // Find which bar we're in relative to the grid
-            let current_bar = grid_relative / samples_per_bar;
-            let aligned_bar = (current_bar / buffer_length_bars) * buffer_length_bars;
-
-            // Buffer start is grid-aligned (add back first_beat offset)
-            self.buffer_start = self.first_beat_sample + (aligned_bar * samples_per_bar);
-            self.buffer_end = (self.buffer_start + buffer_length_samples).min(duration_samples);
-            self.samples_per_slice = if self.buffer_end > self.buffer_start {
-                (self.buffer_end - self.buffer_start) / SLICER_NUM_SLICES
-            } else {
-                0
-            };
-
-            // Invalidate cache - needs to be refilled
-            self.buffer_cache_valid = false;
-
-            log::debug!(
-                "slicer: buffer window updated: start={}, end={}, slice_size={} samples ({:.1}ms)",
-                self.buffer_start,
-                self.buffer_end,
-                self.samples_per_slice,
-                self.samples_per_slice as f64 / 48.0 // Approximate ms at 48kHz
-            );
-
-            // Sync atomics
-            self.atomics
-                .buffer_start
-                .store(self.buffer_start as u64, Ordering::Relaxed);
-            self.atomics
-                .buffer_end
-                .store(self.buffer_end as u64, Ordering::Relaxed);
+        if self.pattern.one_shot.is_some_and(|shot| !(shot.start..shot.end).contains(&position)) {
+            self.pattern.one_shot = None;
         }
-    }
-
-    /// Fill the buffer cache with samples from the track
-    fn fill_buffer_cache(&mut self, track_stem_data: &[StereoSample]) {
-        let buffer_length = self.buffer_end.saturating_sub(self.buffer_start);
-        if buffer_length == 0 || self.buffer_start >= track_stem_data.len() {
-            return;
-        }
-
-        let cache_end = (self.buffer_start + buffer_length).min(track_stem_data.len());
-        let actual_length = cache_end - self.buffer_start;
-
-        // Copy track data into cache
-        for i in 0..actual_length.min(self.buffer_cache.len()) {
-            self.buffer_cache[i] = track_stem_data[self.buffer_start + i];
-        }
-
-        // Fill remainder with silence if needed
-        for i in actual_length..buffer_length.min(self.buffer_cache.len()) {
-            self.buffer_cache[i] = StereoSample::silence();
-        }
-
-        self.buffer_cache_valid = true;
-
-        log::debug!(
-            "slicer: cache filled with {} samples from track (window: {}..{})",
-            actual_length,
-            self.buffer_start,
-            cache_end
-        );
-    }
-
-    /// Get the mixed sample at a position with layered playback, velocity, and release fade
-    ///
-    /// Mixes all active layers at the current timing slot, applying velocity to each.
-    /// Supports one-shot override for immediate slice triggering.
-    ///
-    /// **Release fade**: When the current step is audible and the next step is muted,
-    /// applies a linear fade out over the last 1/4 of the slice to avoid clicks.
-    ///
-    /// Returns None if the position is outside the slicer buffer window.
-    #[inline]
-    fn get_sample_at_position(&self, original_pos: usize) -> Option<StereoSample> {
-        if original_pos < self.buffer_start || original_pos >= self.buffer_end {
-            return None;
-        }
-
-        if self.samples_per_slice == 0 {
-            return None;
-        }
-
-        let relative = original_pos - self.buffer_start;
-        let timing_slot = (relative / self.samples_per_slice).min(SLICER_NUM_SLICES - 1);
-        let pos_within_slot = relative % self.samples_per_slice;
-
-        // Check for one-shot override
-        if let Some(content) = self.one_shot_content {
-            if timing_slot == self.one_shot_slot {
-                // One-shot active: play triggered content from beginning (full velocity, single layer)
-                let adjusted_pos = pos_within_slot.saturating_sub(self.one_shot_start_offset);
-                let cache_pos = (content as usize) * self.samples_per_slice + adjusted_pos;
-                return self.buffer_cache.get(cache_pos).copied();
-            }
-        }
-
-        // Normal sequence lookup - mix all layers with velocities
-        let step = &self.sequence.steps[timing_slot];
-
-        // Fast path: if step is completely muted, return silence
-        if step.is_muted() {
-            return Some(StereoSample::silence());
-        }
-
-        let mut result = StereoSample::silence();
-
-        for layer in 0..MAX_SLICE_LAYERS {
-            let slice_idx = step.slices[layer];
-            let velocity = step.velocities[layer];
-
-            // Skip muted or zero-velocity layers
-            if slice_idx == MUTED_SLICE || velocity <= 0.0 {
-                continue;
-            }
-
-            // Skip invalid slice indices
-            if slice_idx as usize >= SLICER_NUM_SLICES {
-                continue;
-            }
-
-            // Calculate cache position for this slice
-            let cache_pos = (slice_idx as usize) * self.samples_per_slice + pos_within_slot;
-
-            if let Some(sample) = self.buffer_cache.get(cache_pos) {
-                // Mix with velocity
-                result.left += sample.left * velocity;
-                result.right += sample.right * velocity;
-            }
-        }
-
-        // Apply release fade if next step is muted (to avoid clicks)
-        // Fade starts at 3/4 into the slice, ends at slice boundary
-        let fade_length = self.samples_per_slice / 4;
-        let fade_start = self.samples_per_slice - fade_length;
-
-        if pos_within_slot >= fade_start {
-            // Check if next step is muted
-            let next_slot = (timing_slot + 1) % SLICER_NUM_SLICES;
-            let next_step = &self.sequence.steps[next_slot];
-
-            if next_step.is_muted() {
-                // Apply linear fade out
-                let fade_pos = pos_within_slot - fade_start;
-                let fade = 1.0 - (fade_pos as f32 / fade_length as f32);
-                result.left *= fade;
-                result.right *= fade;
-            }
-        }
-
-        Some(result)
-    }
-
-    /// Legacy position remap (for UI indication and tests - returns layer 0 slice index)
-    #[allow(dead_code)]
-    #[inline]
-    fn remap_position(&self, original_pos: usize) -> usize {
-        if original_pos < self.buffer_start || original_pos >= self.buffer_end {
-            return original_pos;
-        }
-
-        if self.samples_per_slice == 0 {
-            return original_pos;
-        }
-
-        let relative = original_pos - self.buffer_start;
-        let timing_slot = (relative / self.samples_per_slice).min(SLICER_NUM_SLICES - 1);
-        let pos_within_slot = relative % self.samples_per_slice;
-
-        // Check for one-shot override
-        if let Some(content) = self.one_shot_content {
-            if timing_slot == self.one_shot_slot {
-                let adjusted_pos = pos_within_slot.saturating_sub(self.one_shot_start_offset);
-                return (content as usize) * self.samples_per_slice + adjusted_pos;
-            }
-        }
-
-        // Return layer 0 position (for backwards compat with tests)
-        let step = &self.sequence.steps[timing_slot];
-        let remapped_slice_idx = step.slices[0] as usize;
-
-        if remapped_slice_idx >= SLICER_NUM_SLICES {
-            return timing_slot * self.samples_per_slice + pos_within_slot;
-        }
-
-        remapped_slice_idx * self.samples_per_slice + pos_within_slot
-    }
-
-    /// Calculate which slice index corresponds to a position
-    #[inline]
-    fn slice_for_position(&self, position: usize) -> u8 {
-        if position < self.buffer_start || position >= self.buffer_end || self.samples_per_slice == 0 {
-            return 0;
-        }
-
-        let relative = position - self.buffer_start;
-        ((relative / self.samples_per_slice).min(SLICER_NUM_SLICES - 1)) as u8
-    }
-
-    /// Process audio through the slicer
-    ///
-    /// This modifies the input buffer in-place, remapping samples through the queue.
-    /// The track_stem_data is used to fill the buffer cache when needed.
-    pub fn process(
-        &mut self,
-        buffer: &mut StereoBuffer,
-        playhead: usize,
-        samples_per_beat: f64,
-        track_stem_data: &[StereoSample],
-        duration_samples: usize,
-    ) {
-        // Handle pending activation - wait for beat boundary
-        if self.pending_enable && samples_per_beat > 0.0 {
-            let grid_relative = playhead.saturating_sub(self.first_beat_sample);
-            let current_beat = (grid_relative as f64 / samples_per_beat) as usize;
-
-            if current_beat != self.last_beat_index {
-                // Beat boundary crossed - activate now
-                self.enabled = true;
-                self.pending_enable = false;
-                // Sync active state to atomics for UI overlay
-                self.atomics.active.store(true, Ordering::Relaxed);
-                log::info!("slicer: ACTIVATED at beat {} boundary", current_beat);
-            }
-            self.last_beat_index = current_beat;
-        }
-
-        // Also track beat index when active (for consistent state)
-        if self.enabled && samples_per_beat > 0.0 {
-            let grid_relative = playhead.saturating_sub(self.first_beat_sample);
-            self.last_beat_index = (grid_relative as f64 / samples_per_beat) as usize;
-        }
-
-        if !self.enabled {
-            return;
-        }
-
-        // Update buffer window if playhead crossed boundary
-        self.update_buffer_window(playhead, samples_per_beat, duration_samples);
-
-        // Fill cache if invalid
-        if !self.buffer_cache_valid {
-            self.fill_buffer_cache(track_stem_data);
-        }
-
-        // Check if we're within the slicer buffer window
-        let buffer_len = buffer.len();
-        if buffer_len == 0 || self.samples_per_slice == 0 {
-            return;
-        }
-
-        // Determine if any part of this buffer is within the slicer window
-        let buffer_end_pos = playhead + buffer_len;
-        if buffer_end_pos <= self.buffer_start || playhead >= self.buffer_end {
-            // Entirely outside slicer window, pass through unchanged
-            return;
-        }
-
-        // Process each sample through layered mixing with velocities
-        // No crossfade - slicer creates intentional rhythmic chops (like Serato/Traktor)
-        let buffer_slice = buffer.as_mut_slice();
-        for (i, sample) in buffer_slice.iter_mut().enumerate() {
-            let original_pos = playhead + i;
-
-            // Get mixed sample (layers + velocities) for positions within slicer window
-            if let Some(mixed) = self.get_sample_at_position(original_pos) {
-                *sample = mixed;
-            }
-            // Positions outside the window keep their original samples (already in buffer)
-        }
-
-        // Update current slice indicator for UI - store which slice CONTENT is playing
-        let timing_slice = self.slice_for_position(playhead);
-
-        // Clear one-shot if we've moved to a different slot
-        if self.one_shot_content.is_some() {
-            let timing_slot = timing_slice as usize;
-            if timing_slot != self.one_shot_slot {
-                log::debug!(
-                    "slicer: one-shot cleared (slot {} -> {})",
-                    self.one_shot_slot, timing_slot
-                );
-                self.one_shot_content = None;
-            }
-        }
-
-        // Determine content slice - use one-shot if active, otherwise sequence (layer 0)
-        let content_slice = if let Some(content) = self.one_shot_content {
-            content
-        } else {
-            self.sequence.steps[timing_slice as usize].slices[0]
+        let Some(slot) = self.pattern.slot_at(position) else { return };
+        let slice = match self.pattern.one_shot {
+            Some(shot) => shot.slice,
+            None => self.pattern.steps[slot.index].slices[0],
         };
-
-        let prev_content = self.atomics.current_slice.load(Ordering::Relaxed);
-        self.atomics
-            .current_slice
-            .store(content_slice, Ordering::Relaxed);
-
-        // Log when content slice changes
-        if content_slice != prev_content {
-            log::debug!(
-                "slicer: position {} -> playing slice {} content (pos={})",
-                timing_slice,
-                content_slice,
-                playhead
-            );
-        }
-
-        self.last_playhead = playhead;
+        let window_end = slot.window + self.pattern.window_len();
+        self.atomics.current_slice.store(slice, Ordering::Relaxed);
+        self.atomics.buffer_start.store(slot.window.round() as u64, Ordering::Relaxed);
+        self.atomics.buffer_end.store(window_end.round() as u64, Ordering::Relaxed);
     }
 
-    /// Sync internal state to atomics
-    fn sync_atomics(&self) {
-        self.atomics.active.store(self.enabled, Ordering::Relaxed);
-        self.atomics
-            .buffer_start
-            .store(self.buffer_start as u64, Ordering::Relaxed);
-        self.atomics
-            .buffer_end
-            .store(self.buffer_end as u64, Ordering::Relaxed);
-        // Pack layer 0 slice indices for atomics (UI compatibility)
-        let slice_array = self.sequence.to_slice_array();
-        let (low, high) = SlicerAtomics::pack_queue(&slice_array);
+    fn sync_queue(&self) {
+        let (low, high) = SlicerAtomics::pack_queue(&self.sequence().to_slice_array());
         self.atomics.queue_low.store(low, Ordering::Relaxed);
         self.atomics.queue_high.store(high, Ordering::Relaxed);
     }
 
     /// Get the current sequence
-    pub fn sequence(&self) -> &StepSequence {
-        &self.sequence
+    pub fn sequence(&self) -> StepSequence {
+        StepSequence { steps: self.pattern.steps }
     }
 }
 
@@ -981,227 +644,141 @@ impl Default for SlicerState {
 mod tests {
     use super::*;
 
+    /// Every sample carries its own position
+    fn ramp(len: usize) -> Vec<StereoSample> {
+        (0..len).map(|i| StereoSample::new(i as f32, -(i as f32))).collect()
+    }
+
+    /// 1 bar window, 16 slices of 1000 samples
+    fn slicer(first_beat: usize) -> SlicerState {
+        let mut s = SlicerState::new();
+        s.set_buffer_bars(1);
+        s.set_grid(first_beat, 4000.0);
+        s.set_enabled(true, None);
+        s
+    }
+
+    fn at(s: &SlicerState, source: &[StereoSample], pos: usize) -> f32 {
+        let mut out = [StereoSample::silence()];
+        s.pattern().read(source, pos, &mut out);
+        out[0].left
+    }
+
     #[test]
-    fn test_queue_packing() {
-        let queue = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+    fn queue_packing_round_trips() {
+        let queue = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
         let (low, high) = SlicerAtomics::pack_queue(&queue);
-        let unpacked = SlicerAtomics::unpack_queue(low, high);
-        assert_eq!(queue, unpacked);
-
-        let queue2 = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
-        let (low2, high2) = SlicerAtomics::pack_queue(&queue2);
-        let unpacked2 = SlicerAtomics::unpack_queue(low2, high2);
-        assert_eq!(queue2, unpacked2);
+        assert_eq!(queue, SlicerAtomics::unpack_queue(low, high));
     }
 
     #[test]
-    fn test_load_preset() {
-        let mut slicer = SlicerState::new();
-
-        // Initial sequence: [0..15] at full velocity
-        let slice_array = slicer.sequence().to_slice_array();
-        assert_eq!(slice_array, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
-
-        // Load a preset pattern
-        let preset = [0, 0, 2, 2, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14, 14];
-        slicer.load_preset(preset);
-        assert_eq!(slicer.sequence().to_slice_array(), preset);
+    fn steps_know_when_they_are_muted() {
+        assert!(SliceStep::muted().is_muted());
+        assert!(SliceStep::with_velocity(3, 0.0).is_muted());
+        assert!(!SliceStep::with_velocity(3, 0.3).is_muted());
     }
 
     #[test]
-    fn test_set_slot() {
-        let mut slicer = SlicerState::new();
-
-        // Set specific slots
-        slicer.set_slot(0, 5);
-        slicer.set_slot(3, 7);
-        assert_eq!(slicer.sequence().steps[0].slices[0], 5);
-        assert_eq!(slicer.sequence().steps[3].slices[0], 7);
-        // Other slots unchanged
-        assert_eq!(slicer.sequence().steps[1].slices[0], 1);
+    fn sequential_order_changes_nothing() {
+        let source = ramp(40_000);
+        let s = slicer(500);
+        let mut out = vec![StereoSample::silence(); 39_000];
+        s.pattern().read(&source, 0, &mut out);
+        assert_eq!(out, source[..39_000]);
     }
 
     #[test]
-    fn test_reset_queue() {
-        let mut slicer = SlicerState::new();
-
-        // Modify the sequence
-        slicer.load_preset([15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
-
-        slicer.reset_queue();
-        assert_eq!(
-            slicer.sequence().to_slice_array(),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
-        );
+    fn slots_play_the_assigned_slices_in_every_window() {
+        let source = ramp(64_000);
+        let mut s = slicer(0);
+        s.load_preset([1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+        assert_eq!(at(&s, &source, 0), 1000.0);
+        assert_eq!(at(&s, &source, 999), 1999.0);
+        assert_eq!(at(&s, &source, 1500), 500.0);
+        assert_eq!(at(&s, &source, 16_250), 17_250.0);
     }
 
     #[test]
-    fn test_remap_position() {
-        let mut slicer = SlicerState::new();
-        slicer.buffer_start = 0;
-        slicer.buffer_end = 16000; // 16000 samples = 16 slices of 1000 samples each
-        slicer.samples_per_slice = 1000;
-        slicer.enabled = true;
-
-        // Default sequence [0..15] - no remapping
-        assert_eq!(slicer.remap_position(0), 0);
-        assert_eq!(slicer.remap_position(500), 500);
-        assert_eq!(slicer.remap_position(1000), 1000);
-
-        // Swap sequence: slot 0 plays slice 1's content, slot 1 plays slice 0's content
-        slicer.load_preset([1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
-
-        // Position 0-999 (timing slot 0) should now play from slice 1 (1000-1999)
-        assert_eq!(slicer.remap_position(0), 1000);
-        assert_eq!(slicer.remap_position(500), 1500);
-        assert_eq!(slicer.remap_position(999), 1999);
-
-        // Position 1000-1999 (timing slot 1) should now play from slice 0 (0-999)
-        assert_eq!(slicer.remap_position(1000), 0);
-        assert_eq!(slicer.remap_position(1500), 500);
+    fn layers_mix_with_their_velocities() {
+        let source = ramp(20_000);
+        let mut s = slicer(0);
+        let mut seq = StepSequence::sequential();
+        seq.steps[0] = SliceStep { slices: [2, 4], velocities: [0.5, 0.25] };
+        s.load_sequence(seq);
+        assert_eq!(at(&s, &source, 100), 2100.0 * 0.5 + 4100.0 * 0.25);
     }
 
     #[test]
-    fn test_slice_for_position() {
-        let mut slicer = SlicerState::new();
-        slicer.buffer_start = 0;
-        slicer.buffer_end = 16000;
-        slicer.samples_per_slice = 1000;
-        slicer.enabled = true;
-
-        assert_eq!(slicer.slice_for_position(0), 0);
-        assert_eq!(slicer.slice_for_position(999), 0);
-        assert_eq!(slicer.slice_for_position(1000), 1);
-        assert_eq!(slicer.slice_for_position(7000), 7);
-        assert_eq!(slicer.slice_for_position(15000), 15);
-        assert_eq!(slicer.slice_for_position(15999), 15);
+    fn fades_out_before_a_muted_step() {
+        let source = vec![StereoSample::new(1.0, 1.0); 20_000];
+        let mut s = slicer(0);
+        let mut seq = StepSequence::sequential();
+        seq.steps[1] = SliceStep::muted();
+        s.load_sequence(seq);
+        assert_eq!(at(&s, &source, 700), 1.0);
+        assert!((at(&s, &source, 875) - 0.5).abs() < 0.01);
+        assert!(at(&s, &source, 999) < 0.01);
+        assert_eq!(at(&s, &source, 1500), 0.0);
     }
 
     #[test]
-    fn test_slice_step_muted() {
-        let muted = SliceStep::muted();
-        assert!(muted.is_muted());
-
-        let audible = SliceStep::single(5);
-        assert!(!audible.is_muted());
-
-        let ghost = SliceStep::with_velocity(3, 0.3);
-        assert!(!ghost.is_muted());
-
-        // Zero velocity is effectively muted
-        let zero_vel = SliceStep::with_velocity(3, 0.0);
-        assert!(zero_vel.is_muted());
+    fn waits_for_the_next_beat_while_playing() {
+        let source = ramp(64_000);
+        let mut s = slicer(0);
+        s.set_enabled(false, None);
+        s.load_preset([5; 16]);
+        s.set_enabled(true, Some(4_100));
+        assert_eq!(at(&s, &source, 7_999), 7_999.0);
+        assert_eq!(at(&s, &source, 8_000), 5_000.0);
+        // Once heard, jumping back stays sliced
+        s.update(8_000);
+        assert_eq!(at(&s, &source, 7_999), 5_999.0);
     }
 
     #[test]
-    fn test_step_sequence_from_slice_array() {
-        let slices = [0, 0, 2, 2, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14, 14];
-        let seq = StepSequence::from_slice_array(&slices);
+    fn pad_plays_from_the_start_of_its_slice_until_the_slot_ends() {
+        let source = ramp(64_000);
+        let mut s = slicer(0);
+        s.trigger_pad(2_300, 6);
+        assert_eq!(at(&s, &source, 2_299), 2_299.0);
+        assert_eq!(at(&s, &source, 2_300), 6_000.0);
+        assert_eq!(at(&s, &source, 2_999), 6_699.0);
+        assert_eq!(at(&s, &source, 3_000), 3_000.0);
+        // The next round plays the whole slice in that slot
+        s.update(3_000);
+        assert_eq!(at(&s, &source, 18_300), 22_300.0);
+        // Second half of the window: pads mean slices 8-15
+        s.trigger_pad(9_500, 0);
+        assert_eq!(at(&s, &source, 9_500), 8_000.0);
+    }
 
-        // Check that slices are preserved in layer 0
-        assert_eq!(seq.to_slice_array(), slices);
-
-        // Check that velocities are 1.0 (full)
-        for step in &seq.steps {
-            assert_eq!(step.velocities[0], 1.0);
+    #[test]
+    fn reading_twice_and_in_any_block_size_gives_the_same() {
+        let source = ramp(64_000);
+        let mut s = slicer(333);
+        s.set_grid(333, 4000.4);
+        s.load_preset([3, 3, 1, 9, 4, 15, 6, 0, 8, 2, 10, 11, 5, 13, 14, 7]);
+        s.trigger_pad(20_100, 2);
+        let mut whole = vec![StereoSample::silence(); 50_000];
+        s.pattern().read(&source, 0, &mut whole);
+        let mut parts = vec![StereoSample::silence(); 50_000];
+        for (i, block) in parts.chunks_mut(37).enumerate() {
+            s.pattern().read(&source, i * 37, block);
         }
+        assert_eq!(whole, parts);
     }
 
     #[test]
-    fn test_layered_playback_mixing() {
-        let mut slicer = SlicerState::new();
-        slicer.buffer_start = 0;
-        slicer.buffer_end = 16000;
-        slicer.samples_per_slice = 1000;
-        slicer.enabled = true;
-
-        // Fill cache with test data: each slice has a distinct value
-        for i in 0..16 {
-            let value = (i + 1) as f32 * 0.1; // 0.1, 0.2, 0.3, etc.
-            for j in 0..1000 {
-                let cache_idx = i * 1000 + j;
-                if cache_idx < slicer.buffer_cache.len() {
-                    slicer.buffer_cache[cache_idx] = StereoSample { left: value, right: value };
-                }
-            }
+    fn windows_stay_on_the_beat_grid() {
+        // 174 BPM: 16551.72 samples per beat
+        let spb = 48_000.0 * 60.0 / 174.0;
+        let mut s = SlicerState::new();
+        s.set_buffer_bars(4);
+        s.set_grid(1000, spb);
+        for bar in [4_usize, 100, 200, 400] {
+            let beat = 1000.0 + (bar * 4) as f64 * spb;
+            let slot = s.pattern().slot_at(beat.round() as usize).unwrap();
+            assert_eq!((slot.index, slot.start), (0, beat.round() as usize), "bar {bar}");
         }
-        slicer.buffer_cache_valid = true;
-
-        // Test single layer at full velocity
-        slicer.sequence.steps[0] = SliceStep::single(0); // Slice 0 = value 0.1
-        let sample = slicer.get_sample_at_position(0).unwrap();
-        assert!((sample.left - 0.1).abs() < 0.001);
-
-        // Test single layer at half velocity
-        slicer.sequence.steps[0] = SliceStep::with_velocity(0, 0.5); // Slice 0 at 50%
-        let sample = slicer.get_sample_at_position(0).unwrap();
-        assert!((sample.left - 0.05).abs() < 0.001); // 0.1 * 0.5 = 0.05
-
-        // Test two layers mixed
-        slicer.sequence.steps[0] = SliceStep {
-            slices: [0, 1],      // Slice 0 (0.1) + Slice 1 (0.2)
-            velocities: [1.0, 1.0],
-        };
-        let sample = slicer.get_sample_at_position(0).unwrap();
-        assert!((sample.left - 0.3).abs() < 0.001); // 0.1 + 0.2 = 0.3
-
-        // Test two layers with different velocities
-        slicer.sequence.steps[0] = SliceStep {
-            slices: [2, 3],      // Slice 2 (0.3) + Slice 3 (0.4)
-            velocities: [0.5, 0.25],
-        };
-        let sample = slicer.get_sample_at_position(0).unwrap();
-        // 0.3 * 0.5 + 0.4 * 0.25 = 0.15 + 0.1 = 0.25
-        assert!((sample.left - 0.25).abs() < 0.001);
-
-        // Test muted step returns silence
-        slicer.sequence.steps[1] = SliceStep::muted();
-        let sample = slicer.get_sample_at_position(1000).unwrap(); // Position in slot 1
-        assert_eq!(sample.left, 0.0);
-        assert_eq!(sample.right, 0.0);
-    }
-
-    #[test]
-    fn test_release_fade_before_muted() {
-        let mut slicer = SlicerState::new();
-        slicer.buffer_start = 0;
-        slicer.buffer_end = 16000;
-        slicer.samples_per_slice = 1000;
-        slicer.enabled = true;
-
-        // Fill cache: slice 0 has constant value 1.0
-        for i in 0..1000 {
-            slicer.buffer_cache[i] = StereoSample { left: 1.0, right: 1.0 };
-        }
-        slicer.buffer_cache_valid = true;
-
-        // Set slot 0 = audible (slice 0), slot 1 = muted
-        slicer.sequence.steps[0] = SliceStep::single(0);
-        slicer.sequence.steps[1] = SliceStep::muted();
-
-        // Fade region: last 1/4 of slice (samples 750-999)
-        // Fade length = 1000 / 4 = 250 samples
-        // Fade start = 1000 - 250 = 750
-
-        // Before fade region (sample 500) - full amplitude
-        let sample = slicer.get_sample_at_position(500).unwrap();
-        assert!((sample.left - 1.0).abs() < 0.001);
-
-        // At fade start (sample 750) - still full (fade = 1.0 - 0/250 = 1.0)
-        let sample = slicer.get_sample_at_position(750).unwrap();
-        assert!((sample.left - 1.0).abs() < 0.01);
-
-        // Middle of fade (sample 875) - half amplitude (fade = 1.0 - 125/250 = 0.5)
-        let sample = slicer.get_sample_at_position(875).unwrap();
-        assert!((sample.left - 0.5).abs() < 0.01);
-
-        // End of fade (sample 999) - near zero (fade = 1.0 - 249/250 ≈ 0.004)
-        let sample = slicer.get_sample_at_position(999).unwrap();
-        assert!(sample.left < 0.01);
-
-        // No fade when next slot is NOT muted
-        slicer.sequence.steps[1] = SliceStep::single(1);
-        let sample = slicer.get_sample_at_position(875).unwrap();
-        assert!((sample.left - 1.0).abs() < 0.001); // Full amplitude, no fade
     }
 }

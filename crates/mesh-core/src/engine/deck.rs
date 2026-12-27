@@ -3,17 +3,19 @@
 use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
-use rayon::prelude::*;
-
 use crate::audio_file::{LoadedTrack, StemBuffers};
 use basedrop::Shared;
 use crate::effect::{Effect, MultibandHost};
 use crate::types::{
-    DeckId, PlayState, Stem, StereoBuffer, StereoSample, TransportPosition,
+    DeckId, PlayState, Stem, StereoBuffer, TransportPosition,
     NUM_STEMS, SAMPLE_RATE,
 };
 
-use super::{LatencyCompensator, LinkedStemAtomics, StemLink, MAX_BUFFER_SIZE};
+use super::fx_chain::FxChain;
+use super::head_filler::{FilledHead, HeadFiller, Moment};
+use super::playback::{rise, Playback, Speed};
+use super::timeline::{LinkedSource, Timeline};
+use super::{LinkedStemAtomics, StemLink, MAX_BUFFER_SIZE};
 
 /// Process-wide epoch for timestamp-based playhead interpolation.
 /// Both audio thread and UI thread measure time relative to this instant,
@@ -30,6 +32,9 @@ pub const HOT_CUE_SLOTS: usize = 8;
 const STEM_FADE_SAMPLES: f32 = SAMPLE_RATE as f32 * 0.050;
 /// Per-sample gain step for the stem mute fade (≈ 0.000417 at 48kHz/50ms).
 const STEM_FADE_STEP: f32 = 1.0 / STEM_FADE_SAMPLES;
+
+/// Fade at the start and end of a scratch (5 ms)
+const SCRATCH_FADE: usize = 240;
 
 /// Loop lengths available in beats (1/8 beat to 64 bars = 256 beats)
 pub const LOOP_LENGTHS: [f64; 12] = [0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0];
@@ -349,16 +354,14 @@ impl LoopState {
 /// passthrough mode). Effects are added INTO the bands of the multiband container,
 /// not alongside it.
 pub struct StemState {
-    /// Multiband effect container for this stem
-    ///
-    /// Always present. Defaults to single-band mode (passthrough).
-    /// User can expand to multiple bands and add effects per band.
-    pub multiband: MultibandHost,
+    /// Effects of this stem. They play out when the input stops.
+    fx: FxChain,
     /// Whether this stem is muted (the *intent* — changes instantly on toggle)
     pub muted: bool,
     /// Whether this stem is soloed
     pub soloed: bool,
-    /// Current fade gain applied to this stem's output (0.0 = silent, 1.0 = full).
+    /// Current fade gain on the input of the effects (0.0 = silent, 1.0 = full).
+    /// Echoes and reverbs of a muted stem play out.
     ///
     /// Updated per-sample in the process loop toward the target derived from
     /// `muted` and solo state. Never set directly from outside — callers just
@@ -377,12 +380,53 @@ impl StemState {
     pub fn new() -> Self {
         Self {
             // Use MAX_BUFFER_SIZE for consistency with deck stem buffers
-            multiband: MultibandHost::new(super::MAX_BUFFER_SIZE),
+            fx: FxChain::new(super::MAX_BUFFER_SIZE),
             muted: false,
             soloed: false,
             fade_gain: 1.0, // Start fully audible
         }
     }
+
+    /// The effect container of this stem. Defaults to one band without effects.
+    pub fn multiband(&self) -> &MultibandHost {
+        self.fx.host()
+    }
+
+    /// Whether the effects still sound without input
+    pub fn is_ringing(&self) -> bool {
+        self.fx.is_ringing()
+    }
+
+    /// Fade to `target` (mute/solo) and run the effects.
+    ///
+    /// `playing` is false when the deck puts out nothing at all.
+    pub(crate) fn process(&mut self, buffer: &mut StereoBuffer, target: f32, playing: bool) {
+        if !playing {
+            // Nothing to fade, be ready for the next start
+            self.fade_gain = target;
+        }
+        let has_input = playing && (self.fade_gain > 0.0 || target > 0.0);
+        if playing && !has_input {
+            buffer.fill_silence();
+        } else if self.fade_gain != target {
+            let step = if target > self.fade_gain { STEM_FADE_STEP } else { -STEM_FADE_STEP };
+            let mut gain = self.fade_gain;
+            for sample in buffer.iter_mut() {
+                gain = if (target - gain).abs() <= STEM_FADE_STEP { target } else { gain + step };
+                *sample = sample.scale(gain);
+            }
+            self.fade_gain = gain;
+        }
+        self.fx.process(buffer, has_input);
+    }
+}
+
+/// One stem of one deck, ready for its effects
+pub(crate) struct StemJob<'a> {
+    pub state: &'a mut StemState,
+    pub buffer: &'a mut StereoBuffer,
+    pub target: f32,
+    pub playing: bool,
 }
 
 /// A single deck in the DJ player
@@ -395,7 +439,7 @@ pub struct Deck {
     id: DeckId,
     /// Currently loaded track (None if empty)
     track: Option<LoadedTrack>,
-    /// Current playhead position in samples
+    /// Position that is heard now, in track samples
     position: usize,
     /// Current playback state
     state: PlayState,
@@ -424,16 +468,12 @@ pub struct Deck {
     /// The UI can read these atomics without acquiring the engine mutex
     atomics: Arc<DeckAtomics>,
     /// Pre-allocated buffers for parallel stem processing (real-time safe)
-    /// One buffer per stem enables parallel processing with Rayon
     /// Capacity is MAX_BUFFER_SIZE to handle any audio buffer size
     stem_buffers: [StereoBuffer; NUM_STEMS],
-    /// Accumulated fractional samples for time stretch accuracy
-    ///
-    /// When time stretching, the ideal number of samples to read is often
-    /// fractional (e.g., 254.54). Rounding each frame loses the remainder,
-    /// causing cumulative drift (~1 second over 10 minutes). Instead, we
-    /// accumulate the fractional part and let it "catch up" over time.
-    fractional_position: f64,
+    /// Heads, stretchers and crossfades
+    playback: Playback,
+    /// Whether the deck puts out track audio in the current buffer
+    playing_audio: bool,
     /// Key match enabled - when true, deck transposes to match master key
     key_match_enabled: bool,
     /// Current transposition in semitones (0 if disabled or compatible)
@@ -455,7 +495,7 @@ pub struct Deck {
     ///
     /// Calculated from track's measured LUFS and configured target LUFS.
     /// 1.0 = unity (no compensation), <1.0 = cut, >1.0 = boost.
-    /// Applied after stem summing but before time stretching.
+    /// Applied after the effects, when the stems are summed.
     lufs_gain: f32,
 
     /// Host track's measured LUFS (from WAV file bext chunk)
@@ -466,6 +506,10 @@ pub struct Deck {
     scratch: super::scratch::ScratchState,
     /// Play state before scratch started (to restore on scratch end)
     scratch_previous_state: PlayState,
+    /// Frames since the scratch started (fade in)
+    scratch_frames: usize,
+    /// After a scratch: position, speed and frames of its fade-out so far
+    scratch_tail: Option<(f64, f64, usize)>,
 }
 
 impl Deck {
@@ -488,7 +532,8 @@ impl Deck {
             slip_position: None,
             atomics: Arc::new(DeckAtomics::new()),
             stem_buffers: std::array::from_fn(|_| StereoBuffer::silence(MAX_BUFFER_SIZE)),
-            fractional_position: 0.0,
+            playback: Playback::new(id.0),
+            playing_audio: false,
             key_match_enabled: false,
             current_transpose: 0,
             track_key: None,
@@ -500,6 +545,8 @@ impl Deck {
             host_lufs: None,
             scratch: super::scratch::ScratchState::new(),
             scratch_previous_state: PlayState::Stopped,
+            scratch_frames: 0,
+            scratch_tail: None,
         }
     }
 
@@ -601,11 +648,15 @@ impl Deck {
     /// Operations: Only assignments and atomic stores
     /// Allocations: None
     ///
-    /// Note: Effect chain reset is deferred - it will happen on the next audio
-    /// frame. This is inaudible (<0.1ms of stale effects).
+    /// The effects are not reset: echoes of the old track play out.
     pub fn apply_prepared_track(&mut self, prepared: PreparedTrack) {
         // Preserve the user's loop length preference
         let length_index = self.loop_state.length_index;
+
+        // What still sounds of the old track fades out. Its effects play out.
+        self.playback.clear();
+        self.scratch.end();
+        self.scratch_tail = None;
 
         // All these are moves/copies, no allocations
         self.track = Some(prepared.track);
@@ -619,12 +670,12 @@ impl Deck {
         };
         self.scratch_offset = 0.0;
         self.hot_cue_preview_return = None;
-        self.fractional_position = 0.0; // Reset stretch accumulator
 
         // Update slicer grid alignment and reset queue for new track
         let first_beat = prepared.first_beat;
+        let samples_per_beat = self.samples_per_beat();
         for slicer in &mut self.slicer_states {
-            slicer.set_first_beat(first_beat);
+            slicer.set_grid(first_beat, samples_per_beat);
             slicer.reset_queue();
         }
 
@@ -649,16 +700,6 @@ impl Deck {
         self.sync_state_atomic();
         self.sync_cue_atomic();
         self.sync_loop_atomic();
-
-        // Note: Effect chain reset is NOT done here to minimize mutex hold time.
-        // The chains will be reset on next frame or can be done after releasing mutex.
-    }
-
-    /// Reset all multiband containers (call after releasing mutex if needed)
-    pub fn reset_multiband_containers(&mut self) {
-        for stem in &mut self.stems {
-            stem.multiband.reset();
-        }
     }
 
     /// Reset playback state for a new track
@@ -680,7 +721,7 @@ impl Deck {
 
         // Disable all slicers
         for slicer in &mut self.slicer_states {
-            slicer.set_enabled(false);
+            slicer.set_enabled(false, None);
         }
 
         // Reset key matching
@@ -696,6 +737,9 @@ impl Deck {
 
     /// Unload the current track
     pub fn unload_track(&mut self) {
+        self.playback.clear();
+        self.scratch.end();
+        self.scratch_tail = None;
         self.track = None;
         self.position = 0;
         self.state = PlayState::Stopped;
@@ -730,6 +774,10 @@ impl Deck {
             track.stems = new_stems;
             track.duration_samples = new_duration;
             track.duration_seconds = new_duration as f64 / SAMPLE_RATE as f64;
+            // A waiting deck has read the parts that were not loaded yet
+            if !self.playback.is_sounding() {
+                self.playback.content_changed();
+            }
         }
     }
 
@@ -859,6 +907,35 @@ impl Deck {
             track.metadata.beat_grid.first_beat_sample = beats.first().copied();
             track.metadata.beat_grid.beats = beats;
         }
+        if let Some(track) = &self.track {
+            let first_beat = track.metadata.beat_grid.first_beat_sample.unwrap_or(0) as usize;
+            let samples_per_beat = track.samples_per_beat();
+            for slicer in &mut self.slicer_states {
+                slicer.set_grid(first_beat, samples_per_beat);
+            }
+            self.slicer_changed();
+        }
+    }
+
+    /// Set the position. Every jump goes through here: the playback prepares
+    /// the new place and crossfades to it.
+    fn jump(&mut self, position: usize) {
+        if position != self.position {
+            self.position = position;
+            self.playback.moved();
+        }
+        self.sync_position_atomic();
+    }
+
+    /// The sliced audio is different from now on
+    fn slicer_changed(&mut self) {
+        self.playback.content_changed();
+    }
+
+    /// The deck starts together with another deck and must stay in time with
+    /// it, also while the start is being prepared.
+    pub fn keep_time(&mut self) {
+        self.playback.keep_time();
     }
 
     // --- Playback controls ---
@@ -866,6 +943,9 @@ impl Deck {
     /// Start/resume playback
     pub fn play(&mut self) {
         if self.track.is_some() {
+            if self.state == PlayState::Stopped {
+                self.playback.starting();
+            }
             self.state = PlayState::Playing;
             self.sync_state_atomic();
         }
@@ -903,13 +983,13 @@ impl Deck {
         match self.state {
             PlayState::Playing => {
                 // Jump to cue point and stop
-                self.position = self.cue_point;
+                self.jump(self.cue_point);
                 self.state = PlayState::Stopped;
-                self.sync_position_atomic();
                 self.sync_state_atomic();
             }
             PlayState::Stopped => {
                 // Set cue to current position and start previewing
+                self.playback.starting();
                 self.cue_point = self.position;
                 self.state = PlayState::Cueing;
                 self.sync_cue_atomic();
@@ -925,9 +1005,8 @@ impl Deck {
     pub fn cue_release(&mut self) {
         if self.state == PlayState::Cueing {
             // Return to cue point and stop
-            self.position = self.cue_point;
+            self.jump(self.cue_point);
             self.state = PlayState::Stopped;
-            self.sync_position_atomic();
             self.sync_state_atomic();
         }
     }
@@ -955,9 +1034,7 @@ impl Deck {
     /// Jump to a specific sample position
     pub fn seek(&mut self, position: usize) {
         if let Some(track) = &self.track {
-            self.position = position.min(track.duration_samples.saturating_sub(1));
-            self.fractional_position = 0.0; // Reset stretch accumulator on seek
-            self.sync_position_atomic();
+            self.jump(position.min(track.duration_samples.saturating_sub(1)));
         }
     }
 
@@ -976,6 +1053,8 @@ impl Deck {
         }
         self.scratch_previous_state = self.state;
         self.scratch.start(self.position);
+        self.scratch_frames = 0;
+        self.scratch_tail = None;
         // Enter a playing-like state so audio callback runs
         self.state = PlayState::Playing;
         self.sync_state_atomic();
@@ -1008,8 +1087,11 @@ impl Deck {
         if !self.scratch.active {
             return;
         }
+        let (position, speed) = self.scratch.movement();
+        self.scratch_tail = (speed != 0.0).then_some((position, speed, 0));
         self.scratch.end();
         self.state = self.scratch_previous_state;
+        self.playback.moved();
         self.sync_state_atomic();
     }
 
@@ -1111,8 +1193,6 @@ impl Deck {
         self.atomics.set_lufs_gain(gain);
         self.atomics.set_track_lufs(host_lufs);
 
-        log::debug!("Deck {}: LUFS gain set to {:.3} ({:+.1} dB), host_lufs={:?}",
-            self.id.0, gain, 20.0 * gain.log10(), host_lufs);
 
         // Recalculate all linked stem gains based on new host LUFS
         for link in &mut self.stem_links {
@@ -1134,7 +1214,17 @@ impl Deck {
 
     /// Enable or disable slicer for a stem
     pub fn set_slicer_enabled(&mut self, stem: Stem, enabled: bool) {
-        self.slicer_states[stem as usize].set_enabled(enabled);
+        let playing_at = (self.state != PlayState::Stopped).then_some(self.position);
+        let slicer = &mut self.slicer_states[stem as usize];
+        if slicer.is_enabled() == enabled {
+            return;
+        }
+        slicer.set_enabled(enabled, playing_at);
+        // A loop that ends before the next beat never gets there
+        if self.loop_state.active && slicer.active_from() >= self.loop_state.end {
+            slicer.activate_now();
+        }
+        self.slicer_changed();
     }
 
     /// Handle shift+button for slice assignment on a single stem
@@ -1146,8 +1236,8 @@ impl Deck {
         button_idx: usize,
         current_pos: usize,
     ) {
-        // Use existing trigger_slice for shift+button behavior
-        self.slicer_states[stem as usize].trigger_slice(current_pos, button_idx);
+        self.slicer_states[stem as usize].trigger_pad(current_pos, button_idx);
+        self.slicer_changed();
     }
 
     /// Load a step sequence onto a stem's slicer
@@ -1157,17 +1247,20 @@ impl Deck {
     pub fn slicer_load_sequence(&mut self, stem_idx: usize, sequence: super::slicer::StepSequence) {
         if stem_idx < self.slicer_states.len() {
             self.slicer_states[stem_idx].load_sequence(sequence);
+            self.slicer_changed();
         }
     }
 
     /// Reset the slicer queue to default order
     pub fn slicer_reset_queue(&mut self, stem: Stem) {
         self.slicer_states[stem as usize].reset_queue();
+        self.slicer_changed();
     }
 
     /// Set the slicer buffer size in bars
     pub fn set_slicer_buffer_bars(&mut self, stem: Stem, bars: u32) {
         self.slicer_states[stem as usize].set_buffer_bars(bars);
+        self.slicer_changed();
     }
 
     /// Beat jump forward by beat_jump_size beats.
@@ -1184,12 +1277,8 @@ impl Deck {
             if let (Some(&current_beat), Some(&target_beat)) = (beats.get(current_idx), beats.get(target_idx)) {
                 let grid_distance = (target_beat as usize).saturating_sub(current_beat as usize);
                 let old_position = self.position;
-                self.position = self.position.saturating_add(grid_distance);
-                // Clamp to track length
-                if let Some(dur) = track.duration_samples.checked_sub(1) {
-                    self.position = self.position.min(dur);
-                }
-                self.sync_position_atomic();
+                let last = track.duration_samples.saturating_sub(1);
+                self.jump(old_position.saturating_add(grid_distance).min(last));
 
                 // If loop is active, move the loop by the same grid distance
                 if self.loop_state.active {
@@ -1198,6 +1287,7 @@ impl Deck {
                     let new_end = self.loop_state.end.saturating_add(jump_distance);
                     self.loop_state.start = self.snap_to_beat(new_start);
                     self.loop_state.end = self.snap_to_beat(new_end);
+                    self.playback.moved();
                     self.sync_loop_atomic();
                 }
             }
@@ -1217,8 +1307,7 @@ impl Deck {
             if let (Some(&current_beat), Some(&target_beat)) = (beats.get(current_idx), beats.get(target_idx)) {
                 let grid_distance = (current_beat as usize).saturating_sub(target_beat as usize);
                 let old_position = self.position;
-                self.position = self.position.saturating_sub(grid_distance);
-                self.sync_position_atomic();
+                self.jump(old_position.saturating_sub(grid_distance));
 
                 // If loop is active, move the loop by the same grid distance (backward)
                 if self.loop_state.active {
@@ -1227,6 +1316,7 @@ impl Deck {
                     let new_end = self.loop_state.end.saturating_sub(jump_distance);
                     self.loop_state.start = self.snap_to_beat(new_start);
                     self.loop_state.end = self.snap_to_beat(new_end);
+                    self.playback.moved();
                     self.sync_loop_atomic();
                 }
             }
@@ -1286,17 +1376,18 @@ impl Deck {
                 PlayState::Playing => {
                     // Already playing - jump to hot cue
                     // Phase sync is handled at the engine level
-                    self.position = pos;
-                    self.sync_position_atomic();
+                    self.jump(pos);
                 }
                 PlayState::Stopped | PlayState::Cueing => {
                     // Preview mode - set main cue point to hot cue, play from cue
                     // On release, returns to the hot cue position (not the original position)
                     self.cue_point = pos;
                     self.hot_cue_preview_return = Some(pos);
-                    self.position = pos;
+                    if self.state == PlayState::Stopped {
+                        self.playback.starting();
+                    }
+                    self.jump(pos);
                     self.state = PlayState::Cueing;
-                    self.sync_position_atomic();
                     self.sync_cue_atomic();
                     self.sync_state_atomic();
                 }
@@ -1312,9 +1403,8 @@ impl Deck {
     /// If previewing, return to the original position and stop.
     pub fn hot_cue_release(&mut self) {
         if let Some(return_pos) = self.hot_cue_preview_return.take() {
-            self.position = return_pos;
+            self.jump(return_pos);
             self.state = PlayState::Stopped;
-            self.sync_position_atomic();
             self.sync_state_atomic();
         }
     }
@@ -1379,8 +1469,7 @@ impl Deck {
             // If slip mode is enabled, return to slip position
             if self.slip_enabled {
                 if let Some(slip_pos) = self.slip_position.take() {
-                    self.position = slip_pos;
-                    self.sync_position_atomic();
+                    self.jump(slip_pos);
                 }
             }
         } else {
@@ -1402,6 +1491,7 @@ impl Deck {
             self.loop_state.end = end;
             self.loop_state.active = true;
         }
+        self.playback.moved();
         self.sync_loop_atomic();
     }
 
@@ -1429,6 +1519,7 @@ impl Deck {
             let end = self.snap_to_subdivision(raw_end, subs);
             self.loop_state.start = start;
             self.loop_state.end = end;
+            self.playback.moved();
         }
 
         // Always sync loop length index for UI (even when loop not active)
@@ -1473,12 +1564,12 @@ impl Deck {
 
     /// Get a reference to a stem's multiband container by index
     pub fn stem_multiband(&self, index: usize) -> Option<&MultibandHost> {
-        self.stems.get(index).map(|s| &s.multiband)
+        self.stems.get(index).map(|s| s.fx.host())
     }
 
     /// Get a mutable reference to a stem's multiband container by index
     pub fn stem_multiband_mut(&mut self, index: usize) -> Option<&mut MultibandHost> {
-        self.stems.get_mut(index).map(|s| &mut s.multiband)
+        self.stems.get_mut(index).map(|s| s.fx.host_mut())
     }
 
     /// Reset a stem's multiband host to default state (single band, no effects)
@@ -1486,23 +1577,25 @@ impl Deck {
     /// Used when disabling audio preview in mesh-cue to return the stem to a clean
     /// processing state with no effects applied.
     pub fn reset_multiband(&mut self, stem: Stem) {
-        let stem_idx = stem as usize;
-        if stem_idx < self.stems.len() {
-            self.stems[stem_idx].multiband = MultibandHost::new(MAX_BUFFER_SIZE);
-        }
+        self.swap_multiband(stem, Box::new(MultibandHost::new(MAX_BUFFER_SIZE)));
     }
 
-    /// Atomically swap a stem's MultibandHost with a fully-built replacement.
+    /// Replace a stem's effects with a fully built chain.
     ///
     /// This is the receiving end of the PresetLoader's background building.
-    /// The old MultibandHost is dropped (with its effects), and the new one
-    /// takes over immediately. The drop happens on the audio thread but is
-    /// rare (only on preset load) so the brief allocation is acceptable.
-    pub fn swap_multiband(&mut self, stem: Stem, multiband: MultibandHost) {
-        let stem_idx = stem as usize;
-        if stem_idx < self.stems.len() {
-            self.stems[stem_idx].multiband = multiband;
-        }
+    /// The old chain plays out and is then freed outside of the audio thread.
+    pub fn swap_multiband(&mut self, stem: Stem, multiband: Box<MultibandHost>) {
+        self.stems[stem as usize].fx.swap(multiband);
+    }
+
+    /// Take an effect chain that has played out and can be freed
+    pub fn take_finished_chain(&mut self) -> Option<Box<MultibandHost>> {
+        self.stems.iter_mut().find_map(|s| s.fx.take_finished())
+    }
+
+    /// Whether effects still sound without input
+    pub fn is_ringing(&self) -> bool {
+        self.stems.iter().any(StemState::is_ringing)
     }
 
     /// Trigger hot cue (for UI compatibility)
@@ -1547,6 +1640,7 @@ impl Deck {
     pub fn loop_in(&mut self) {
         if self.track.is_some() {
             self.loop_state.start = self.position;
+            self.playback.moved();
             self.sync_loop_atomic();
         }
     }
@@ -1556,6 +1650,7 @@ impl Deck {
         if self.track.is_some() {
             self.loop_state.end = self.position;
             self.loop_state.active = true;
+            self.playback.moved();
             self.sync_loop_atomic();
         }
     }
@@ -1563,6 +1658,7 @@ impl Deck {
     /// Turn loop off
     pub fn loop_off(&mut self) {
         self.loop_state.active = false;
+        self.playback.moved();
         self.sync_loop_atomic();
     }
 
@@ -1583,6 +1679,7 @@ impl Deck {
         self.loop_state.start = start;
         self.loop_state.end = end;
         self.loop_state.active = true;
+        self.playback.moved();
         self.sync_loop_atomic();
     }
 
@@ -1593,368 +1690,153 @@ impl Deck {
 
     // --- Audio processing ---
 
-    /// Advance the playhead and fill the stretch_input buffer with processed audio
-    ///
-    /// This is called from the audio thread to generate samples for time stretching.
-    /// The deck reads `output_len * stretch_ratio` samples, processes them through
-    /// effect chains, and writes to `stretch_input`. The engine then passes
-    /// stretch_input through the time stretcher to produce exactly `output_len` samples.
-    ///
-    /// Uses Rayon for parallel stem processing - each stem is processed on a
-    /// separate thread, then results are summed. This provides ~3-4x speedup
-    /// on multi-core CPUs for effect-heavy workloads.
-    ///
-    /// ## Parameters
-    ///
-    /// - `stretch_input`: Buffer to fill with processed audio (will be resized to samples_to_read)
-    /// - `output_len`: Target output length (audio buffer size) - used with stretch_ratio
-    /// - `compensator`: Optional per-stem latency compensation
-    /// - `deck_id`: Deck index for latency compensator
-    ///
-    /// ## Time Stretch Behavior
-    ///
-    /// - `stretch_ratio > 1.0` (speedup): reads MORE samples, stretcher compresses to output_len
-    /// - `stretch_ratio < 1.0` (slowdown): reads FEWER samples, stretcher expands to output_len
-    /// - `stretch_ratio = 1.0`: reads output_len samples (no stretching)
-    pub fn process(
-        &mut self,
-        stretch_input: &mut StereoBuffer,
-        output_len: usize,
-        compensator: Option<&mut LatencyCompensator>,
-        deck_id: usize,
-    ) {
-        let Some(track) = &self.track else {
-            stretch_input.set_len_from_capacity(output_len);
-            stretch_input.fill_silence();
-            return;
-        };
-
-        // If stopped, output silence (prevents repeating buffer buzz)
-        if self.state == PlayState::Stopped {
-            stretch_input.set_len_from_capacity(output_len);
-            stretch_input.fill_silence();
-            return;
-        }
-
-        // Scratch mode: velocity-based playback with interpolation (vinyl emulation)
-        // The scratch system smooths position updates and calculates velocity internally.
-        // Stationary = silence, moving = audio at proportional speed with interpolation.
-        if self.scratch.active {
-            // Update scratch state and get playback parameters
-            // velocity_ratio: 1.0 = normal speed, 2.0 = 2x, -1.0 = reverse
-            let (should_output, velocity_ratio, read_position) = self.scratch.update(output_len);
-
-            if !should_output {
-                // Stationary or near-stationary: output silence (like vinyl not moving)
-                stretch_input.set_len_from_capacity(output_len);
-                stretch_input.fill_silence();
-                return;
-            }
-
-            // We output fixed-size buffers, using interpolation to handle variable speed
-            stretch_input.set_len_from_capacity(output_len);
-            stretch_input.fill_silence();
-
-            // For velocity_ratio, calculate where to start reading:
-            // If velocity is positive (forward), read from read_position going forward
-            // If velocity is negative (reverse), read from read_position going backward
-            let start_pos = read_position;
-
-            let any_soloed = self.any_stem_soloed();
-            let interpolation = self.scratch.interpolation;
-
-            // Fill stem buffers with scratch audio using interpolation
-            for buf in &mut self.stem_buffers {
-                buf.set_len_from_capacity(output_len);
-            }
-
-            // Process each stem with interpolation (sequential for scratch - simpler)
-            for (stem_idx, stem_buffer) in self.stem_buffers.iter_mut().enumerate() {
-                let stem = Stem::ALL[stem_idx];
-
-                // Derive target gain from mute/solo intent (0.0 = muted, 1.0 = audible)
-                let target_gain: f32 = {
-                    let s = &self.stems[stem_idx];
-                    if s.muted || (any_soloed && !s.soloed) { 0.0 } else { 1.0 }
-                };
-
-                // Skip processing only when fully faded out and staying muted
-                if self.stems[stem_idx].fade_gain == 0.0 && target_gain == 0.0 {
-                    stem_buffer.fill_silence();
-                    continue;
-                }
-
-                let stem_data = track.stems.get(stem);
-
-                // Use the scratch module's interpolated reading function
-                super::scratch::process_scratch_stem(
-                    stem_buffer,
-                    stem_data.as_slice(),
-                    start_pos,
-                    velocity_ratio,
-                    interpolation,
-                );
-
-                // Apply mute fade ramp: ramp fade_gain toward target per sample.
-                // Runs on both mute (1→0) and unmute (0→1) transitions.
-                let current = self.stems[stem_idx].fade_gain;
-                if current != target_gain {
-                    let step = if target_gain > current { STEM_FADE_STEP } else { -STEM_FADE_STEP };
-                    let mut gain = current;
-                    for sample in stem_buffer.as_mut_slice() {
-                        gain = (gain + step).clamp(0.0, 1.0);
-                        // Snap to target to prevent floating-point overshoot
-                        if (gain - target_gain).abs() <= STEM_FADE_STEP {
-                            gain = target_gain;
-                        }
-                        *sample = sample.scale(gain);
-                    }
-                    self.stems[stem_idx].fade_gain = gain;
-                }
-            }
-
-            // Sum stems to output
-            for stem_buffer in &self.stem_buffers {
-                stretch_input.add_buffer(stem_buffer);
-            }
-
-            // Apply LUFS gain if needed
-            if self.lufs_gain != 1.0 {
-                stretch_input.scale(self.lufs_gain);
-            }
-
-            // Sync position for UI
-            self.sync_position_atomic();
-            return;
-        }
-
-        // Calculate how many samples to read based on stretch ratio
-        // For speedup (ratio > 1): read MORE samples, stretcher will compress
-        // For slowdown (ratio < 1): read FEWER samples, stretcher will expand
-        //
-        // IMPORTANT: We accumulate fractional samples to prevent drift.
-        // Without this, rounding each frame loses ~0.5 samples, causing
-        // ~1 second of drift per 10 minutes of playback.
-        self.fractional_position += (output_len as f64) * self.stretch_ratio;
-        let samples_to_read = self.fractional_position.floor() as usize;
-        self.fractional_position -= samples_to_read as f64;
-        let samples_to_read = samples_to_read.clamp(1, MAX_BUFFER_SIZE);
-
-        // Set stretch_input length to samples we'll read
-        stretch_input.set_len_from_capacity(samples_to_read);
-        stretch_input.fill_silence();
-
-        // Extract values needed for parallel processing (avoids borrow conflicts)
-        let any_soloed = self.any_stem_soloed();
-        let position = self.position;
-        let samples_per_beat = track.samples_per_beat();
-
-        // Extract linked stem buffer references and gains before parallel section
-        // This avoids borrow checker issues with stem_links in the parallel closure
-        // Note: Linked buffers are pre-aligned to host timeline, so no drop marker offset needed
-        let linked_stems: [Option<&StereoBuffer>; NUM_STEMS] = std::array::from_fn(|i| {
-            if self.stem_links[i].is_linked_active() {
-                self.stem_links[i]
-                    .linked
+    /// Snapshot of what this deck plays
+    fn timeline(&self) -> Option<Timeline> {
+        let track = self.track.as_ref()?;
+        Some(Timeline {
+            stems: track.stems.clone(),
+            linked: std::array::from_fn(|i| {
+                let link = &self.stem_links[i];
+                link.linked
                     .as_ref()
-                    .map(|info| &*info.buffer)  // Dereference Shared<StereoBuffer> to &StereoBuffer
-            } else {
-                None
-            }
-        });
+                    .filter(|_| link.use_linked)
+                    .map(|info| LinkedSource { buffer: info.buffer.clone(), gain: link.gain })
+            }),
+            slicers: std::array::from_fn(|i| *self.slicer_states[i].pattern()),
+            looping: self.active_loop(),
+        })
+    }
 
-        // Extract linked stem gains for LUFS-based level matching
-        // Each gain brings the linked stem to the host track's level
-        let linked_gains: [f32; NUM_STEMS] = std::array::from_fn(|i| self.stem_links[i].gain);
+    fn active_loop(&self) -> Option<(usize, usize)> {
+        self.loop_state.active.then_some((self.loop_state.start, self.loop_state.end))
+    }
 
-        // Set working length of all pre-allocated stem buffers (real-time safe: no allocation)
-        // Capacity remains at MAX_BUFFER_SIZE, only the length field changes
-        for buf in &mut self.stem_buffers {
-            buf.set_len_from_capacity(samples_to_read);
+    fn speed(&self) -> Speed {
+        Speed { ratio: self.stretch_ratio, transpose: self.current_transpose as f32 }
+    }
+
+    /// Whether the track is running (not stopped, not scratched)
+    fn is_running(&self) -> bool {
+        self.state != PlayState::Stopped && !self.scratch.active
+    }
+
+    /// Take a head back that was filled in the background
+    pub(crate) fn receive_head(&mut self, filled: FilledHead) {
+        self.playback.receive(filled);
+    }
+
+    /// First step of each buffer: get everything ready that sounds in it.
+    /// Hands work to the filler, so decks do this one after another.
+    pub(crate) fn prepare(&mut self, now: Moment, filler: &mut HeadFiller) {
+        let Some(timeline) = self.timeline() else { return };
+        if self.scratch.active {
+            // The scratch reads the track itself
+            self.playback.stop();
+            return;
+        }
+        let (speed, running) = (self.speed(), self.is_running());
+        self.position = self.playback.prepare(&timeline, self.position, speed, running, now, filler);
+    }
+
+    /// Second step: render the stretched stems and move the position on.
+    /// Touches only this deck, so decks run in parallel.
+    pub(crate) fn render(&mut self, frames: usize) {
+        for buffer in &mut self.stem_buffers {
+            buffer.set_len_from_capacity(frames);
+            buffer.fill_silence();
+        }
+        let scratching = self.render_scratch(frames);
+        self.playing_audio = scratching || self.playback.is_audible() || self.is_running();
+
+        // Without a track only the end of the last one can still fade out
+        let running = self.is_running() && self.track.is_some();
+        let looping = self.active_loop();
+        let speed = self.speed();
+        let progress = self.playback.render(&mut self.stem_buffers, frames, looping, self.position, speed, running);
+        if !running {
+            return;
         }
 
-        // Parallel stem processing with Rayon
-        // Each stem has its own buffer, enabling true parallelism without contention
-        // The closure captures immutable references to track data, while each iteration
-        // gets exclusive mutable access to its own (stem_state, stem_buffer, slicer_state) tuple
-        self.stems
-            .par_iter_mut()
-            .zip(self.stem_buffers.par_iter_mut())
-            .zip(self.slicer_states.par_iter_mut())
-            .enumerate()
-            .for_each(|(stem_idx, ((stem_state, stem_buffer), slicer_state))| {
-                let stem = Stem::ALL[stem_idx];
-
-                // Derive target gain from mute/solo intent (0.0 = muted, 1.0 = audible)
-                let target_gain: f32 =
-                    if stem_state.muted || (any_soloed && !stem_state.soloed) { 0.0 } else { 1.0 };
-
-                // Skip processing only when fully faded out and staying muted
-                if stem_state.fade_gain == 0.0 && target_gain == 0.0 {
-                    stem_buffer.fill_silence();
-                    return;
-                }
-
-                // Get the original stem data from track (always needed for slicer fallback)
-                let stem_data = track.stems.get(stem);
-                let buf_slice = stem_buffer.as_mut_slice();
-
-                // Check for linked stem - read from linked buffer if active
-                // Linked buffers are pre-aligned to host timeline (same length as host track)
-                // so we can read directly at host position without offset calculation
-                if let Some(linked_buffer) = linked_stems[stem_idx] {
-                    // LINKED STEM PATH: Read from pre-aligned linked buffer
-                    // Note: Gain is applied AFTER slicer processing to avoid double-gain
-                    let linked_len = linked_buffer.len();
-                    let linked_slice = linked_buffer.as_slice();
-
-                    for i in 0..samples_to_read {
-                        let read_pos = position + i;
-                        if read_pos < linked_len {
-                            buf_slice[i] = linked_slice[read_pos];
-                        } else {
-                            // Outside linked buffer bounds - output silence
-                            buf_slice[i] = StereoSample::silence();
-                        }
-                    }
-                } else {
-                    // ORIGINAL STEM PATH: Read from track's stem buffer
-                    // Use stem_data.len() (not duration_samples) for audio bounds:
-                    // during streaming loading, stems may be shorter than duration
-                    // while navigation uses the full duration from metadata.
-                    let audio_len = stem_data.len();
-                    for i in 0..samples_to_read {
-                        let read_pos = position + i;
-                        if read_pos < audio_len {
-                            buf_slice[i] = stem_data[read_pos];
-                        } else {
-                            buf_slice[i] = StereoSample::silence();
-                        }
-                    }
-                }
-
-                // Apply slicer if enabled (works on whichever stem is active - original or linked)
-                // The slicer remaps sample positions through the playback queue
-                // Uses the appropriate buffer (linked or original) for slice lookup
-                if slicer_state.is_enabled() {
-                    if let Some(linked_buffer) = linked_stems[stem_idx] {
-                        // Slicer uses linked buffer when linked stem is active
-                        slicer_state.process(
-                            stem_buffer,
-                            position,
-                            samples_per_beat,
-                            linked_buffer.as_slice(),
-                            linked_buffer.len(),
-                        );
-                    } else {
-                        // Slicer uses original stem buffer
-                        slicer_state.process(
-                            stem_buffer,
-                            position,
-                            samples_per_beat,
-                            stem_data.as_slice(),
-                            stem_data.len(),
-                        );
-                    }
-                }
-
-                // Apply LUFS-based gain correction for linked stems
-                // This is done AFTER slicer processing to avoid double-gain issues
-                // (slicer reads from raw buffer, so we apply gain once at the end)
-                if linked_stems[stem_idx].is_some() {
-                    let gain = linked_gains[stem_idx];
-                    if gain != 1.0 {
-                        for sample in stem_buffer.as_mut_slice() {
-                            sample.left *= gain;
-                            sample.right *= gain;
-                        }
-                    }
-                }
-
-                // Process through multiband container (handles per-band effects)
-                stem_state.multiband.process(stem_buffer);
-
-                // Apply mute fade ramp after all processing: ramp fade_gain toward
-                // target_gain per sample. Handles both mute (1→0) and unmute (0→1).
-                // Applied last so the fade acts on the fully processed signal.
-                if stem_state.fade_gain != target_gain {
-                    let step = if target_gain > stem_state.fade_gain { STEM_FADE_STEP } else { -STEM_FADE_STEP };
-                    let mut gain = stem_state.fade_gain;
-                    for sample in stem_buffer.as_mut_slice() {
-                        gain = (gain + step).clamp(0.0, 1.0);
-                        // Snap to target to prevent floating-point overshoot
-                        if (gain - target_gain).abs() <= STEM_FADE_STEP {
-                            gain = target_gain;
-                        }
-                        *sample = sample.scale(gain);
-                    }
-                    stem_state.fade_gain = gain;
-                }
-            });
-
-        // Apply per-stem latency compensation (sequential - must happen after parallel)
-        // Each stem is delayed by (max_latency - stem_latency) samples to align all stems
-        if let Some(comp) = compensator {
-            for (stem_idx, stem_buffer) in self.stem_buffers.iter_mut().enumerate() {
-                comp.process(deck_id, stem_idx, stem_buffer);
+        self.position = progress.position;
+        // Where the playhead would be without the loop
+        if self.slip_enabled && self.loop_state.active {
+            if let Some(slip) = &mut self.slip_position {
+                *slip += progress.advanced;
             }
         }
-
-        // Sum all stem buffers to stretch_input (sequential - fast O(n) operation)
-        // This happens after parallel processing and compensation
-        for stem_buffer in &self.stem_buffers {
-            stretch_input.add_buffer(stem_buffer);
+        for slicer in &mut self.slicer_states {
+            slicer.update(self.position);
         }
 
-        // Apply LUFS-based gain compensation (if not unity)
-        // This normalizes tracks to the configured target loudness
-        if self.lufs_gain != 1.0 {
-            stretch_input.scale(self.lufs_gain);
+        // End of track
+        let duration = self.track.as_ref().map_or(0, |t| t.duration_samples);
+        if self.position >= duration {
+            self.state = PlayState::Stopped;
+            self.jump(duration.saturating_sub(1));
+            self.sync_state_atomic();
         }
+        self.sync_position_atomic();
+    }
 
-        // Advance playhead by samples actually read (not output_len!)
-        // This ensures playback speed matches the stretch ratio
-        // Skip advancement in scratch mode - position is controlled externally
-        if !self.scratch.active && (self.state == PlayState::Playing || self.state == PlayState::Cueing) {
-            self.position += samples_to_read;
-
-            // Update slip position if slip mode is enabled and we're looping
-            // This tracks where the playhead WOULD be if we weren't looping
-            if self.slip_enabled && self.loop_state.active {
-                if let Some(ref mut slip_pos) = self.slip_position {
-                    *slip_pos += samples_to_read;
-                }
+    /// Scratch audio goes around the time stretcher, so it follows the hand
+    /// at once. Returns whether there was any.
+    fn render_scratch(&mut self, frames: usize) -> bool {
+        let Some(track) = &self.track else { return false };
+        // Fade: frames so far, and whether it goes in or out
+        let (position, speed, faded, fades_in);
+        if self.scratch.active {
+            let (moving, velocity, from) = self.scratch.update(frames);
+            let started = self.scratch_frames;
+            self.scratch_frames += frames;
+            if !moving {
+                return true;
             }
-
-            // Handle looping - preserve overshoot to prevent drift
-            // Without this, we lose samples each loop iteration, causing
-            // cumulative drift (~33ms over 10 minutes of looping)
-            if self.loop_state.active && self.position >= self.loop_state.end {
-                let loop_length = self.loop_state.end.saturating_sub(self.loop_state.start);
-                if loop_length > 0 {
-                    let overshoot = self.position - self.loop_state.end;
-                    // Use modulo in case overshoot exceeds loop length (very short loops)
-                    self.position = self.loop_state.start + (overshoot % loop_length);
-                }
+            (position, speed, faded, fades_in) = (from, velocity, started, true);
+        } else if let Some((from, velocity, done)) = self.scratch_tail.take() {
+            if done + frames < SCRATCH_FADE {
+                self.scratch_tail = Some((from + velocity * frames as f64, velocity, done + frames));
             }
-
-            // Handle end of track
-            if self.position >= track.duration_samples {
-                self.position = track.duration_samples.saturating_sub(1);
-                self.state = PlayState::Stopped;
-                self.sync_state_atomic();
-            }
-
-            // Sync position to atomics for lock-free UI reads
-            self.sync_position_atomic();
+            (position, speed, faded, fades_in) = (from, velocity, done, false);
+        } else {
+            return false;
         }
+        for (i, buffer) in self.stem_buffers.iter_mut().enumerate() {
+            let link = &self.stem_links[i];
+            let (source, gain) = match link.linked.as_ref().filter(|_| link.use_linked) {
+                Some(info) => (info.buffer.as_slice(), link.gain),
+                None => (track.stems.get(Stem::ALL[i]).as_slice(), 1.0),
+            };
+            super::scratch::process_scratch_stem(buffer, source, position, speed, self.scratch.interpolation);
+            for (n, sample) in buffer.iter_mut().enumerate() {
+                let level = rise(faded + n, SCRATCH_FADE);
+                *sample = sample.scale(gain * if fades_in { level } else { 1.0 - level });
+            }
+        }
+        true
+    }
+
+    /// Third step: mute/solo and effects, one job per stem
+    pub(crate) fn stem_jobs(&mut self) -> [StemJob<'_>; NUM_STEMS] {
+        let any_soloed = self.any_stem_soloed();
+        let playing = self.playing_audio;
+        let mut stems = self.stems.iter_mut().zip(self.stem_buffers.iter_mut());
+        std::array::from_fn(|_| {
+            let (state, buffer) = stems.next().expect("one buffer per stem");
+            let audible = !state.muted && (!any_soloed || state.soloed);
+            StemJob { state, buffer, target: if audible { 1.0 } else { 0.0 }, playing }
+        })
+    }
+
+    /// The processed stems of the current buffer
+    pub(crate) fn stem_buffers_mut(&mut self) -> &mut [StereoBuffer; NUM_STEMS] {
+        &mut self.stem_buffers
     }
 
     /// Get the maximum latency across all stem multiband containers
     pub fn max_stem_latency(&self) -> u32 {
         self.stems
             .iter()
-            .map(|s| s.multiband.latency_samples())
+            .map(|s| s.fx.host().latency_samples())
             .max()
             .unwrap_or(0)
     }
@@ -1982,6 +1864,9 @@ impl Deck {
             return;
         }
         self.stem_links[stem_idx].set_linked(info);
+        if self.stem_links[stem_idx].use_linked {
+            self.playback.content_changed();
+        }
         // Calculate gain correction based on host and linked LUFS
         self.stem_links[stem_idx].update_gain(self.host_lufs);
         self.linked_stem_atomics.sync_from_stem_link(stem_idx, &self.stem_links[stem_idx]);
@@ -2005,6 +1890,9 @@ impl Deck {
             return;
         }
         self.stem_links[stem_idx].set_linked(info);
+        if self.stem_links[stem_idx].use_linked {
+            self.playback.content_changed();
+        }
         // Calculate gain correction using explicitly passed host LUFS
         self.stem_links[stem_idx].update_gain(host_lufs);
         self.linked_stem_atomics.sync_from_stem_link(stem_idx, &self.stem_links[stem_idx]);
@@ -2018,7 +1906,11 @@ impl Deck {
         if stem_idx >= NUM_STEMS {
             return false;
         }
+        let before = self.stem_links[stem_idx].is_linked_active();
         let result = self.stem_links[stem_idx].toggle();
+        if self.stem_links[stem_idx].is_linked_active() != before {
+            self.playback.content_changed();
+        }
         self.linked_stem_atomics.sync_from_stem_link(stem_idx, &self.stem_links[stem_idx]);
         result
     }

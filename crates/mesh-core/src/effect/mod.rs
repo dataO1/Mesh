@@ -8,6 +8,9 @@
 
 pub mod multiband;
 pub mod native;
+pub mod play_out;
+
+pub use play_out::PlayOut;
 
 pub use multiband::{
     BandEffectInfo, BandState, EffectLocation, MacroMapping, MultibandConfig, MultibandError,

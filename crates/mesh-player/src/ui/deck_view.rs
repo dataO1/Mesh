@@ -253,7 +253,7 @@ impl DeckView {
             if i == 0 {
                 // Only sync from first stem to avoid overwriting - macros are deck-level
                 for k in 0..DECK_PRESET_NUM_MACROS {
-                    self.deck_preset.macro_values[k] = stem_state.multiband.macro_value(k);
+                    self.deck_preset.macro_values[k] = stem_state.multiband().macro_value(k);
                 }
             }
         }

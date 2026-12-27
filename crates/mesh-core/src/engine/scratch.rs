@@ -38,7 +38,7 @@ const VELOCITY_SMOOTHING: f64 = 0.4;
 const POSITION_CORRECTION_RATE: f64 = 0.001;
 
 /// Maximum drift allowed between read position and target before correction kicks in
-const MAX_POSITION_DRIFT: f64 = 44100.0; // ~1 second at 44.1kHz
+const MAX_POSITION_DRIFT: f64 = crate::types::SAMPLE_RATE as f64; // 1 second
 
 /// Interpolation method for variable-speed playback
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -123,6 +123,12 @@ impl ScratchState {
     pub fn end(&mut self) {
         self.active = false;
         self.smoothed_velocity = 0.0;
+    }
+
+    /// Current read position and speed
+    pub fn movement(&self) -> (f64, f64) {
+        let moving = self.smoothed_velocity.abs() >= VELOCITY_THRESHOLD;
+        (self.read_position, if moving { self.smoothed_velocity } else { 0.0 })
     }
 
     /// Set interpolation method
