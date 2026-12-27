@@ -319,6 +319,9 @@ impl AudioEngine {
         let slave_nearest_beat = slave.snap_to_beat(target_position);
 
         // Apply master's phase offset to slave
+        // The same part of a beat has a different length in each track
+        let scale = slave.samples_per_beat() / master.samples_per_beat();
+        let phase_offset = (phase_offset as f64 * scale).round() as i64;
         let result = (slave_nearest_beat as i64 + phase_offset).max(0) as usize;
 
         // Clamp to track bounds

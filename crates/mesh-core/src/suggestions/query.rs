@@ -875,7 +875,7 @@ fn query_opener_suggestions(
             let Some(bpm) = track.bpm else { continue };
             if bpm < 1.0 { continue; }
 
-            let intro_secs = drop_sample as f32 / 44100.0;
+            let intro_secs = drop_sample as f32 / crate::types::SAMPLE_RATE as f32;
             let bars_per_sec = bpm as f32 / 240.0;
             let intro_bars = intro_secs * bars_per_sec;
             if intro_bars < 8.0 { continue; }
