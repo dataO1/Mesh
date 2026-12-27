@@ -255,6 +255,24 @@ All notable changes to Mesh are documented in this file.
   computed from audio labelled at the wrong rate, so they differed from
   re-analysed tracks. Run **Re-analyse Metadata > Tags (genre, mood, ML)**
   once on the whole collection so old and new tracks compare correctly.
+- **Beat grids sat up to 11.6 ms off the beat** — The grid phase was chosen
+  in whole onset frames (11.6 ms) and truncated, so each track's grid was
+  off by a different amount between -8.4 and +1.8 ms, and two synced tracks
+  could flam by about 10 ms. The grid now refines tempo and phase on the
+  beats' attack times. On synthetic tracks (techno, house, psytrance, DnB,
+  fractional tempos) every grid sits within 0.1 ms of the beat. On a sample
+  of the author's collection, stored grids that were 3 to 15 ms off now sit
+  within 0.8 ms.
+- **BPM was always rounded to a whole number** — A 122.4 BPM track got a
+  122 BPM grid and drifted against the music (about 50 ms after 64 beats).
+  Tempo is now refined on the onsets and attack times, and snaps to a whole
+  number only within 0.002 BPM. A detector BPM that is off by up to 2% is
+  corrected.
+- **Grid could lock onto off-beats** — When the beat tracker was a fraction
+  of a beat off, the grid followed it. Kick and bass onsets now decide which
+  part of the beat the grid belongs to.
+- Run **Re-analyse Beats** to update the grids of existing tracks. Grids you
+  adjusted by hand are replaced by it, so re-analyse selectively.
 - **Key detection read pitches 1.47 semitones sharp** — The analysis told
   Essentia the audio was 48 kHz while it was 44.1 kHz. Run **Re-analyse
   Metadata > Key** to correct existing keys.

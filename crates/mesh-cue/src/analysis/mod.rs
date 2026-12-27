@@ -8,8 +8,8 @@ pub mod bpm;
 pub mod key;
 pub mod loudness;
 
-pub use beatgrid::generate_beat_grid;
-pub use bpm::{detect_bpm, detect_onset_function, fit_bpm_to_range, BpmResult, OnsetFunctionResult};
+pub use beatgrid::{analyse_beat_grid, generate_beat_grid, BeatGrid};
+pub use bpm::{detect_bpm, detect_onset_function, fit_bpm_to_range, snap_bpm, BpmResult, OnsetFunctionResult};
 pub use key::detect_key;
 pub use loudness::{
     calculate_gain_compensation, calculate_gain_compensation_clamped, db_to_linear, linear_to_db,
@@ -323,13 +323,17 @@ pub fn analyze_audio(samples: &[f32], bpm_samples: Option<&[f32]>, bpm_config: &
     // Input samples are at Essentia's rate (44100 Hz) — scale up for consistent units
     let duration_at_system_rate =
         (samples.len() as f64 * SAMPLE_RATE as f64 / ESSENTIA_RATE) as u64;
-    let beat_grid = generate_beat_grid(
+    // The grid's tempo comes from the beats' attack times and is more precise
+    // than the detector's
+    let grid = analyse_beat_grid(
         bpm_result_bpm,
         &beat_ticks,
         bpm_audio,
         duration_at_system_rate,
         onset_function.as_ref(),
     );
+    let bpm_result_bpm = grid.bpm;
+    let beat_grid = grid.beats;
 
     log::info!(
         "analyze_audio: Generated {} beats in grid (first: {}, last: {})",
@@ -391,15 +395,15 @@ pub fn analyze_partial(
             let onset_function = detect_onset_function(bpm_audio).ok();
             let duration_at_system_rate =
                 (samples.len() as f64 * SAMPLE_RATE as f64 / ESSENTIA_RATE) as u64;
-            let beat_grid = generate_beat_grid(
+            let grid = analyse_beat_grid(
                 bpm_result.bpm,
                 &bpm_result.beat_ticks,
                 bpm_audio,
                 duration_at_system_rate,
                 onset_function.as_ref(),
             );
-            result.bpm = Some(bpm_result.bpm);
-            result.beat_grid = Some(beat_grid);
+            result.bpm = Some(grid.bpm);
+            result.beat_grid = Some(grid.beats);
         }
         SubprocessTask::Metadata(opts) => {
             log::info!(
