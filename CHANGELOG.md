@@ -169,6 +169,9 @@ All notable changes to Mesh are documented in this file.
 
 ### Changed
 
+- **Libraries with known security holes updated** where a compatible version
+  exists (OpenSSL, rustls, tokio, zbus and others).
+
 - **Recordings are dithered** — Very quiet parts keep their detail instead of
   being cut off. They stay 16-bit.
 
