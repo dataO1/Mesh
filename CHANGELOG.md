@@ -272,6 +272,11 @@ All notable changes to Mesh are documented in this file.
 
 ### Fixed
 
+- **Settings and MIDI mappings could get lost in a power cut** — Files are
+  written next to the old one and swapped in when complete. The previous
+  version stays as `.bak` and is used when a file is broken; the broken file
+  is kept as `.broken`.
+
 - **Clicks on jumps, loops, mutes and slicer changes** — They all crossfade
   now. Loops keep their exact length and fade before the seam.
 

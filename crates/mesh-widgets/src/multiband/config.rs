@@ -807,7 +807,7 @@ pub fn save_stem_preset(config: &StemPresetConfig, collection_path: &Path) -> Re
     let yaml = serde_yaml::to_string(config)
         .map_err(|e| format!("Failed to serialize stem preset: {}", e))?;
 
-    std::fs::write(&path, yaml)
+    mesh_files::write(&path, &yaml)
         .map_err(|e| format!("Failed to write stem preset file: {}", e))?;
 
     log::info!("save_stem_preset: Saved '{}' successfully", config.name);
@@ -876,7 +876,7 @@ pub fn save_deck_preset(config: &DeckPresetConfig, collection_path: &Path) -> Re
     let yaml = serde_yaml::to_string(config)
         .map_err(|e| format!("Failed to serialize deck preset: {}", e))?;
 
-    std::fs::write(&path, yaml)
+    mesh_files::write(&path, &yaml)
         .map_err(|e| format!("Failed to write deck preset file: {}", e))?;
 
     log::info!("save_deck_preset: Saved '{}' successfully", config.name);

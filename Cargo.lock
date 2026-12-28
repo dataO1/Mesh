@@ -4166,6 +4166,7 @@ dependencies = [
  "libc",
  "libpd-rs",
  "log",
+ "mesh-files",
  "ndarray 0.17.2",
  "notify",
  "pathdiff",
@@ -4206,6 +4207,7 @@ dependencies = [
  "lofty",
  "log",
  "mesh-core",
+ "mesh-files",
  "mesh-widgets",
  "ndarray 0.17.2",
  "ort",
@@ -4226,6 +4228,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mesh-files"
+version = "0.9.13-rc.17"
+dependencies = [
+ "log",
+ "tempfile",
+]
+
+[[package]]
 name = "mesh-midi"
 version = "0.9.13-rc.17"
 dependencies = [
@@ -4236,6 +4246,7 @@ dependencies = [
  "hidapi",
  "libc",
  "log",
+ "mesh-files",
  "midir",
  "midly",
  "serde",
@@ -4277,6 +4288,7 @@ dependencies = [
  "iced",
  "log",
  "mesh-core",
+ "mesh-files",
  "rand 0.8.5",
  "serde",
  "serde_yaml",

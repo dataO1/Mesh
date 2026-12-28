@@ -9,6 +9,7 @@ description = "MIDI controller support for mesh DJ application"
 embedded-rt = ["dep:libc"]
 
 [dependencies]
+mesh-files.workspace = true
 # MIDI I/O and parsing
 midir = "0.10"
 midly = "0.5"

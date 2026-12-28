@@ -113,31 +113,15 @@ pub fn default_keybindings_path() -> PathBuf {
 /// Load keybindings from a YAML file
 ///
 /// If the file doesn't exist, returns default keybindings.
-/// If the file exists but is invalid, logs a warning and returns defaults.
+/// If the file is invalid, uses the backup of the previous version, or defaults
+/// if there is none.
 pub fn load_keybindings(path: &Path) -> KeybindingsConfig {
     log::info!("load_keybindings: Loading from {:?}", path);
 
-    if !path.exists() {
-        log::info!("load_keybindings: File doesn't exist, using defaults");
-        return KeybindingsConfig::default();
-    }
-
-    match std::fs::read_to_string(path) {
-        Ok(contents) => match serde_yaml::from_str::<KeybindingsConfig>(&contents) {
-            Ok(config) => {
-                log::info!("load_keybindings: Loaded custom keybindings");
-                config
-            }
-            Err(e) => {
-                log::warn!("load_keybindings: Failed to parse: {}, using defaults", e);
-                KeybindingsConfig::default()
-            }
-        },
-        Err(e) => {
-            log::warn!("load_keybindings: Failed to read file: {}, using defaults", e);
-            KeybindingsConfig::default()
-        }
-    }
+    mesh_files::load(path, |text| serde_yaml::from_str(text)).unwrap_or_else(|| {
+        log::info!("load_keybindings: No keybindings file, using defaults");
+        KeybindingsConfig::default()
+    })
 }
 
 /// Save keybindings to a YAML file
@@ -149,7 +133,7 @@ pub fn save_keybindings(config: &KeybindingsConfig, path: &Path) -> anyhow::Resu
     }
 
     let yaml = serde_yaml::to_string(config)?;
-    std::fs::write(path, yaml)?;
+    mesh_files::save(path, &yaml)?;
 
     log::info!("save_keybindings: Saved successfully");
     Ok(())

@@ -403,7 +403,8 @@ pub fn default_midi_config_path() -> PathBuf {
 /// Load MIDI configuration from a YAML file
 ///
 /// If the file doesn't exist, returns an empty config (no devices).
-/// If the file exists but is invalid, logs a warning and returns empty config.
+/// If the file is invalid, uses the backup of the previous version, or an empty
+/// config if there is none.
 pub fn load_midi_config(path: &Path) -> MidiConfig {
     log::info!("load_midi_config: Loading from {:?}", path);
 
@@ -412,44 +413,33 @@ pub fn load_midi_config(path: &Path) -> MidiConfig {
         return MidiConfig::default();
     }
 
-    match std::fs::read_to_string(path) {
-        Ok(contents) => match serde_yaml::from_str::<MidiConfig>(&contents) {
-            Ok(config) => {
-                log::info!(
-                    "load_midi_config: Loaded {} device profile(s)",
-                    config.devices.len()
-                );
-                for device in &config.devices {
-                    log::info!(
-                        "  - {} (port_match: '{}', {} mappings, {} feedback)",
-                        device.name,
-                        device.port_match,
-                        device.mappings.len(),
-                        device.feedback.len()
-                    );
-                    let legacy = device.mappings.iter()
-                        .filter(|m| m.action == "deck.suggestion_energy")
-                        .count();
-                    if legacy > 0 {
-                        log::warn!(
-                            "  - {}: {} mapping(s) use the old 'deck.suggestion_energy' action; \
-                             they now drive suggestion slot 1. Remap them to 'global.suggestion_slot'.",
-                            device.name, legacy
-                        );
-                    }
-                }
-                config
-            }
-            Err(e) => {
-                log::warn!("load_midi_config: Failed to parse config: {}", e);
-                MidiConfig::default()
-            }
-        },
-        Err(e) => {
-            log::warn!("load_midi_config: Failed to read config file: {}", e);
-            MidiConfig::default()
+    let Some(config) = mesh_files::load(path, |text| serde_yaml::from_str::<MidiConfig>(text)) else {
+        return MidiConfig::default();
+    };
+    log::info!(
+        "load_midi_config: Loaded {} device profile(s)",
+        config.devices.len()
+    );
+    for device in &config.devices {
+        log::info!(
+            "  - {} (port_match: '{}', {} mappings, {} feedback)",
+            device.name,
+            device.port_match,
+            device.mappings.len(),
+            device.feedback.len()
+        );
+        let legacy = device.mappings.iter()
+            .filter(|m| m.action == "deck.suggestion_energy")
+            .count();
+        if legacy > 0 {
+            log::warn!(
+                "  - {}: {} mapping(s) use the old 'deck.suggestion_energy' action; \
+                 they now drive suggestion slot 1. Remap them to 'global.suggestion_slot'.",
+                device.name, legacy
+            );
         }
     }
+    config
 }
 
 /// Save MIDI configuration to a YAML file
@@ -460,17 +450,11 @@ pub fn save_midi_config(config: &MidiConfig, path: &Path) -> anyhow::Result<()> 
 
     log::info!("save_midi_config: Saving to {:?}", path);
 
-    // Ensure parent directory exists
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create config directory: {:?}", parent))?;
-    }
-
     // Serialize to YAML
     let yaml = serde_yaml::to_string(config).context("Failed to serialize MIDI config to YAML")?;
 
     // Write to file
-    std::fs::write(path, yaml)
+    mesh_files::save(path, &yaml)
         .with_context(|| format!("Failed to write MIDI config file: {:?}", path))?;
 
     log::info!("save_midi_config: Config saved successfully");

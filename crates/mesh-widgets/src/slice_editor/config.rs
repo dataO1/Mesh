@@ -166,36 +166,16 @@ pub fn slicer_presets_path(collection_path: &Path) -> PathBuf {
 /// Load slicer presets from the shared presets file
 ///
 /// Both mesh-cue and mesh-player use this file for slicer preset persistence.
-/// If the file doesn't exist or is invalid, returns default config.
+/// If the file is invalid, uses the backup of the previous version, or defaults
+/// if there is none.
 pub fn load_slicer_presets(collection_path: &Path) -> SlicerConfig {
     let path = slicer_presets_path(collection_path);
     log::info!("load_slicer_presets: Loading from {:?}", path);
 
-    if !path.exists() {
-        log::info!("load_slicer_presets: File doesn't exist, using defaults");
-        return SlicerConfig::default();
-    }
-
-    match std::fs::read_to_string(&path) {
-        Ok(contents) => match serde_yaml::from_str::<SlicerConfig>(&contents) {
-            Ok(config) => {
-                log::info!(
-                    "load_slicer_presets: Loaded {} presets, buffer_bars: {}",
-                    config.presets.len(),
-                    config.buffer_bars
-                );
-                config
-            }
-            Err(e) => {
-                log::warn!("load_slicer_presets: Failed to parse: {}, using defaults", e);
-                SlicerConfig::default()
-            }
-        },
-        Err(e) => {
-            log::warn!("load_slicer_presets: Failed to read: {}, using defaults", e);
-            SlicerConfig::default()
-        }
-    }
+    mesh_files::load(&path, |text| serde_yaml::from_str(text)).unwrap_or_else(|| {
+        log::info!("load_slicer_presets: No presets, using defaults");
+        SlicerConfig::default()
+    })
 }
 
 /// Save slicer presets to the shared presets file
@@ -224,7 +204,7 @@ pub fn save_slicer_presets(config: &SlicerConfig, collection_path: &Path) -> Res
     };
 
     // Write to file
-    if let Err(e) = std::fs::write(&path, yaml) {
+    if let Err(e) = mesh_files::save(&path, &yaml) {
         let msg = format!("Failed to write presets file: {}", e);
         log::error!("save_slicer_presets: {}", msg);
         return Err(msg);

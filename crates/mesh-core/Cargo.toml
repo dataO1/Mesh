@@ -18,6 +18,7 @@ jack-backend = ["dep:jack"]
 pd-effects = ["dep:libpd-rs"]
 
 [dependencies]
+mesh-files.workspace = true
 rtrb.workspace = true
 signalsmith-stretch.workspace = true
 libpd-rs = { workspace = true, optional = true }

@@ -163,44 +163,23 @@ impl From<&MeshTheme> for ThemeEntry {
 
 /// Load themes from a YAML file.
 ///
-/// If the file doesn't exist, creates it with the default themes.
-/// If parsing fails, logs a warning and returns default themes.
+/// If the file is invalid, uses the backup of the previous version. If there is
+/// no usable file, creates it with the default themes.
 pub fn load_themes(path: &Path) -> Vec<MeshTheme> {
-    if !path.exists() {
-        log::info!("Theme file not found at {:?}, creating defaults", path);
+    let Some(file) = mesh_files::load(path, |text| serde_yaml::from_str::<ThemeFile>(text)) else {
+        log::info!("No themes at {:?}, creating defaults", path);
         let defaults = default_themes();
         if let Err(e) = save_themes(&defaults, path) {
             log::warn!("Failed to write default theme file: {}", e);
         }
         return defaults;
+    };
+    if file.themes.is_empty() {
+        log::warn!("Theme file has no themes, using defaults");
+        return default_themes();
     }
-
-    match std::fs::read_to_string(path) {
-        Ok(contents) => match serde_yaml::from_str::<ThemeFile>(&contents) {
-            Ok(file) => {
-                let themes: Vec<MeshTheme> = file.themes.into_iter().map(Into::into).collect();
-                if themes.is_empty() {
-                    log::warn!("Theme file has no themes, using defaults");
-                    return default_themes();
-                }
-                log::info!("Loaded {} themes from {:?}", themes.len(), path);
-                themes
-            }
-            Err(e) => {
-                log::warn!("Failed to parse theme file: {}", e);
-                log::info!("Migrating old theme.yaml to new format with default themes");
-                let defaults = default_themes();
-                if let Err(e) = save_themes(&defaults, path) {
-                    log::warn!("Failed to write migrated theme file: {}", e);
-                }
-                defaults
-            }
-        },
-        Err(e) => {
-            log::warn!("Failed to read theme file: {}, using defaults", e);
-            default_themes()
-        }
-    }
+    log::info!("Loaded {} themes from {:?}", file.themes.len(), path);
+    file.themes.into_iter().map(Into::into).collect()
 }
 
 /// Save themes to a YAML file
@@ -219,7 +198,7 @@ pub fn save_themes(themes: &[MeshTheme], path: &Path) -> Result<(), String> {
          {yaml}"
     );
 
-    std::fs::write(path, content).map_err(|e| e.to_string())
+    mesh_files::save(path, &content).map_err(|e| e.to_string())
 }
 
 /// Find a theme by name, falling back to the first theme or the hardcoded fallback

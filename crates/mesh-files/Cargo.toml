@@ -1,0 +1,13 @@
+[package]
+name = "mesh-files"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Settings files that survive a power cut"
+
+[dependencies]
+log = "0.4"
+
+[dev-dependencies]
+tempfile = "3"

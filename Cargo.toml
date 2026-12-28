@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/signalsmith-stretch",
+    "crates/mesh-files",
     "crates/mesh-core",
     "crates/mesh-widgets",
     "crates/mesh-midi",
@@ -16,6 +17,7 @@ authors = ["Mesh Team"]
 license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
+mesh-files = { path = "crates/mesh-files" }
 rtrb = "0.3"
 libpd-rs = "0.2.0"
 signalsmith-stretch = { path = "crates/signalsmith-stretch" }

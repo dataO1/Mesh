@@ -141,7 +141,7 @@ impl ExportableConfig {
         }
 
         let content = serde_yaml::to_string(self)?;
-        std::fs::write(path, content)?;
+        mesh_files::write(path, &content)?;
         Ok(())
     }
 }

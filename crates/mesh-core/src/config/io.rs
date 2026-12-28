@@ -11,7 +11,8 @@ use std::path::Path;
 /// Load configuration from a YAML file
 ///
 /// If the file doesn't exist, returns default config.
-/// If the file exists but is invalid, logs a warning and returns default config.
+/// If the file is invalid, uses the backup of the previous version, or the
+/// default config if there is none.
 ///
 /// # Type Parameters
 /// * `T` - Configuration type that implements `DeserializeOwned` and `Default`
@@ -28,32 +29,10 @@ pub fn load_config<T>(path: &Path) -> T
 where
     T: DeserializeOwned + Default,
 {
-    log::info!("load_config: Loading from {:?}", path);
-
-    if !path.exists() {
-        log::info!("load_config: Config file doesn't exist, using defaults");
-        return T::default();
-    }
-
-    match std::fs::read_to_string(path) {
-        Ok(contents) => match serde_yaml::from_str::<T>(&contents) {
-            Ok(config) => {
-                log::info!("load_config: Successfully loaded config from {:?}", path);
-                config
-            }
-            Err(e) => {
-                log::warn!("load_config: Failed to parse config: {}, using defaults", e);
-                T::default()
-            }
-        },
-        Err(e) => {
-            log::warn!(
-                "load_config: Failed to read config file: {}, using defaults",
-                e
-            );
-            T::default()
-        }
-    }
+    mesh_files::load(path, |text| serde_yaml::from_str(text)).unwrap_or_else(|| {
+        log::info!("load_config: No config at {path:?}, using defaults");
+        T::default()
+    })
 }
 
 /// Save configuration to a YAML file
@@ -78,17 +57,11 @@ where
 {
     log::info!("save_config: Saving to {:?}", path);
 
-    // Ensure parent directory exists
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create config directory: {:?}", parent))?;
-    }
-
     // Serialize to YAML
     let yaml = serde_yaml::to_string(config).context("Failed to serialize config to YAML")?;
 
     // Write to file
-    std::fs::write(path, yaml)
+    mesh_files::save(path, &yaml)
         .with_context(|| format!("Failed to write config file: {:?}", path))?;
 
     log::info!("save_config: Config saved successfully");
