@@ -278,6 +278,12 @@ All notable changes to Mesh are documented in this file.
 
 ### Fixed
 
+- **"Database is locked" during reanalysis** — A write failed when it met the
+  end of a read. Reads and writes wait for each other now, also between
+  mesh-player and mesh-cue on the same collection, where it could even crash.
+  A reanalysis no longer counts a track as done when a result was not saved,
+  and lists these tracks in the log.
+
 - **Effects with three or more bands thinned out the sound** — The bands did
   not add up to a flat response, up to 3.6 dB were missing with close
   crossovers.

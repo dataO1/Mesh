@@ -89,30 +89,19 @@ pub fn reanalyze_track(
         let path_str = path.to_string_lossy();
 
         // Look up track by path to get track_id
-        let track_id = match db_service.get_track_by_path(&path_str) {
-            Ok(Some(track)) => track.id.unwrap_or(0),
-            Ok(None) => {
-                log::warn!("reanalyze_track: Track not found in database: {}", path_str);
-                return Ok(result);
-            }
-            Err(e) => {
-                log::error!("reanalyze_track: Failed to look up track: {:?}", e);
-                return Ok(result);
-            }
-        };
+        let track_id = db_service.get_track_by_path(&path_str)
+            .context("Failed to look up the track")?
+            .and_then(|track| track.id)
+            .with_context(|| format!("Track not found in database: {path_str}"))?;
 
-        // Update BPM if detected
         if let Some(bpm) = result.bpm {
-            if let Err(e) = db_service.update_track_field(track_id, "bpm", &bpm.to_string()) {
-                log::error!("Failed to update BPM in database: {:?}", e);
-            }
+            db_service.update_track_field(track_id, "bpm", &bpm.to_string()).context("Failed to store the BPM")?;
         }
 
         // Update first_beat_sample from beat grid
         if let Some(first_beat) = result.beat_grid.as_ref().and_then(|g| g.first().copied()) {
-            if let Err(e) = db_service.update_track_field(track_id, "first_beat_sample", &first_beat.to_string()) {
-                log::error!("Failed to update first_beat_sample in database: {:?}", e);
-            }
+            db_service.update_track_field(track_id, "first_beat_sample", &first_beat.to_string())
+                .context("Failed to store the first beat")?;
         }
 
         log::info!("reanalyze_track: Updated database for {:?}", path);
@@ -250,11 +239,11 @@ pub fn run_batch_reanalysis(
                         true
                     }
                     Err(e) => {
-                        log::error!("run_batch_reanalysis: Failed for {:?}: {}", path, e);
+                        log::error!("run_batch_reanalysis: Failed for {:?}: {:#}", path, e);
                         let _ = progress_tx.send(ReanalysisProgress::TrackCompleted {
                             track_name,
                             success: false,
-                            error: Some(e.to_string()),
+                            error: Some(format!("{e:#}")),
                         });
                         false
                     }
@@ -275,6 +264,9 @@ pub fn run_batch_reanalysis(
         succeeded,
         failed
     );
+    for (path, _) in tracks.iter().zip(&results).filter(|(_, &ok)| !ok) {
+        log::warn!("run_batch_reanalysis: Not updated: {path:?}");
+    }
 
     // Send completion notification
     let _ = progress_tx.send(ReanalysisProgress::AllComplete {
@@ -296,7 +288,7 @@ pub fn run_batch_reanalysis(
 /// 3. ML features (Tags): compute mel spectrogram, run EffNet, auto-tag
 /// `ml_model_dir`: path to the directory containing the MAEST ONNX.
 /// If `Some`, ML tags are run via a per-worker (thread-local) analyzer
-/// to avoid the global Mutex bottleneck. `None` skips ML tags entirely.
+/// to avoid the global Mutex bottleneck. `None` fails when tags are requested.
 fn reanalyze_metadata_track(
     path: &Path,
     options: &MetadataOptions,
@@ -319,13 +311,9 @@ fn reanalyze_metadata_track(
         let original = &track.original_name;
         if !original.is_empty() {
             let resolved = crate::metadata::resolve_metadata(None, original, known_artists);
-            if let Err(e) = db.update_track_field(track_id, "title", &resolved.title) {
-                log::error!("reanalyze_metadata_track: Failed to update title: {:?}", e);
-            }
+            db.update_track_field(track_id, "title", &resolved.title).context("Failed to store the title")?;
             if let Some(ref artist) = resolved.artist {
-                if let Err(e) = db.update_track_field(track_id, "artist", artist) {
-                    log::error!("reanalyze_metadata_track: Failed to update artist: {:?}", e);
-                }
+                db.update_track_field(track_id, "artist", artist).context("Failed to store the artist")?;
             }
             log::info!("reanalyze_metadata_track: Re-parsed title='{}', artist={:?}",
                 resolved.title, resolved.artist);
@@ -357,19 +345,13 @@ fn reanalyze_metadata_track(
 
         // Update database with Essentia results
         if let Some(lufs) = result.lufs {
-            if let Err(e) = db.update_track_field(track_id, "lufs", &lufs.to_string()) {
-                log::error!("reanalyze_metadata_track: Failed to update LUFS: {:?}", e);
-            }
+            db.update_track_field(track_id, "lufs", &lufs.to_string()).context("Failed to store the lufs")?;
         }
         if let Some(integrated) = result.integrated_lufs {
-            if let Err(e) = db.update_track_field(track_id, "integrated_lufs", &integrated.to_string()) {
-                log::error!("reanalyze_metadata_track: Failed to update integrated LUFS: {:?}", e);
-            }
+            db.update_track_field(track_id, "integrated_lufs", &integrated.to_string()).context("Failed to store the integrated lufs")?;
         }
         if let Some(ref key) = result.key {
-            if let Err(e) = db.update_track_field(track_id, "key", key) {
-                log::error!("reanalyze_metadata_track: Failed to update key: {:?}", e);
-            }
+            db.update_track_field(track_id, "key", key).context("Failed to store the key")?;
         }
     }
 
@@ -412,9 +394,7 @@ fn reanalyze_metadata_track(
                 ml_result.data.top_genre,
             );
 
-            if let Err(e) = db.store_ml_analysis(track_id, &ml_result.data) {
-                log::error!("reanalyze_metadata_track: Failed to store ML analysis: {:?}", e);
-            }
+            db.store_ml_analysis(track_id, &ml_result.data).context("Failed to store the ML analysis")?;
             crate::batch_import::clear_ml_tags(track_id, db);
             crate::batch_import::auto_tag_from_ml(track_id, &ml_result.data, db);
 
@@ -433,26 +413,14 @@ fn reanalyze_metadata_track(
                     ml_result.embedding.len(), EXPECTED_EMB_DIM,
                 ));
             }
-            if let Err(e) = db.store_ml_embedding(track_id, &ml_result.embedding) {
-                log::error!(
-                    "reanalyze_metadata_track: Failed to store ML embedding for {:?}: {:?}",
-                    path, e,
-                );
-                return Err(anyhow::anyhow!("store_ml_embedding failed: {}", e));
-            }
+            db.store_ml_embedding(track_id, &ml_result.embedding).context("Failed to store the embedding")?;
 
             // Round-7.7: persist 1024-d intensity embedding alongside the 512-d.
             // Empty when the loaded ONNX is the legacy single-output (pre-round-7.7);
             // skip silently in that case (the v18.1 fallback path keeps working).
             const EXPECTED_INT_DIM: usize = crate::ml_analysis::MUQ_MULAN_HIDDEN_DIM;
             if ml_result.embedding_1024.len() == EXPECTED_INT_DIM {
-                if let Err(e) = db.store_ml_intensity_embedding(track_id, &ml_result.embedding_1024) {
-                    log::error!(
-                        "reanalyze_metadata_track: Failed to store ML intensity embedding for {:?}: {:?}",
-                        path, e,
-                    );
-                    return Err(anyhow::anyhow!("store_ml_intensity_embedding failed: {}", e));
-                }
+                db.store_ml_intensity_embedding(track_id, &ml_result.embedding_1024).context("Failed to store the intensity embedding")?;
             } else if !ml_result.embedding_1024.is_empty() {
                 log::error!(
                     "reanalyze_metadata_track: MuQ-MuLan intensity head returned wrong dim {} (expected {}) for {:?} — track marked failed",
@@ -468,22 +436,14 @@ fn reanalyze_metadata_track(
             // final 1024-d hidden through the analysis axis. None on legacy
             // ONNX — leave any existing scalar untouched in that case.
             if let Some((score, ref axis_version)) = ml_result.intensity {
-                if let Err(e) = db.store_intensity_score(track_id, score, axis_version) {
-                    log::error!(
-                        "reanalyze_metadata_track: Failed to store intensity score for {:?}: {:?}",
-                        path, e,
-                    );
-                    return Err(anyhow::anyhow!("store_intensity_score failed: {}", e));
-                }
+                db.store_intensity_score(track_id, score, axis_version).context("Failed to store the intensity score")?;
             }
 
             // Stem energy densities — computed eagerly above (before mel/ONNX peak)
             // so the stem buffers could be dropped. Reuse the captured locals here.
-            if let Err(e) = db.store_stem_energy(track_id, vocal, drums, bass, other) {
-                log::warn!("reanalyze_metadata_track: Failed to store stem energy: {:?}", e);
-            }
+            db.store_stem_energy(track_id, vocal, drums, bass, other).context("Failed to store the stem energy")?;
         } else {
-            log::warn!("reanalyze_metadata_track: Tags requested but ML analyzer not available");
+            anyhow::bail!("The model for the tags is not available");
         }
 
         // Intensity is the V18.X scalar stored above (`intensity_score`),
@@ -606,11 +566,11 @@ pub fn run_batch_metadata_reanalysis(
                         true
                     }
                     Err(e) => {
-                        log::error!("run_batch_metadata_reanalysis: Failed for {:?}: {}", path, e);
+                        log::error!("run_batch_metadata_reanalysis: Failed for {:?}: {:#}", path, e);
                         let _ = progress_tx.send(ReanalysisProgress::TrackCompleted {
                             track_name,
                             success: false,
-                            error: Some(e.to_string()),
+                            error: Some(format!("{e:#}")),
                         });
                         false
                     }
@@ -629,6 +589,9 @@ pub fn run_batch_metadata_reanalysis(
         succeeded,
         failed
     );
+    for (path, _) in tracks.iter().zip(&results).filter(|(_, &ok)| !ok) {
+        log::warn!("run_batch_metadata_reanalysis: Not updated: {path:?}");
+    }
 
     let _ = progress_tx.send(ReanalysisProgress::AllComplete {
         succeeded,

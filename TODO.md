@@ -235,20 +235,11 @@ These features would make clusters queryable and actionable:
 
 # Bugs
 
-- [ ] **`database is locked (code 5)` during reanalysis.** Tracks intermittently
-  fail to write during the dual-store (`ml_embeddings` 512-d + `ml_intensity_embeddings`
-  1024-d) reanalysis pass. Affected tracks silently skip the write and need a
-  manual re-run (visible as `missing_embed` in `db-inspect`); ~1.8% drop rate
-  on the V18.X migration pass. Initial agent diagnosis (UI-thread reader vs
-  rayon-worker writer + Cozo's lock-free `run_query` + no `busy_timeout`/WAL
-  PRAGMAs) is **not confirmed** and deliberately deferred — see vault doc
-  `Mesh — DB Lock Race During Reanalysis (Research).md` for the full set of
-  ruled-out hypotheses, the speculative hypothesis with caveats, the
-  cheap falsifiable test (debounce per-track `RefreshCollection` and re-
-  measure), and the speculated remedy menu. Operational impact is tolerable
-  (failed write = NULL embedding column, surfaces in `db-inspect`, fixed
-  by re-run). Revisit only after a future re-analysis pass shows the same
-  failure rate AND the falsifiable test points clearly one way.
+- [x] **`database is locked (code 5)` during reanalysis.** Reproduced and fixed:
+  Cozo releases its lock before a finished read has closed its SQLite
+  statement, so a write starting in that gap failed. `MeshDb` now holds its
+  own lock around whole queries, and a lock file between programs. See the
+  test `reads_never_make_writes_fail`.
 
 # Stubbed / Deferred
 
@@ -921,6 +912,8 @@ next cheap lever before retraining the model.
 ---
 
 # DB-locking errors during batch ML reanalysis
+
+**Fixed**, see Bugs above. Kept for the history.
 
 Observed 2026-05-08 during the V18.1+peak-clip reanalysis pass on the
 user's 909-track library:
