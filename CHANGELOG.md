@@ -278,6 +278,10 @@ All notable changes to Mesh are documented in this file.
 
 ### Fixed
 
+- **Effects with three or more bands thinned out the sound** — The bands did
+  not add up to a flat response, up to 3.6 dB were missing with close
+  crossovers.
+
 - **Fader, trim, EQ, filter, master and headphone knobs clicked** — They
   jumped once per audio buffer. All of them glide now.
 

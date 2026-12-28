@@ -11,101 +11,15 @@
 //! filters with Q=0.707 (1/√2).
 //!
 //! For N bands, we need N-1 crossover frequencies. Each crossover point
-//! creates a lowpass and highpass split.
+//! creates a lowpass and highpass split. Each split also turns the phase of
+//! what it splits, so the bands below it get an allpass with the same phase.
+//! Without it, three or more bands do not add up to a flat response.
 
-use crate::types::{StereoBuffer, StereoSample, SAMPLE_RATE};
+use super::svf::SvfFilter;
+use crate::types::{StereoBuffer, StereoSample};
 
 /// Maximum number of bands supported
 pub const MAX_BANDS: usize = 8;
-
-/// Two-pole (12dB/octave) state-variable filter
-///
-/// This is the building block for our LR24 crossover. We use SVF topology
-/// because it's numerically stable and provides LP, HP, BP simultaneously.
-#[derive(Clone)]
-struct SvfFilter {
-    // State per channel (left/right)
-    ic1eq_l: f32,
-    ic2eq_l: f32,
-    ic1eq_r: f32,
-    ic2eq_r: f32,
-    // Coefficients
-    g: f32,
-    k: f32,
-    a1: f32,
-    a2: f32,
-    a3: f32,
-}
-
-impl SvfFilter {
-    fn new() -> Self {
-        let mut f = Self {
-            ic1eq_l: 0.0,
-            ic2eq_l: 0.0,
-            ic1eq_r: 0.0,
-            ic2eq_r: 0.0,
-            g: 0.0,
-            k: 0.0,
-            a1: 0.0,
-            a2: 0.0,
-            a3: 0.0,
-        };
-        // Default: 1kHz, Butterworth Q for LR cascade
-        f.set_frequency(1000.0);
-        f
-    }
-
-    /// Set cutoff frequency with Butterworth Q (0.707)
-    fn set_frequency(&mut self, cutoff: f32) {
-        let cutoff = cutoff.clamp(20.0, 20000.0);
-        // Q = 0.707 (1/sqrt(2)) for Butterworth, which cascades to LR24
-        let q = std::f32::consts::FRAC_1_SQRT_2;
-
-        self.g = (std::f32::consts::PI * cutoff / SAMPLE_RATE as f32).tan();
-        self.k = 1.0 / q;
-        self.a1 = 1.0 / (1.0 + self.g * (self.g + self.k));
-        self.a2 = self.g * self.a1;
-        self.a3 = self.g * self.a2;
-    }
-
-    /// Process stereo sample, returns (lowpass, highpass)
-    #[inline]
-    fn process(&mut self, input: StereoSample) -> (StereoSample, StereoSample) {
-        // Left channel
-        let v3_l = input.left - self.ic2eq_l;
-        let v1_l = self.a1 * self.ic1eq_l + self.a2 * v3_l;
-        let v2_l = self.ic2eq_l + self.a2 * self.ic1eq_l + self.a3 * v3_l;
-        self.ic1eq_l = 2.0 * v1_l - self.ic1eq_l;
-        self.ic2eq_l = 2.0 * v2_l - self.ic2eq_l;
-
-        let low_l = v2_l;
-        let band_l = v1_l;
-        let high_l = input.left - self.k * band_l - low_l;
-
-        // Right channel
-        let v3_r = input.right - self.ic2eq_r;
-        let v1_r = self.a1 * self.ic1eq_r + self.a2 * v3_r;
-        let v2_r = self.ic2eq_r + self.a2 * self.ic1eq_r + self.a3 * v3_r;
-        self.ic1eq_r = 2.0 * v1_r - self.ic1eq_r;
-        self.ic2eq_r = 2.0 * v2_r - self.ic2eq_r;
-
-        let low_r = v2_r;
-        let band_r = v1_r;
-        let high_r = input.right - self.k * band_r - low_r;
-
-        (
-            StereoSample::new(low_l, low_r),
-            StereoSample::new(high_l, high_r),
-        )
-    }
-
-    fn reset(&mut self) {
-        self.ic1eq_l = 0.0;
-        self.ic2eq_l = 0.0;
-        self.ic1eq_r = 0.0;
-        self.ic2eq_r = 0.0;
-    }
-}
 
 /// A single LR24 crossover point (splits into low and high)
 ///
@@ -120,6 +34,8 @@ struct CrossoverPoint {
     hp1: SvfFilter,
     /// Second stage highpass (cascade)
     hp2: SvfFilter,
+    /// Allpass for every band below this crossover
+    phase: [SvfFilter; MAX_BANDS - 2],
     /// Crossover frequency in Hz
     frequency: f32,
 }
@@ -131,6 +47,7 @@ impl CrossoverPoint {
             lp2: SvfFilter::new(),
             hp1: SvfFilter::new(),
             hp2: SvfFilter::new(),
+            phase: std::array::from_fn(|_| SvfFilter::new()),
             frequency,
         };
         point.set_frequency(frequency);
@@ -143,20 +60,26 @@ impl CrossoverPoint {
         self.lp2.set_frequency(self.frequency);
         self.hp1.set_frequency(self.frequency);
         self.hp2.set_frequency(self.frequency);
+        for phase in &mut self.phase {
+            phase.set_frequency(self.frequency);
+        }
     }
 
     /// Process and split into (low_band, high_band)
     #[inline]
     fn process(&mut self, input: StereoSample) -> (StereoSample, StereoSample) {
         // Lowpass path: input → LP1 → LP2 (24dB/oct total)
-        let (lp1_out, _) = self.lp1.process(input);
-        let (low, _) = self.lp2.process(lp1_out);
+        let lp1 = self.lp1.process(input.left, input.right);
+        let low = self.lp2.process(lp1.low_l, lp1.low_r);
 
         // Highpass path: input → HP1 → HP2 (24dB/oct total)
-        let (_, hp1_out) = self.hp1.process(input);
-        let (_, high) = self.hp2.process(hp1_out);
+        let hp1 = self.hp1.process(input.left, input.right);
+        let high = self.hp2.process(hp1.high_l, hp1.high_r);
 
-        (low, high)
+        (
+            StereoSample::new(low.low_l, low.low_r),
+            StereoSample::new(high.high_l, high.high_r),
+        )
     }
 
     fn reset(&mut self) {
@@ -164,6 +87,9 @@ impl CrossoverPoint {
         self.lp2.reset();
         self.hp1.reset();
         self.hp2.reset();
+        for phase in &mut self.phase {
+            phase.reset();
+        }
     }
 }
 
@@ -274,6 +200,9 @@ impl LinkwitzRileyCrossover {
 
         for i in 0..(self.band_count - 1) {
             let (low, high) = self.crossovers[i].process(current);
+            for (below, phase) in bands[..i].iter_mut().zip(&mut self.crossovers[i].phase) {
+                *below = phase.allpass(*below);
+            }
             bands[i] = low;
             current = high;
         }
@@ -333,6 +262,7 @@ impl Clone for LinkwitzRileyCrossover {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::SAMPLE_RATE;
 
     #[test]
     fn test_crossover_creation() {
@@ -391,6 +321,30 @@ mod tests {
             "LR24 should sum to unity after settling, got {}",
             last_sum
         );
+    }
+
+    #[test]
+    fn bands_add_up_flat() {
+        for (count, freqs) in [(2, &[250.0][..]), (3, &[200.0, 500.0]), (5, &[100.0, 200.0, 400.0, 3_000.0])] {
+            let mut crossover = LinkwitzRileyCrossover::new();
+            crossover.set_band_count(count);
+            for (i, &f) in freqs.iter().enumerate() {
+                crossover.set_frequency(i, f);
+            }
+            for hz in [50.0_f32, 100.0, 200.0, 300.0, 400.0, 500.0, 1_000.0, 3_000.0, 9_000.0] {
+                crossover.reset();
+                let mut power = 0.0;
+                for i in 0..48_000 {
+                    let x = (i as f32 * hz * std::f32::consts::TAU / SAMPLE_RATE as f32).sin();
+                    let sum: f32 = crossover.process(StereoSample::new(x, x)).iter().map(|b| b.left).sum();
+                    if i >= 24_000 {
+                        power += sum * sum / 12_000.0;
+                    }
+                }
+                let db = 10.0 * power.log10();
+                assert!(db.abs() < 0.05, "{count} bands: {hz} Hz at {db:.2} dB");
+            }
+        }
     }
 
     #[test]
