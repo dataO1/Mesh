@@ -65,6 +65,7 @@ pub fn recording_thread(
         path: path.to_path_buf(),
     });
 
+    let mut quantizer = Quantizer::new();
     let mut total_samples: u64 = 0;
     let mut samples_since_flush: u64 = 0;
     let start_time = std::time::Instant::now();
@@ -91,9 +92,8 @@ pub fn recording_thread(
 
         for slice in [first, second] {
             for sample in slice {
-                // Convert f32 [-1.0, 1.0] to i16 with clipping
-                let left = f32_to_i16(sample.left);
-                let right = f32_to_i16(sample.right);
+                let left = quantizer.to_i16(sample.left);
+                let right = quantizer.to_i16(sample.right);
 
                 if let Err(e) = writer.write_sample(left) {
                     let _ = event_tx.send(RecordingEvent::Error {
@@ -154,9 +154,52 @@ pub fn recording_thread(
     }
 }
 
-/// Convert f32 sample [-1.0, 1.0] to i16 with hard clipping
-#[inline]
-fn f32_to_i16(sample: f32) -> i16 {
-    let clamped = sample.clamp(-1.0, 1.0);
-    (clamped * i16::MAX as f32) as i16
+/// Converts to 16 bit with dither: a little noise at -93 dBFS instead of
+/// distortion that follows the music when it gets very quiet (fades, tails)
+struct Quantizer {
+    seed: u32,
+}
+
+impl Quantizer {
+    fn new() -> Self {
+        Self { seed: 0x9E37_79B9 }
+    }
+
+    /// Uniform noise of one step
+    fn noise(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        self.seed as f32 / u32::MAX as f32 - 0.5
+    }
+
+    #[inline]
+    fn to_i16(&mut self, sample: f32) -> i16 {
+        // Digital silence stays silent
+        if sample == 0.0 {
+            return 0;
+        }
+        // The sum of two noises makes the error independent of the signal
+        let dither = self.noise() + self.noise();
+        // The cast also limits to the range of i16
+        (sample * i16::MAX as f32 + dither).round() as i16
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_sound_survives_and_loud_sound_is_limited() {
+        let mut quantizer = Quantizer::new();
+        // Below half a step: cut off completely without dither
+        let quiet = 0.4 / i16::MAX as f32;
+        let mean = (0..200_000).map(|_| quantizer.to_i16(quiet) as f64).sum::<f64>() / 200_000.0;
+        assert!((mean - 0.4).abs() < 0.01, "average {mean}");
+        assert_eq!(quantizer.to_i16(0.0), 0);
+        assert_eq!(quantizer.to_i16(1.5), i16::MAX);
+        assert_eq!(quantizer.to_i16(-1.5), i16::MIN);
+        assert!((quantizer.to_i16(0.5) - 16_384).abs() <= 2);
+    }
 }

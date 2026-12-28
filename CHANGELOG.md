@@ -169,6 +169,9 @@ All notable changes to Mesh are documented in this file.
 
 ### Changed
 
+- **Recordings are dithered** — Very quiet parts keep their detail instead of
+  being cut off. They stay 16-bit.
+
 - **EQ is a real three-band isolator** — The bands split at 250 Hz and
   2.5 kHz with 24 dB per octave. A band turned down is completely gone and
   no longer takes its neighbours along: low kill used to cut 8.5 dB at
