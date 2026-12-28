@@ -4,7 +4,7 @@
 //! lowpass, highpass, and bandpass outputs from a single 2-pole structure.
 //! Cascade two of these for 24 dB/oct (Linkwitz-Riley style) slopes.
 
-use crate::types::SAMPLE_RATE;
+use crate::types::{StereoSample, SAMPLE_RATE};
 
 /// Simultaneous filter outputs from a single SVF tick
 #[derive(Debug, Clone, Copy, Default)]
@@ -105,6 +105,15 @@ impl SvfFilter {
             band_l,
             band_r,
         }
+    }
+
+    /// Second-order allpass: level untouched, phase like a 24 dB/oct
+    /// Linkwitz-Riley crossover at this frequency (needs Butterworth Q)
+    #[inline]
+    pub fn allpass(&mut self, s: StereoSample) -> StereoSample {
+        let out = self.process(s.left, s.right);
+        let turn = 2.0 * self.k;
+        StereoSample::new(s.left - turn * out.band_l, s.right - turn * out.band_r)
     }
 
     /// Clear integrator state (call on track load / silence)

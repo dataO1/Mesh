@@ -7,11 +7,10 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
-
+use super::channel_strip::{ChannelStrip, Glide, GAIN_MS};
 use super::master_clipper::MasterClipper;
 use super::master_limiter::MasterLimiter;
-use crate::effect::native::svf::SvfFilter;
-use crate::types::{StereoBuffer, StereoSample, NUM_DECKS, SAMPLE_RATE};
+use crate::types::{StereoBuffer, StereoSample, NUM_DECKS};
 
 /// Lock-free peak level atomics exposed to the UI thread for metering.
 ///
@@ -45,401 +44,6 @@ impl Default for LevelAtomics {
     fn default() -> Self { Self::new() }
 }
 
-/// Biquad filter state for EQ bands
-#[derive(Debug, Clone, Default)]
-struct BiquadState {
-    x1_l: f32, x2_l: f32, y1_l: f32, y2_l: f32,
-    x1_r: f32, x2_r: f32, y1_r: f32, y2_r: f32,
-}
-
-impl BiquadState {
-    fn process(&mut self, input_l: f32, input_r: f32, coeffs: &BiquadCoeffs) -> (f32, f32) {
-        // Left channel
-        let out_l = coeffs.b0 * input_l + coeffs.b1 * self.x1_l + coeffs.b2 * self.x2_l
-                  - coeffs.a1 * self.y1_l - coeffs.a2 * self.y2_l;
-        self.x2_l = self.x1_l;
-        self.x1_l = input_l;
-        self.y2_l = self.y1_l;
-        self.y1_l = out_l;
-
-        // Right channel
-        let out_r = coeffs.b0 * input_r + coeffs.b1 * self.x1_r + coeffs.b2 * self.x2_r
-                  - coeffs.a1 * self.y1_r - coeffs.a2 * self.y2_r;
-        self.x2_r = self.x1_r;
-        self.x1_r = input_r;
-        self.y2_r = self.y1_r;
-        self.y1_r = out_r;
-
-        (out_l, out_r)
-    }
-
-    fn reset(&mut self) {
-        *self = Self::default();
-    }
-}
-
-/// Biquad filter coefficients
-#[derive(Debug, Clone)]
-struct BiquadCoeffs {
-    b0: f32, b1: f32, b2: f32,
-    a1: f32, a2: f32,
-}
-
-impl BiquadCoeffs {
-    /// Create low shelf filter coefficients
-    /// gain_db: boost/cut in dB, freq: shelf frequency
-    fn low_shelf(freq: f32, gain_db: f32, sample_rate: f32) -> Self {
-        let a = 10.0_f32.powf(gain_db / 40.0);
-        let w0 = 2.0 * std::f32::consts::PI * freq / sample_rate;
-        let cos_w0 = w0.cos();
-        let sin_w0 = w0.sin();
-        let alpha = sin_w0 / 2.0 * ((a + 1.0/a) * (1.0/0.9 - 1.0) + 2.0).sqrt();
-
-        let a0 = (a + 1.0) + (a - 1.0) * cos_w0 + 2.0 * a.sqrt() * alpha;
-        Self {
-            b0: (a * ((a + 1.0) - (a - 1.0) * cos_w0 + 2.0 * a.sqrt() * alpha)) / a0,
-            b1: (2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0)) / a0,
-            b2: (a * ((a + 1.0) - (a - 1.0) * cos_w0 - 2.0 * a.sqrt() * alpha)) / a0,
-            a1: (-2.0 * ((a - 1.0) + (a + 1.0) * cos_w0)) / a0,
-            a2: ((a + 1.0) + (a - 1.0) * cos_w0 - 2.0 * a.sqrt() * alpha) / a0,
-        }
-    }
-
-    /// Create peaking EQ filter coefficients
-    fn peaking(freq: f32, gain_db: f32, q: f32, sample_rate: f32) -> Self {
-        let a = 10.0_f32.powf(gain_db / 40.0);
-        let w0 = 2.0 * std::f32::consts::PI * freq / sample_rate;
-        let cos_w0 = w0.cos();
-        let sin_w0 = w0.sin();
-        let alpha = sin_w0 / (2.0 * q);
-
-        let a0 = 1.0 + alpha / a;
-        Self {
-            b0: (1.0 + alpha * a) / a0,
-            b1: (-2.0 * cos_w0) / a0,
-            b2: (1.0 - alpha * a) / a0,
-            a1: (-2.0 * cos_w0) / a0,
-            a2: (1.0 - alpha / a) / a0,
-        }
-    }
-
-    /// Create high shelf filter coefficients
-    fn high_shelf(freq: f32, gain_db: f32, sample_rate: f32) -> Self {
-        let a = 10.0_f32.powf(gain_db / 40.0);
-        let w0 = 2.0 * std::f32::consts::PI * freq / sample_rate;
-        let cos_w0 = w0.cos();
-        let sin_w0 = w0.sin();
-        let alpha = sin_w0 / 2.0 * ((a + 1.0/a) * (1.0/0.9 - 1.0) + 2.0).sqrt();
-
-        let a0 = (a + 1.0) - (a - 1.0) * cos_w0 + 2.0 * a.sqrt() * alpha;
-        Self {
-            b0: (a * ((a + 1.0) + (a - 1.0) * cos_w0 + 2.0 * a.sqrt() * alpha)) / a0,
-            b1: (-2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0)) / a0,
-            b2: (a * ((a + 1.0) + (a - 1.0) * cos_w0 - 2.0 * a.sqrt() * alpha)) / a0,
-            a1: (2.0 * ((a - 1.0) - (a + 1.0) * cos_w0)) / a0,
-            a2: ((a + 1.0) - (a - 1.0) * cos_w0 - 2.0 * a.sqrt() * alpha) / a0,
-        }
-    }
-
-    /// Passthrough (unity gain, no filtering)
-    fn passthrough() -> Self {
-        Self { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 }
-    }
-}
-
-/// EQ frequency centers
-const EQ_LO_FREQ: f32 = 100.0;   // Low shelf at 100 Hz
-const EQ_MID_FREQ: f32 = 1000.0; // Mid peak at 1 kHz
-const EQ_HI_FREQ: f32 = 10000.0; // High shelf at 10 kHz
-const EQ_MID_Q: f32 = 0.7;       // Q for mid band
-
-// ── DJ Filter (24 dB/oct cascaded SVF with adaptive Q) ──────────────
-
-/// Dead zone half-width around center position (bypass when |pos| < this)
-const DJ_FILTER_DEAD_ZONE: f32 = 0.02;
-/// Minimum Q (transparent, near-Butterworth)
-const DJ_FILTER_Q_MIN: f32 = 0.5;
-/// Maximum Q (dramatic resonant peak)
-const DJ_FILTER_Q_MAX: f32 = 3.0;
-/// Q curve exponent (concave: slow rise at first, fast at extremes)
-const DJ_FILTER_Q_POWER: f32 = 1.5;
-/// LP sweep lower bound (Hz)
-const DJ_FILTER_LP_MIN: f32 = 60.0;
-/// LP sweep upper bound (Hz)
-const DJ_FILTER_LP_MAX: f32 = 20000.0;
-/// HP sweep lower bound (Hz)
-const DJ_FILTER_HP_MIN: f32 = 20.0;
-/// HP sweep upper bound (Hz)
-const DJ_FILTER_HP_MAX: f32 = 12000.0;
-/// Effective sweep range: knob ±1.0 maps to ±this value internally.
-/// 0.65 keeps the extremes musical without over-cutting.
-const DJ_FILTER_SWEEP_RANGE: f32 = 0.65;
-
-/// Two-stage (24 dB/oct) DJ mixer filter with adaptive resonance.
-///
-/// Cascades two 12 dB/oct SVF stages for the steep slope expected from
-/// professional DJ mixers (Pioneer DJM, Allen & Heath Xone:92). Q rises
-/// with sweep depth so the filter stays transparent near center but
-/// develops a singing resonant peak at the extremes.
-#[derive(Debug, Clone)]
-struct DjFilter {
-    /// First 12 dB/oct SVF stage
-    stage1: SvfFilter,
-    /// Second 12 dB/oct SVF stage (cascade → 24 dB/oct)
-    stage2: SvfFilter,
-    /// Cached position to skip recalculation when knob is stationary
-    last_position: f32,
-}
-
-impl DjFilter {
-    fn new() -> Self {
-        Self {
-            stage1: SvfFilter::new(),
-            stage2: SvfFilter::new(),
-            last_position: f32::NAN, // force first update
-        }
-    }
-
-    /// Recalculate cutoff & Q from the knob position (-1..+1).
-    /// The raw knob range is scaled by SWEEP_RANGE so the extremes stay
-    /// musical instead of cutting too aggressively.
-    fn update_params(&mut self, position: f32) {
-        if self.last_position == position {
-            return;
-        }
-        self.last_position = position;
-
-        // Scale into effective range: full knob travel → ±SWEEP_RANGE
-        let position = position * DJ_FILTER_SWEEP_RANGE;
-        let depth = position.abs();
-        // Adaptive Q: rises with sweep depth on a concave power curve
-        let q = DJ_FILTER_Q_MIN
-            + (DJ_FILTER_Q_MAX - DJ_FILTER_Q_MIN) * depth.powf(DJ_FILTER_Q_POWER);
-
-        let cutoff = if position < 0.0 {
-            // LP mode: exponential sweep from 20 kHz down to 60 Hz
-            // position -1 → cutoff 60 Hz, position 0 → cutoff 20 kHz
-            let ratio = DJ_FILTER_LP_MAX / DJ_FILTER_LP_MIN; // 333.3
-            DJ_FILTER_LP_MIN * ratio.powf(1.0 + position) // (1+pos) goes 0→1
-        } else {
-            // HP mode: exponential sweep from 20 Hz up to 12 kHz
-            // position 0 → cutoff 20 Hz, position 1 → cutoff 12 kHz
-            let ratio = DJ_FILTER_HP_MAX / DJ_FILTER_HP_MIN; // 600
-            DJ_FILTER_HP_MIN * ratio.powf(position)
-        };
-
-        self.stage1.set_params(cutoff, q);
-        self.stage2.set_params(cutoff, q);
-    }
-
-    /// Process one stereo sample through the 24 dB/oct cascade.
-    /// Call `update_params` once per buffer before entering the sample loop.
-    #[inline]
-    fn process(&mut self, left: f32, right: f32, is_lp: bool) -> (f32, f32) {
-        let out1 = self.stage1.process(left, right);
-        if is_lp {
-            let out2 = self.stage2.process(out1.low_l, out1.low_r);
-            (out2.low_l, out2.low_r)
-        } else {
-            let out2 = self.stage2.process(out1.high_l, out1.high_r);
-            (out2.high_l, out2.high_r)
-        }
-    }
-
-    fn reset(&mut self) {
-        self.stage1.reset();
-        self.stage2.reset();
-        self.last_position = f32::NAN;
-    }
-}
-
-impl Default for DjFilter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Channel strip state for a single deck
-#[derive(Debug, Clone)]
-pub struct ChannelStrip {
-    /// Trim/gain control (-24 to +12 dB, stored as linear multiplier)
-    pub trim: f32,
-    /// EQ Low band (0.0 = kill, 0.5 = flat, 1.0 = +6dB)
-    pub eq_lo: f32,
-    /// EQ Mid band (0.0 = kill, 0.5 = flat, 1.0 = +6dB)
-    pub eq_mid: f32,
-    /// EQ High band (0.0 = kill, 0.5 = flat, 1.0 = +6dB)
-    pub eq_hi: f32,
-    /// Filter position (-1.0 = full LP, 0.0 = flat, 1.0 = full HP)
-    pub filter: f32,
-    /// Volume fader (0.0 to 1.0)
-    pub volume: f32,
-    /// Cue button state (routes to cue bus)
-    pub cue_enabled: bool,
-
-    // EQ filter states
-    eq_lo_state: BiquadState,
-    eq_mid_state: BiquadState,
-    eq_hi_state: BiquadState,
-
-    // EQ coefficients (cached, recalculated when EQ changes)
-    eq_lo_coeffs: BiquadCoeffs,
-    eq_mid_coeffs: BiquadCoeffs,
-    eq_hi_coeffs: BiquadCoeffs,
-    eq_dirty: bool,
-
-    // DJ filter (24 dB/oct cascaded SVF)
-    dj_filter: DjFilter,
-}
-
-impl Default for ChannelStrip {
-    fn default() -> Self {
-        Self {
-            trim: 1.0,       // Unity gain
-            eq_lo: 0.5,      // Flat
-            eq_mid: 0.5,     // Flat
-            eq_hi: 0.5,      // Flat
-            filter: 0.0,     // Flat
-            volume: 1.0,     // Full volume
-            cue_enabled: false,
-            eq_lo_state: BiquadState::default(),
-            eq_mid_state: BiquadState::default(),
-            eq_hi_state: BiquadState::default(),
-            eq_lo_coeffs: BiquadCoeffs::passthrough(),
-            eq_mid_coeffs: BiquadCoeffs::passthrough(),
-            eq_hi_coeffs: BiquadCoeffs::passthrough(),
-            eq_dirty: true,
-            dj_filter: DjFilter::default(),
-        }
-    }
-}
-
-impl ChannelStrip {
-    /// Create a new channel strip with default settings
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Set trim in dB (-24 to +12)
-    pub fn set_trim_db(&mut self, db: f32) {
-        let db = db.clamp(-24.0, 12.0);
-        self.trim = 10.0_f32.powf(db / 20.0);
-    }
-
-    /// Get trim in dB
-    pub fn trim_db(&self) -> f32 {
-        20.0 * self.trim.log10()
-    }
-
-    /// Set EQ low band (0.0 = kill, 0.5 = flat, 1.0 = +6dB boost)
-    pub fn set_eq_lo(&mut self, value: f32) {
-        self.eq_lo = value.clamp(0.0, 1.0);
-        self.eq_dirty = true;
-    }
-
-    /// Set EQ mid band (0.0 = kill, 0.5 = flat, 1.0 = +6dB boost)
-    pub fn set_eq_mid(&mut self, value: f32) {
-        self.eq_mid = value.clamp(0.0, 1.0);
-        self.eq_dirty = true;
-    }
-
-    /// Set EQ high band (0.0 = kill, 0.5 = flat, 1.0 = +6dB boost)
-    pub fn set_eq_hi(&mut self, value: f32) {
-        self.eq_hi = value.clamp(0.0, 1.0);
-        self.eq_dirty = true;
-    }
-
-    /// Convert EQ knob position (0-1) to dB gain
-    /// 0.0 = -inf (kill), 0.5 = 0dB, 1.0 = +6dB
-    fn eq_to_db(value: f32) -> f32 {
-        if value < 0.01 {
-            -60.0  // Near-kill
-        } else if value < 0.5 {
-            // 0.01 to 0.5 -> -60dB to 0dB (logarithmic)
-            let t = (value - 0.01) / 0.49;
-            -60.0 * (1.0 - t)
-        } else {
-            // 0.5 to 1.0 -> 0dB to +6dB (linear)
-            (value - 0.5) * 12.0
-        }
-    }
-
-    /// Recalculate EQ coefficients if dirty
-    fn update_eq_coeffs(&mut self) {
-        if !self.eq_dirty {
-            return;
-        }
-
-        let sr = SAMPLE_RATE as f32;
-        let lo_db = Self::eq_to_db(self.eq_lo);
-        let mid_db = Self::eq_to_db(self.eq_mid);
-        let hi_db = Self::eq_to_db(self.eq_hi);
-
-        // Only update if significantly different from flat
-        if lo_db.abs() > 0.1 {
-            self.eq_lo_coeffs = BiquadCoeffs::low_shelf(EQ_LO_FREQ, lo_db, sr);
-        } else {
-            self.eq_lo_coeffs = BiquadCoeffs::passthrough();
-        }
-
-        if mid_db.abs() > 0.1 {
-            self.eq_mid_coeffs = BiquadCoeffs::peaking(EQ_MID_FREQ, mid_db, EQ_MID_Q, sr);
-        } else {
-            self.eq_mid_coeffs = BiquadCoeffs::passthrough();
-        }
-
-        if hi_db.abs() > 0.1 {
-            self.eq_hi_coeffs = BiquadCoeffs::high_shelf(EQ_HI_FREQ, hi_db, sr);
-        } else {
-            self.eq_hi_coeffs = BiquadCoeffs::passthrough();
-        }
-
-        self.eq_dirty = false;
-    }
-
-    /// Process audio through the channel strip (trim + EQ + DJ filter)
-    pub fn process(&mut self, buffer: &mut StereoBuffer) {
-        // Update EQ coefficients if needed
-        self.update_eq_coeffs();
-
-        let filter_pos = self.filter.clamp(-1.0, 1.0);
-        let filter_active = filter_pos.abs() > DJ_FILTER_DEAD_ZONE;
-
-        // Update SVF coefficients once per buffer (skips if position unchanged)
-        if filter_active {
-            self.dj_filter.update_params(filter_pos);
-        }
-
-        let is_lp = filter_pos < 0.0;
-
-        for sample in buffer.iter_mut() {
-            // Apply trim
-            let mut left = sample.left * self.trim;
-            let mut right = sample.right * self.trim;
-
-            // Apply 3-band EQ
-            (left, right) = self.eq_lo_state.process(left, right, &self.eq_lo_coeffs);
-            (left, right) = self.eq_mid_state.process(left, right, &self.eq_mid_coeffs);
-            (left, right) = self.eq_hi_state.process(left, right, &self.eq_hi_coeffs);
-
-            // Apply 24 dB/oct DJ filter (bypassed in dead zone)
-            if filter_active {
-                (left, right) = self.dj_filter.process(left, right, is_lp);
-            }
-
-            *sample = StereoSample::new(left, right);
-        }
-    }
-
-    /// Reset all filter states
-    pub fn reset(&mut self) {
-        self.eq_lo_state.reset();
-        self.eq_mid_state.reset();
-        self.eq_hi_state.reset();
-        self.dj_filter.reset();
-    }
-}
-
 /// Auto-cue weight: how strongly a deck is routed to the cue bus based on volume.
 ///
 /// Logarithmic (exponential) decay over the full [0, 1] range:
@@ -460,12 +64,15 @@ fn auto_cue_weight(volume: f32) -> f32 {
 pub struct Mixer {
     /// Per-deck channel strips
     channels: [ChannelStrip; NUM_DECKS],
+    /// Fader and cue send of every deck
+    faders: [Glide; NUM_DECKS],
+    cue_sends: [Glide; NUM_DECKS],
     /// Master volume (0.0 to 1.0)
-    master_volume: f32,
+    master_volume: Glide,
     /// Cue/master blend for headphones (0.0 = cue only, 1.0 = master only)
-    cue_mix: f32,
+    cue_mix: Glide,
     /// Cue/headphone output volume (0.0 to 1.0)
-    cue_volume: f32,
+    cue_volume: Glide,
     /// Auto-cue: route low-volume decks to headphone output automatically
     auto_cue: bool,
     /// Lock-free peak levels for UI metering
@@ -486,9 +93,11 @@ impl Mixer {
         let limiter = MasterLimiter::new();
         Self {
             channels: std::array::from_fn(|_| ChannelStrip::new()),
-            master_volume: 1.0,
-            cue_mix: 0.0,
-            cue_volume: 0.8,
+            faders: std::array::from_fn(|_| Glide::new(1.0, GAIN_MS)),
+            cue_sends: std::array::from_fn(|_| Glide::new(0.0, GAIN_MS)),
+            master_volume: Glide::new(1.0, GAIN_MS),
+            cue_mix: Glide::new(0.0, GAIN_MS),
+            cue_volume: Glide::new(0.8, GAIN_MS),
             auto_cue: true,
             level_atomics: Arc::new(LevelAtomics::new()),
             cue_delay: vec![StereoSample::silence(); limiter.latency_samples()],
@@ -520,22 +129,22 @@ impl Mixer {
 
     /// Set master volume (0.0 to 1.0)
     pub fn set_master_volume(&mut self, volume: f32) {
-        self.master_volume = volume.clamp(0.0, 1.0);
+        self.master_volume.set(volume.clamp(0.0, 1.0));
     }
 
     /// Get master volume
     pub fn master_volume(&self) -> f32 {
-        self.master_volume
+        self.master_volume.target()
     }
 
     /// Set cue/master mix (0.0 = cue only, 1.0 = master only)
     pub fn set_cue_mix(&mut self, mix: f32) {
-        self.cue_mix = mix.clamp(0.0, 1.0);
+        self.cue_mix.set(mix.clamp(0.0, 1.0));
     }
 
     /// Get cue mix
     pub fn cue_mix(&self) -> f32 {
-        self.cue_mix
+        self.cue_mix.target()
     }
 
     /// Flag for the UI's clip light: the limiter reduces by more than 1 dB
@@ -545,12 +154,12 @@ impl Mixer {
 
     /// Set cue/headphone volume (0.0 to 1.0)
     pub fn set_cue_volume(&mut self, volume: f32) {
-        self.cue_volume = volume.clamp(0.0, 1.0);
+        self.cue_volume.set(volume.clamp(0.0, 1.0));
     }
 
     /// Get cue volume
     pub fn cue_volume(&self) -> f32 {
-        self.cue_volume
+        self.cue_volume.target()
     }
 
     /// Process deck outputs and produce master + cue outputs
@@ -580,33 +189,19 @@ impl Mixer {
         let mut channel_peaks = [0.0f32; NUM_DECKS];
         for (deck_idx, buffer) in deck_buffers.iter().enumerate() {
             let channel = &self.channels[deck_idx];
+            // Cue bus: the auto-cue fades a deck into the headphones while its
+            // fader is down, the CUE button sends it completely
+            let auto = if self.auto_cue { auto_cue_weight(channel.volume) } else { 0.0 };
+            let (fader, cue_send) = (&mut self.faders[deck_idx], &mut self.cue_sends[deck_idx]);
+            cue_send.set(if channel.cue_enabled { 1.0 } else { auto });
+            fader.set(channel.volume);
+
             let mut deck_peak: f32 = 0.0;
-
-            // Add to master output (with volume fader)
-            for i in 0..buffer_len.min(buffer.len()) {
-                let sample = buffer[i];
-
-                // Master bus: apply volume fader
-                let master_sample = sample * channel.volume;
-                master_out.as_mut_slice()[i] += master_sample;
-
-                // Track post-fader peak (stereo max)
-                deck_peak = deck_peak
-                    .max(master_sample.left.abs())
-                    .max(master_sample.right.abs());
-
-                // Cue bus: weighted send based on auto-cue + manual CUE button.
-                // Auto-cue weight: logarithmic decay 1.0→0.0 across full volume range.
-                // Manual CUE button forces weight to 1.0 (additive/independent).
-                let auto_weight = if self.auto_cue {
-                    auto_cue_weight(channel.volume)
-                } else {
-                    0.0
-                };
-                let cue_weight = f32::max(auto_weight, channel.cue_enabled as u8 as f32);
-                if cue_weight > 0.0 {
-                    cue_out.as_mut_slice()[i] += sample * cue_weight;
-                }
+            for ((sample, master), cue) in buffer.iter().zip(master_out.iter_mut()).zip(cue_out.iter_mut()) {
+                let out = *sample * fader.next();
+                *master += out;
+                *cue += *sample * cue_send.next();
+                deck_peak = deck_peak.max(out.left.abs()).max(out.right.abs());
             }
             channel_peaks[deck_idx] = deck_peak;
         }
@@ -617,7 +212,9 @@ impl Mixer {
         }
 
         // Apply master volume
-        master_out.scale(self.master_volume);
+        for sample in master_out.iter_mut() {
+            *sample = sample.scale(self.master_volume.next());
+        }
 
         // Limiter first: transparent gain reduction, output stays below its ceiling
         self.limiter.process(master_out);
@@ -637,10 +234,8 @@ impl Mixer {
             self.cue_delay_pos = (self.cue_delay_pos + 1) % self.cue_delay.len();
 
             // Crossfade between cue and master, then apply cue volume
-            cue_out.as_mut_slice()[i] = StereoSample::new(
-                (cue.left * (1.0 - self.cue_mix) + master.left * self.cue_mix) * self.cue_volume,
-                (cue.right * (1.0 - self.cue_mix) + master.right * self.cue_mix) * self.cue_volume,
-            );
+            let (mix, volume) = (self.cue_mix.next(), self.cue_volume.next());
+            cue_out.as_mut_slice()[i] = (cue * (1.0 - mix) + master * mix) * volume;
         }
     }
 
@@ -702,7 +297,8 @@ mod tests {
         let (mut headphones, mut master) = (Vec::new(), Vec::new());
         for block in 0..8 {
             let mut decks: [StereoBuffer; NUM_DECKS] = std::array::from_fn(|_| StereoBuffer::silence(256));
-            if block == 1 {
+            // After the controls have reached their places
+            if block == 4 {
                 decks[0].as_mut_slice()[10] = StereoSample::new(0.5, 0.5);
             }
             if block == 6 {
@@ -808,21 +404,34 @@ mod tests {
     }
 
     #[test]
-    fn test_dj_filter_adaptive_q() {
-        // Verify Q increases with sweep depth
-        let mut filter = DjFilter::new();
-
-        // Small sweep
-        filter.update_params(-0.1);
-        let q_small = DJ_FILTER_Q_MIN
-            + (DJ_FILTER_Q_MAX - DJ_FILTER_Q_MIN) * 0.1_f32.powf(DJ_FILTER_Q_POWER);
-
-        // Full sweep
-        filter.update_params(-1.0);
-        let q_full = DJ_FILTER_Q_MIN
-            + (DJ_FILTER_Q_MAX - DJ_FILTER_Q_MIN) * 1.0_f32.powf(DJ_FILTER_Q_POWER);
-
-        assert!(q_small < q_full, "Q should increase with depth: {} < {}", q_small, q_full);
-        assert!((q_full - DJ_FILTER_Q_MAX).abs() < 0.001, "Full depth should reach max Q");
+    fn a_fast_fader_does_not_click() {
+        let mut mixer = Mixer::new();
+        let (mut stages, mut peak, mut last) = ([0.0_f32; 4], 0.0_f32, 1.0);
+        for block in 0..120 {
+            // Cut and back
+            mixer.channel_mut(0).unwrap().volume = if block % 40 < 20 { 1.0 } else { 0.0 };
+            let mut decks: [StereoBuffer; NUM_DECKS] = std::array::from_fn(|_| StereoBuffer::silence(256));
+            for (i, s) in decks[0].iter_mut().enumerate() {
+                let v = 0.5 * ((block * 256 + i) as f32 * 55.0 * std::f32::consts::TAU / 48_000.0).sin();
+                *s = StereoSample::new(v, v);
+            }
+            let (mut m, mut c) = (StereoBuffer::silence(256), StereoBuffer::silence(256));
+            mixer.process(&mut decks, &mut m, &mut c);
+            for s in m.iter() {
+                let mut v = s.left;
+                for stage in &mut stages {
+                    *stage += 0.23 * (v - *stage);
+                    v -= *stage;
+                }
+                if block > 10 {
+                    peak = peak.max(v.abs());
+                }
+            }
+            last = m[255].left;
+        }
+        assert_eq!(last, 0.0, "a closed fader is silent");
+        let db = 20.0 * peak.log10();
+        println!("fast fader: {db:.0} dBFS");
+        assert!(db < -50.0, "click of {db:.0} dBFS");
     }
 }

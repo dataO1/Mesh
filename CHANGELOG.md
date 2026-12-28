@@ -169,6 +169,12 @@ All notable changes to Mesh are documented in this file.
 
 ### Changed
 
+- **EQ is a real three-band isolator** — The bands split at 250 Hz and
+  2.5 kHz with 24 dB per octave. A band turned down is completely gone and
+  no longer takes its neighbours along: low kill used to cut 8.5 dB at
+  500 Hz, mid kill 13 dB at 100 Hz. While all knobs are centered and
+  untouched, the sound stays bit-identical.
+
 - **Releases only build after all tests pass**, and tests run for every
   pushed branch.
 
@@ -271,6 +277,9 @@ All notable changes to Mesh are documented in this file.
   and still highlights proven follow-up rows.
 
 ### Fixed
+
+- **Fader, trim, EQ, filter, master and headphone knobs clicked** — They
+  jumped once per audio buffer. All of them glide now.
 
 - **Settings and MIDI mappings could get lost in a power cut** — Files are
   written next to the old one and swapped in when complete. The previous
