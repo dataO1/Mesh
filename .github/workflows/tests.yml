@@ -1,0 +1,105 @@
+name: Tests
+
+# Runs for every pushed branch, and before every release (called by release.yml).
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Engine, player, MIDI and widgets
+  player:
+    name: Player and engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev cmake \
+            libasound2-dev libjack-jackd2-dev libudev-dev libssl-dev libdbus-1-dev \
+            libxkbcommon-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-icccm4-dev \
+            libxcb-ewmh-dev libxcb-keysyms1-dev libxcb-cursor-dev libxcb-randr0-dev
+
+      # [patch.crates-io] in Cargo.toml needs these, see nix/devshell.nix
+      - name: Prepare patched crates
+        run: |
+          mkdir -p patches
+          for crate in libpd-sys:0.3.4 libpd-rs:0.2.0; do
+            name=${crate%:*} version=${crate#*:}
+            curl -sfL --retry 5 --retry-all-errors "https://static.crates.io/crates/$name/$name-$version.crate" | tar xz -C patches
+            mv "patches/$name-$version" "patches/$name"
+          done
+          sed -i 's/const PD_FLOATSIZE: &str = "64"/const PD_FLOATSIZE: \&str = "32"/' patches/libpd-sys/build.rs
+          sed -i 's/\*const i8/\*const os::raw::c_char/g' patches/libpd-rs/src/functions/receive.rs
+
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: tests-${{ hashFiles('Cargo.lock') }}
+          restore-keys: tests-
+
+      - name: Test engine
+        run: cargo test -p mesh-core -p mesh-files --no-default-features --lib
+
+      - name: Test player, MIDI and widgets
+        run: cargo test -p mesh-player -p mesh-midi -p mesh-widgets --no-default-features
+
+      - name: Check the embedded build's code
+        run: cargo check -p mesh-player --no-default-features --features embedded-rt,jack-backend
+
+  # Import, analysis and separation. Tests that need models or a GPU are
+  # ignored by default.
+  cue:
+    name: Mesh-cue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Nix store cache
+        uses: DeterminateSystems/magic-nix-cache-action@v8
+        with:
+          use-flakehub: false
+
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: tests-cue-${{ hashFiles('Cargo.lock', 'flake.lock') }}
+          restore-keys: tests-cue-
+
+      - name: Test mesh-cue
+        run: nix develop -c cargo test -p mesh-cue

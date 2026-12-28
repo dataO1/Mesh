@@ -155,11 +155,19 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # ===========================================================================
+  # Tests: nothing is built or offered to devices unless they pass
+  # ===========================================================================
+  test:
+    name: Tests
+    needs: create-release
+    uses: ./.github/workflows/tests.yml
+
+  # ===========================================================================
   # Job 2: Build Linux .deb packages (CPU)
   # ===========================================================================
   build-deb:
     name: Build .deb (CPU)
-    needs: create-release
+    needs: [create-release, test]
     runs-on: ubuntu-latest
 
     steps:
@@ -220,7 +228,7 @@ jobs:
   # ===========================================================================
   build-deb-cuda:
     name: Build .deb (CUDA)
-    needs: create-release
+    needs: [create-release, test]
     runs-on: ubuntu-latest
 
     steps:
@@ -281,7 +289,7 @@ jobs:
   # ===========================================================================
   build-windows:
     name: Build Windows
-    needs: create-release
+    needs: [create-release, test]
     runs-on: ubuntu-latest
 
     steps:
@@ -341,7 +349,7 @@ jobs:
   # ===========================================================================
   build-models:
     name: Sync Models
-    needs: create-release
+    needs: [create-release, test]
     runs-on: ubuntu-latest
 
     steps:
@@ -424,7 +432,7 @@ jobs:
   # from here instead of compiling from source.
   build-aarch64:
     name: Build aarch64 + Cache
-    needs: create-release
+    needs: [create-release, test]
     runs-on: ubuntu-24.04-arm  # Native aarch64 runner (free for public repos)
 
     steps:

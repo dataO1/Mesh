@@ -169,6 +169,9 @@ All notable changes to Mesh are documented in this file.
 
 ### Changed
 
+- **Releases only build after all tests pass**, and tests run for every
+  pushed branch.
+
 - **Mutes, solos, effects and jumps react at once** — The time stretcher now
   comes before mute/solo and effects, and decks read ahead by its latency.
   Before, all of these were heard about 120 ms late on a stretched deck.
