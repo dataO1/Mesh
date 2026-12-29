@@ -4156,7 +4156,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-core"
-version = "0.9.13-rc.18"
+version = "0.9.13-rc.19"
 dependencies = [
  "anyhow",
  "basedrop",
@@ -4199,7 +4199,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-cue"
-version = "0.9.13-rc.18"
+version = "0.9.13-rc.19"
 dependencies = [
  "anyhow",
  "basedrop",
@@ -4239,7 +4239,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-files"
-version = "0.9.13-rc.18"
+version = "0.9.13-rc.19"
 dependencies = [
  "log",
  "tempfile",
@@ -4247,7 +4247,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-midi"
-version = "0.9.13-rc.18"
+version = "0.9.13-rc.19"
 dependencies = [
  "anyhow",
  "dirs",
@@ -4266,7 +4266,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-player"
-version = "0.9.13-rc.18"
+version = "0.9.13-rc.19"
 dependencies = [
  "anyhow",
  "basedrop",
@@ -4291,7 +4291,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-widgets"
-version = "0.9.13-rc.18"
+version = "0.9.13-rc.19"
 dependencies = [
  "basedrop",
  "bytemuck",
