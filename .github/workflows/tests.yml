@@ -91,15 +91,16 @@ jobs:
         with:
           use-flakehub: false
 
-      - name: Restore build cache
+      # Only the downloads. The build folder must not be kept: CMake writes the
+      # temporary path of this run's Nix shell into it, so the next run fails.
+      - name: Restore downloaded crates
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: tests-cue-${{ hashFiles('Cargo.lock', 'flake.lock') }}
-          restore-keys: tests-cue-
+          key: tests-cue-crates-${{ hashFiles('Cargo.lock') }}
+          restore-keys: tests-cue-crates-
 
       - name: Test mesh-cue
         run: nix develop -c cargo test -p mesh-cue
