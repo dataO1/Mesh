@@ -36,6 +36,7 @@ pub(crate) use queries::{TrackQuery, PlaylistQuery, SimilarityQuery, CuePointQue
 pub use service::{DatabaseService, Track, MlScores};
 
 use cozo::{DbInstance, DataValue, NamedRows};
+use fs4::FileExt;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -73,7 +74,7 @@ impl MeshDb {
     }
 
     fn create(engine: &str, path: &Path, lock_file: Option<PathBuf>) -> Result<Self, DbError> {
-        let _file = lock_other_programs(&lock_file, File::lock);
+        let _file = lock_other_programs(&lock_file, FileExt::lock);
         let db = DbInstance::new(engine, path, "").map_err(|e| DbError::Open(e.to_string()))?;
         schema::create_all_relations(&db)?;
         Ok(Self { db, access: RwLock::new(()), lock_file })
@@ -82,7 +83,7 @@ impl MeshDb {
     /// Run a mutable CozoScript query, one at a time
     pub fn run_script(&self, script: &str, params: BTreeMap<String, DataValue>) -> Result<NamedRows, DbError> {
         let _alone = self.access.write().unwrap_or_else(|e| e.into_inner());
-        let _file = lock_other_programs(&self.lock_file, File::lock);
+        let _file = lock_other_programs(&self.lock_file, FileExt::lock);
         self.db.run_script(script, params, cozo::ScriptMutability::Mutable)
             .map_err(|e| DbError::Query(e.to_string()))
     }
@@ -90,7 +91,7 @@ impl MeshDb {
     /// Run a read-only query. Any number of them run at the same time.
     pub fn run_query(&self, script: &str, params: BTreeMap<String, DataValue>) -> Result<NamedRows, DbError> {
         let _shared = self.access.read().unwrap_or_else(|e| e.into_inner());
-        let _file = lock_other_programs(&self.lock_file, File::lock_shared);
+        let _file = lock_other_programs(&self.lock_file, FileExt::lock_shared);
         self.db.run_script(script, params, cozo::ScriptMutability::Immutable)
             .map_err(|e| DbError::Query(e.to_string()))
     }
