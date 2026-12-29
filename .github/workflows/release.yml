@@ -10,6 +10,11 @@ on:
         description: 'Version tag (e.g., v0.8.4)'
         required: true
         type: string
+      only:
+        description: 'What to build. "windows" adds Windows to an existing draft whose other builds are done'
+        type: choice
+        options: [all, windows]
+        default: all
 
 permissions:
   contents: write
@@ -155,11 +160,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # ===========================================================================
-  # Tests: nothing is built or offered to devices unless they pass
+  # Tests: nothing is built or offered to devices unless they pass.
+  # With "only", they are skipped here, together with the other builds. They
+  # have already run for the push.
   # ===========================================================================
   test:
     name: Tests
     needs: create-release
+    if: inputs.only != 'windows'
     uses: ./.github/workflows/tests.yml
 
   # ===========================================================================
@@ -290,6 +298,9 @@ jobs:
   build-windows:
     name: Build Windows
     needs: [create-release, test]
+    if: >-
+      !cancelled() && needs.create-release.result == 'success' &&
+      (needs.test.result == 'success' || inputs.only == 'windows')
     runs-on: ubuntu-latest
 
     steps:
@@ -695,9 +706,21 @@ jobs:
           # All four platform builds gate publishing. Embedded devices are NOT
           # blocked by a draft: the updater reads versions.json from the
           # gh-pages cache, which build-aarch64 updates regardless of this gate.
+          if [ "${{ inputs.only }}" = "windows" ]; then
+            # The other builds come from an earlier run: check what it left
+            ASSETS=$(gh release view "$VERSION" --json assets --jq '.assets[].name' --repo "${{ github.repository }}")
+            has() { grep -q "$1" <<< "$ASSETS" && echo success || echo missing; }
+            DEB_OK=$(has '^mesh-cue_.*\.deb$')
+            [ "$(has '^mesh-player_.*\.deb$')" = "success" ] || DEB_OK=missing
+            CUDA_OK=$(has '^mesh-cue-cuda_.*\.deb$')
+            AARCH64_OK=$(gh api "repos/${{ github.repository }}/contents/versions.json?ref=gh-pages" --jq .content | base64 -d \
+              | jq -r --arg v "$VERSION" 'if any(.versions[]; .tag_name == $v) then "success" else "missing" end')
+          fi
+
           if [ "$DEB_OK" = "success" ] && [ "$CUDA_OK" = "success" ] && [ "$WIN_OK" = "success" ] && [ "$AARCH64_OK" = "success" ]; then
             echo "All app builds succeeded — publishing release"
             gh release edit "$VERSION" --draft=false --repo "${{ github.repository }}"
+            echo "PUBLISHED=yes" >> "$GITHUB_ENV"
           else
             echo "::warning::Some builds failed — leaving release as draft"
             echo "  build-deb:      $DEB_OK"
@@ -723,12 +746,7 @@ jobs:
           echo "| Sync Models | ${{ needs.build-models.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
 
-          DEB_OK="${{ needs.build-deb.result }}"
-          CUDA_OK="${{ needs.build-deb-cuda.result }}"
-          WIN_OK="${{ needs.build-windows.result }}"
-          AARCH64_OK="${{ needs.build-aarch64.result }}"
-
-          if [ "$DEB_OK" = "success" ] && [ "$CUDA_OK" = "success" ] && [ "$WIN_OK" = "success" ] && [ "$AARCH64_OK" = "success" ]; then
+          if [ "$PUBLISHED" = "yes" ]; then
             echo "**Release published.**" >> $GITHUB_STEP_SUMMARY
           else
             echo "**Release left as draft** — some builds failed." >> $GITHUB_STEP_SUMMARY
