@@ -1,0 +1,36 @@
+name: Pipeline check (temporary)
+on: { push: { branches: [deps-check] } }
+permissions: { contents: read, packages: write }
+jobs:
+  images: { name: Images, uses: ./.github/workflows/images.yml }
+  test: { name: Tests, needs: images, uses: ./.github/workflows/tests.yml }
+  build-deb: { name: Build .deb, needs: images, uses: ./.github/workflows/build.yml, with: { system: linux, packages: deb } }
+  build-windows: { name: Build Windows, needs: images, uses: ./.github/workflows/build.yml, with: { system: windows, packages: windows } }
+  start-windows:
+    name: Start on Windows
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: packages
+
+      - name: Start both programs
+        shell: pwsh
+        run: packaging/windows-start-test/test.ps1 packages
+
+      - name: Keep what was on the screen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-start-test
+          path: start-test
+          retention-days: 5
+
