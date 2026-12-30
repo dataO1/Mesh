@@ -106,7 +106,6 @@ jobs:
           Download the \`.deb\` package for your system:
           - **mesh-player** — Performance mode (4-deck stem player)
           - **mesh-cue** — Editing mode (waveform editor, analysis, stem separation)
-          - **mesh-cue-cuda** — Editing mode with NVIDIA GPU acceleration
 
           \`\`\`bash
           sudo dpkg -i mesh-player_*.deb mesh-cue_*.deb
@@ -119,7 +118,11 @@ jobs:
           ### Windows (.zip)
 
           Extract the zip and run the \`.exe\` directly. No installation required.
-          GPU acceleration via DirectML (any DirectX 12 GPU).
+
+          ### Graphics cards
+
+          Stem separation in mesh-cue uses AMD, NVIDIA and Intel graphics cards on Linux and Windows.
+          It needs only a current graphics driver. Without a graphics card it runs on the processor.
 
           ### NixOS / Nix
 
@@ -171,10 +174,10 @@ jobs:
     uses: ./.github/workflows/tests.yml
 
   # ===========================================================================
-  # Job 2: Build Linux .deb packages (CPU)
+  # Job 2: Build Linux .deb packages
   # ===========================================================================
   build-deb:
-    name: Build .deb (CPU)
+    name: Build .deb
     needs: [create-release, test]
     runs-on: ubuntu-latest
 
@@ -208,7 +211,8 @@ jobs:
           path: |
             target/deb-build/deps
             target/deb-build/onnxruntime-cpu-*
-          key: deb-native-deps-${{ hashFiles('nix/apps/build-deb.nix') }}
+            target/deb-build/stems-cpp
+          key: deb-native-deps-${{ hashFiles('nix/apps/build-deb.nix', 'packaging/stems-cpp/*') }}
 
       - name: Restore Rust build cache
         uses: actions/cache@v4
@@ -226,74 +230,13 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: deb-cpu
+          name: deb
           path: dist/deb/*.deb
           if-no-files-found: error
           retention-days: 5
 
   # ===========================================================================
-  # Job 3: Build Linux .deb packages (CUDA)
-  # ===========================================================================
-  build-deb-cuda:
-    name: Build .deb (CUDA)
-    needs: [create-release, test]
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Free disk space
-        run: |
-          echo "Before cleanup:"
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
-          sudo rm -rf /usr/local/graalvm /usr/local/share/chromium /usr/local/.ghcup
-          echo "After cleanup:"
-          df -h /
-
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Nix
-        uses: cachix/install-nix-action@v31
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-
-      - name: Nix store cache
-        uses: DeterminateSystems/magic-nix-cache-action@v8
-        with:
-          use-flakehub: false
-
-      - name: Restore native deps cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            target/deb-build/deps
-            target/deb-build/onnxruntime-gpu-*
-          key: deb-native-deps-${{ hashFiles('nix/apps/build-deb.nix') }}
-
-      - name: Restore Rust build cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            target/deb-build/rustup
-            target/deb-build/cargo
-            target/deb-build/target
-          key: deb-cuda-rust-${{ hashFiles('Cargo.lock') }}
-          restore-keys: deb-cuda-rust-
-
-      - name: Build CUDA .deb packages
-        run: nix run .#build-deb-cuda
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: deb-cuda
-          path: dist/deb/*.deb
-          if-no-files-found: error
-          retention-days: 5
-
-  # ===========================================================================
-  # Job 4: Build Windows packages
+  # Job 3: Build Windows packages
   # ===========================================================================
   build-windows:
     name: Build Windows
@@ -334,8 +277,9 @@ jobs:
             target/windows/essentia-win
             target/windows/essentia-host
             target/windows/essentia-src
-            target/windows/onnxruntime-directml-*
-          key: win-native-deps-${{ hashFiles('nix/apps/build-windows.nix') }}
+            target/windows/onnxruntime-cpu-*
+            target/windows/stems-cpp
+          key: win-native-deps-${{ hashFiles('nix/apps/build-windows.nix', 'packaging/stems-cpp/*') }}
 
       - name: Restore Rust build cache
         uses: actions/cache@v4
@@ -356,7 +300,7 @@ jobs:
           retention-days: 5
 
   # ===========================================================================
-  # Job 5: Build and sync ML models to permanent 'models' release
+  # Job 4: Build and sync ML models to permanent 'models' release
   # ===========================================================================
   build-models:
     name: Sync Models
@@ -366,6 +310,36 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # The separation models (*.gguf) are made once from the ONNX files of
+      # earlier versions, which stay in the release for those versions.
+      # mesh-cue checks their SHA-256, and so does the script.
+      - name: Look for the separation models
+        id: separation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          have=$(gh release view models --json assets --jq '.assets[].name')
+          missing=no
+          for name in $(sed -n 's/^ *name: "\(.*\.gguf\)",/\1/p' crates/mesh-cue/src/separation/{htdemucs,roformer}.rs); do
+            grep -qxF "$name" <<< "$have" || { echo "missing: $name"; missing=yes; }
+          done
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        if: steps.separation.outputs.missing == 'yes'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Make and upload the separation models
+        if: steps.separation.outputs.missing == 'yes'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pip install numpy==2.6.0 onnx==1.24.0 gguf==0.19.0
+          tools/separation-models/build.sh separation-models
+          gh release upload models separation-models/*.gguf --clobber
 
       - name: Install Nix
         uses: cachix/install-nix-action@v31
@@ -408,13 +382,6 @@ jobs:
       # once locally to produce the LoRA-v2 tuned encoder; mesh-cue auto-installs
       # the ONNX into ~/.cache/mesh-cue/ml-models/ on first launch.
 
-      # NOTE: The High quality separation model
-      # (bs_roformer_sw_6stem_13s_fp16.onnx, 357,936,365 bytes, SHA-256
-      # 2fd77c88e3fb049eed18d7e3b3c1dbf3c401f61e9c04e58375c557a5a27157fe) is a
-      # prebuilt ONNX from the DotCharter releases, not built here. It was
-      # uploaded to the 'models' release by hand once. The upload below only
-      # replaces the files it builds, so it leaves that file in place.
-
       - name: Upload models to permanent release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -435,7 +402,7 @@ jobs:
           echo "Models synced to 'models' release."
 
   # ===========================================================================
-  # Job 6: Build aarch64 mesh-player and publish Nix binary cache
+  # Job 5: Build aarch64 mesh-player and publish Nix binary cache
   # ===========================================================================
   # Runs on every version tag so embedded devices can update via nixos-rebuild.
   # The binary cache is served as static files from GitHub Pages at
@@ -654,11 +621,11 @@ jobs:
         run: rm -f /tmp/cache-priv-key.pem
 
   # ===========================================================================
-  # Job 7: Collect artifacts and publish release
+  # Job 6: Collect artifacts and publish release
   # ===========================================================================
   publish-release:
     name: Publish Release
-    needs: [create-release, build-deb, build-deb-cuda, build-windows, build-models, build-aarch64]
+    needs: [create-release, build-deb, build-windows, build-models, build-aarch64]
     runs-on: ubuntu-latest
     if: always() && needs.create-release.result == 'success'
 
@@ -698,13 +665,17 @@ jobs:
           VERSION="${{ needs.create-release.outputs.version }}"
 
           DEB_OK="${{ needs.build-deb.result }}"
-          CUDA_OK="${{ needs.build-deb-cuda.result }}"
           WIN_OK="${{ needs.build-windows.result }}"
           AARCH64_OK="${{ needs.build-aarch64.result }}"
-          MODELS_OK="${{ needs.build-models.result }}"
+          # mesh-cue downloads its separation models on first use
+          MODELS_OK=success
+          MODELS=$(gh release view models --json assets --jq '.assets[].name' --repo "${{ github.repository }}")
+          for name in htdemucs_f32.gguf bs_roformer_sw_6stem_f16.gguf; do
+            grep -qxF "$name" <<< "$MODELS" || MODELS_OK=missing
+          done
 
-          # All four platform builds gate publishing. Embedded devices are NOT
-          # blocked by a draft: the updater reads versions.json from the
+          # All platform builds and the models gate publishing. Embedded devices
+          # are NOT blocked by a draft: the updater reads versions.json from the
           # gh-pages cache, which build-aarch64 updates regardless of this gate.
           if [ "${{ inputs.only }}" = "windows" ]; then
             # The other builds come from an earlier run: check what it left
@@ -712,22 +683,20 @@ jobs:
             has() { grep -q "$1" <<< "$ASSETS" && echo success || echo missing; }
             DEB_OK=$(has '^mesh-cue_.*\.deb$')
             [ "$(has '^mesh-player_.*\.deb$')" = "success" ] || DEB_OK=missing
-            CUDA_OK=$(has '^mesh-cue-cuda_.*\.deb$')
             AARCH64_OK=$(gh api "repos/${{ github.repository }}/contents/versions.json?ref=gh-pages" --jq .content | base64 -d \
               | jq -r --arg v "$VERSION" 'if any(.versions[]; .tag_name == $v) then "success" else "missing" end')
           fi
 
-          if [ "$DEB_OK" = "success" ] && [ "$CUDA_OK" = "success" ] && [ "$WIN_OK" = "success" ] && [ "$AARCH64_OK" = "success" ]; then
+          if [ "$DEB_OK" = "success" ] && [ "$WIN_OK" = "success" ] && [ "$AARCH64_OK" = "success" ] && [ "$MODELS_OK" = "success" ]; then
             echo "All app builds succeeded — publishing release"
             gh release edit "$VERSION" --draft=false --repo "${{ github.repository }}"
             echo "PUBLISHED=yes" >> "$GITHUB_ENV"
           else
             echo "::warning::Some builds failed — leaving release as draft"
             echo "  build-deb:      $DEB_OK"
-            echo "  build-deb-cuda: $CUDA_OK"
             echo "  build-windows:  $WIN_OK"
             echo "  build-aarch64:  $AARCH64_OK"
-            echo "  build-models:   $MODELS_OK"
+            echo "  models:         $MODELS_OK"
           fi
 
       - name: Summary
@@ -739,8 +708,7 @@ jobs:
           echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
           echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
           echo "| Create Release | ${{ needs.create-release.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Build .deb (CPU) | ${{ needs.build-deb.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Build .deb (CUDA) | ${{ needs.build-deb-cuda.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Build .deb | ${{ needs.build-deb.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Build Windows | ${{ needs.build-windows.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Build aarch64 + Cache | ${{ needs.build-aarch64.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Sync Models | ${{ needs.build-models.result }} |" >> $GITHUB_STEP_SUMMARY

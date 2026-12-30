@@ -111,3 +111,12 @@ jobs:
 
       - name: Test mesh-cue
         run: nix develop -c cargo test -p mesh-cue
+
+      # GitHub's machines have no graphics card. Mesa's software Vulkan device
+      # runs the same shaders, only slower.
+      - name: Test separation on a Vulkan device
+        run: |
+          mesa=$(nix build --no-link --print-out-paths --inputs-from . 'nixpkgs#mesa^out')
+          export VK_DRIVER_FILES=$(ls "$mesa"/share/vulkan/icd.d/lvp_icd.*.json)
+          export GGML_VK_VISIBLE_DEVICES=0 MESH_TEST_GPU=1
+          nix develop -c cargo test -p mesh-cue --lib separation::engine -- --nocapture
