@@ -130,6 +130,13 @@ let
     zlib
   ];
 
+  # Checksums of the libraries Cargo.lock takes from git, to change with them.
+  # Not `allowBuiltinFetchGit`: Nix would run git already to find out what to
+  # install, and the updater of a device has no git.
+  cargoGitHashes = {
+    "clack-host-0.2.0" = "sha256-t0JKpMwzN8OJPw9vyNOoowCIPeVVB2orkmZMEEh+CDo=";
+  };
+
   # Clang library that reads C headers for bindgen. libpd-sys has an older
   # bindgen, which cannot read unions with Clang 22 and newer.
   bindgenClang = pkgs.llvmPackages_21.libclang;
@@ -142,5 +149,5 @@ let
   stemsCpp = import ./packages/stems-cpp.nix { inherit pkgs; };
 
 in {
-  inherit essentia stemsCpp bindgenEnv runtimeInputs buildOnlyInputs buildInputs libraryPath essentiaDeps;
+  inherit essentia stemsCpp bindgenEnv cargoGitHashes runtimeInputs buildOnlyInputs buildInputs libraryPath essentiaDeps;
 }

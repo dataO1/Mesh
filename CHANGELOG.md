@@ -328,8 +328,9 @@ All notable changes to Mesh are documented in this file.
 - **Windows: no more silent end** — When Mesh cannot start or crashes, a
   window shows the reason.
 
-- **Orange Pi: updates of the whole system** — The device had to compile its
-  kernel for the new system, which failed. Everything now comes ready made.
+- **Orange Pi: the update to rc.20 failed** — The device needed `git`, which
+  it does not have, and would have had to compile its kernel. Everything now
+  comes ready made.
 
 - **Debian packages ask for a library they need on X11** — On a minimal
   system without `libxkbcommon-x11-0`, Mesh stopped right at the start.

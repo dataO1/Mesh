@@ -204,6 +204,7 @@ in
     # Allow mesh user to trigger updates via systemd service
     systemd.services.mesh-update = {
       description = "Mesh Player System Update";
+      path = [ pkgs.git ];  # Nix runs it for flake inputs from git
       serviceConfig = {
         Type = "oneshot";
         ExecStart = pkgs.writeShellScript "mesh-update" ''

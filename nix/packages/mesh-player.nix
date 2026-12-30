@@ -58,11 +58,9 @@ in rustPlatform.buildRustPackage {
   inherit version;
   src = rustSrc;
 
-  # Use lockfile directly — no manual hash updates needed on dep changes.
-  # allowBuiltinFetchGit handles git deps (clack).
   cargoLock = {
     lockFile = ./../../Cargo.lock;
-    allowBuiltinFetchGit = true;
+    outputHashes = common.cargoGitHashes;
   };
 
   # strictDeps: nativeBuildInputs run on build machine, buildInputs link for target

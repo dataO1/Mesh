@@ -483,13 +483,18 @@ jobs:
           # GitHub takes no files above 100 MB
           [ -z "$(find "${CACHE_DIR}" -size +95M -print -quit)" ]
 
-      # Install into an empty store, like a device, with compiling forbidden
+      # Install into an empty store, like a device: without git, with nothing
+      # downloaded before, and with compiling forbidden
       - name: A device gets everything from the caches
         run: |
-          sudo $(which nix) build --store /tmp/device --max-jobs 0 --no-link \
+          mkdir /tmp/source && git archive HEAD | tar x -C /tmp/source
+          NIX=$(readlink -f "$(which nix)")
+          sudo env -i HOME=$(mktemp -d) PATH=/nonexistent NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+            "$NIX" --extra-experimental-features "nix-command flakes" build \
+            --store /tmp/device --max-jobs 0 --no-link \
             --option substituters "https://cache.nixos.org/ file://$(pwd)/${{ env.CACHE_NAME }}" \
             --option trusted-public-keys "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= mesh-embedded:vLo1l3Abp0Uzcn21wR3oXvmZxZb1Z1rbk+ggTOIGmeQ=" \
-            "git+file://$(pwd)#nixosConfigurations.mesh-embedded.config.system.build.toplevel"
+            "path:/tmp/source#nixosConfigurations.mesh-embedded.config.system.build.toplevel"
           sudo rm -rf /tmp/device
 
       - name: Verify cache signatures
