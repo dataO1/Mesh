@@ -451,6 +451,7 @@ impl MeshApp {
 
     /// Update application state
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        mesh_core::startup::window_is_alive();
         match message {
             Message::Tick => super::handlers::tick::handle(self),
             Message::UpdateLeds => super::handlers::led_feedback::handle(self),

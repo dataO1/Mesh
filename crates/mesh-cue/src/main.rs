@@ -23,9 +23,7 @@ fn main() -> iced::Result {
     mesh_core::startup::choose_graphics();
 
     // Initialize logger - set RUST_LOG=debug for verbose output
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-        .format_timestamp_millis()
-        .init();
+    mesh_core::startup::start_logging("Mesh Cue", "info");
 
     log::info!("mesh-cue starting up");
 

@@ -137,9 +137,7 @@ fn main() -> iced::Result {
     let start_midi_learn = args.iter().any(|arg| arg == "--midi-learn");
 
     // Initialize logger - set RUST_LOG=debug for verbose output
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-        .format_timestamp_millis()
-        .init();
+    mesh_core::startup::start_logging("Mesh Player", "info");
 
     log::info!("mesh-player starting up");
     if start_midi_learn {

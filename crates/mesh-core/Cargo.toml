@@ -40,6 +40,7 @@ bytemuck = { version = "1.25", features = ["derive"] }
 rubato = "5.2"   # High-quality sample rate conversion
 symphonia = { version = "0.6", features = ["flac"] }  # FLAC audio decoding
 log = "0.4"
+env_logger = "0.11"
 thiserror.workspace = true
 
 # CLAP plugin hosting

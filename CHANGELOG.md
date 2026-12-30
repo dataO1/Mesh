@@ -331,6 +331,10 @@ All notable changes to Mesh are documented in this file.
   graphics card. The environment variables `WGPU_BACKEND` (`vulkan`) and
   `WGPU_POWER_PREF` (`high`) bring the old way back.
 
+- **Windows: a graphics driver that stops working is reported** — The window
+  used to stand still without a word, and the log grew by megabytes. Mesh now
+  says what happened and offers to start again without the graphics card.
+
 - **Windows: no more silent end** — When Mesh cannot start or crashes, a
   window shows the reason.
 

@@ -303,6 +303,7 @@ impl MeshCueApp {
 
     /// Update state based on message
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        mesh_core::startup::window_is_alive();
         match message {
             // Navigation
             Message::SwitchView(view) => {
