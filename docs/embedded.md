@@ -48,7 +48,7 @@ I2S is enabled via device tree overlay in the NixOS config. No soldering -- jump
 
 ### Step 1: Download the SD Image
 
-Find the latest `sdimage-*` release on [GitHub Releases](https://github.com/dataO1/Mesh/releases). The image is compressed with zstd.
+Find the newest release named "Orange Pi 5: SD card image" on [GitHub Releases](https://github.com/dataO1/Mesh/releases). The image is compressed with zstd.
 
 ### Step 2: Flash to microSD
 
