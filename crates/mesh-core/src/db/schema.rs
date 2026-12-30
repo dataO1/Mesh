@@ -957,28 +957,38 @@ mod tests {
          first_beat_sample: Int default 0",
     ];
 
+    /// Put two tracks into a new database, in one of the old formats
+    fn fill_old_database(db: &DbInstance, version: usize) {
+        let columns = OLD_TRACKS[version];
+        let run = |script: &str| {
+            db.run_script(script, Default::default(), cozo::ScriptMutability::Mutable)
+                .unwrap_or_else(|e| panic!("version {version}: {e}\n{script}"))
+        };
+        run(&format!(
+            "{{:create tracks {{ id: Int => path: String, folder_path: String, {columns}, \
+             file_mtime: Int, file_size: Int, waveform_path: String? }}}}"
+        ));
+        run("{:create played_after { from_track: Int, to_track: Int => count: Int, avg_transition_quality: Float? }}");
+        run("{:create ml_embeddings { track_id: Int => vec: <F32; 1280> }}");
+        // This one had no default when it was new
+        let (lufs, null) = if columns.contains("integrated_lufs") { ("integrated_lufs, ", "null, ") } else { ("", "") };
+        run(&format!("?[id, path, folder_path, name, artist, bpm, original_bpm, key, duration_seconds, lufs, {lufs}drop_marker, \
+             file_mtime, file_size, waveform_path] <- [\
+             [7, '/a.flac', 'dnb', 'One', 'Me', 174.0, 174.0, '8A', 300.5, -9.0, {null}1234, 5, 6, null], \
+             [8, '/b.flac', '', 'Two', null, null, null, null, 10.0, null, {null}null, 5, 6, null]] \
+             :put tracks {{id => path, folder_path, name, artist, bpm, original_bpm, key, duration_seconds, lufs, {lufs}\
+             drop_marker, file_mtime, file_size, waveform_path}}"));
+    }
+
     #[test]
     fn databases_of_all_earlier_versions_open() {
-        for (version, columns) in OLD_TRACKS.iter().enumerate() {
+        for version in 0..OLD_TRACKS.len() {
             let db = DbInstance::new("mem", "", "").unwrap();
+            fill_old_database(&db, version);
             let run = |script: &str| {
                 db.run_script(script, Default::default(), cozo::ScriptMutability::Mutable)
                     .unwrap_or_else(|e| panic!("version {version}: {e}\n{script}"))
             };
-            run(&format!(
-                "{{:create tracks {{ id: Int => path: String, folder_path: String, {columns}, \
-                 file_mtime: Int, file_size: Int, waveform_path: String? }}}}"
-            ));
-            run("{:create played_after { from_track: Int, to_track: Int => count: Int, avg_transition_quality: Float? }}");
-            run("{:create ml_embeddings { track_id: Int => vec: <F32; 1280> }}");
-            // This one had no default when it was new
-            let (lufs, null) = if columns.contains("integrated_lufs") { ("integrated_lufs, ", "null, ") } else { ("", "") };
-            run(&format!("?[id, path, folder_path, name, artist, bpm, original_bpm, key, duration_seconds, lufs, {lufs}drop_marker, \
-                 file_mtime, file_size, waveform_path] <- [\
-                 [7, '/a.flac', 'dnb', 'One', 'Me', 174.0, 174.0, '8A', 300.5, -9.0, {null}1234, 5, 6, null], \
-                 [8, '/b.flac', '', 'Two', null, null, null, null, 10.0, null, {null}null, 5, 6, null]] \
-                 :put tracks {{id => path, folder_path, name, artist, bpm, original_bpm, key, duration_seconds, lufs, {lufs}\
-                 drop_marker, file_mtime, file_size, waveform_path}}"));
 
             // The second time finds everything in place
             create_all_relations(&db).unwrap_or_else(|e| panic!("version {version}: {e}"));
@@ -997,6 +1007,16 @@ mod tests {
             run("?[from_id, to_id] := *played_after{from_id, to_id}");
             assert!(run("::indices ml_embeddings").rows.iter().any(|r| r[0].get_str() == Some("similarity_index")));
         }
+    }
+
+    /// Makes the file that the release's start test on Windows opens:
+    /// `OLD_DATABASE=packaging/windows-start-test/mesh.db cargo test -p mesh-core old_database_file -- --ignored`
+    #[test]
+    #[ignore = "writes a file"]
+    fn old_database_file() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(std::env::var("OLD_DATABASE").unwrap());
+        let _ = std::fs::remove_file(&path);
+        fill_old_database(&DbInstance::new("sqlite", path, "").unwrap(), 1);
     }
 
 
