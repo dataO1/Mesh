@@ -3,7 +3,7 @@
 # This is a stripped-down version of mesh-build.nix that:
 # - Only builds mesh-player (no mesh-cue)
 # - Uses strictDeps = true for cross-compilation support
-# - Excludes mesh-cue-specific dependencies (ort/ONNX, load-dynamic)
+# - Excludes mesh-cue-specific dependencies (Essentia, ort/ONNX, load-dynamic)
 #
 # Cross-compilation: When buildPlatform != hostPlatform (e.g. building
 # aarch64 from x86_64), Nix automatically configures a cross-compiler.
@@ -37,10 +37,6 @@ let
       pkgs.lib.hasSuffix ".json" baseName;
   };
 
-  meshBuildInputs = common.runtimeInputs ++ [
-    common.essentia
-  ] ++ common.essentiaDeps;
-
   # Patched crate sources fetched from crates.io (not vendored due to [patch.crates-io])
   libpdSysSrc = pkgs.fetchurl {
     url = "https://crates.io/api/v1/crates/libpd-sys/0.3.4/download";
@@ -73,12 +69,9 @@ in rustPlatform.buildRustPackage {
     gnumake
   ];
 
-  buildInputs = meshBuildInputs;
+  buildInputs = common.runtimeInputs;
 
   inherit (common.bindgenEnv) LIBCLANG_PATH BINDGEN_EXTRA_CLANG_ARGS;
-  PKG_CONFIG_PATH = "${common.essentia}/lib/pkgconfig";
-  USE_TENSORFLOW = "0";
-  CPLUS_INCLUDE_PATH = "${pkgs.eigen}/include/eigen3";
 
   # Cross-compilation: override RUSTFLAGS since .cargo/config.toml may not apply
   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS =
