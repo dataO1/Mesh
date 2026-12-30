@@ -51,6 +51,19 @@ pub(super) fn device_name(device: &cpal::Device) -> Option<String> {
     }
 }
 
+/// If a device is offered to the user
+///
+/// cpal also lists ALSA's "null" device, which plays nothing, and every sound
+/// card a second time by its number ("hw:CARD=0,DEV=0"), which can change with
+/// each start. The configuration stores positions in the list, so an entry more
+/// or less would also move a saved choice to another device.
+fn is_offered(host: &str, name: &str) -> bool {
+    let by_number = name
+        .split_once("hw:CARD=")
+        .is_some_and(|(_, card)| card.starts_with(|c: char| c.is_ascii_digit()));
+    host != "ALSA" || (name != "null" && !by_number)
+}
+
 /// Get the default/fallback audio host for the current platform.
 fn get_default_host() -> Host {
     cpal::default_host()
@@ -106,7 +119,9 @@ pub fn get_output_devices() -> AudioResult<Vec<AudioDevice>> {
         };
 
         for device in devices_iter {
-            let Some(name) = device_name(&device) else { continue };
+            let Some(name) = device_name(&device).filter(|n| is_offered(&host_name_str, n)) else {
+                continue;
+            };
 
             let is_default = default_device_name.as_ref() == Some(&name);
 
@@ -276,6 +291,17 @@ pub fn get_available_output_devices() -> Vec<OutputDevice> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_and_silent_devices_are_not_offered() {
+        for name in ["default", "pipewire", "hw:CARD=USB,DEV=0", "plughw:CARD=D2i2,DEV=0", "sysdefault:CARD=PCH"] {
+            assert!(is_offered("ALSA", name), "{name}");
+        }
+        for name in ["null", "hw:CARD=0,DEV=0", "plughw:CARD=12,DEV=3"] {
+            assert!(!is_offered("ALSA", name), "{name}");
+        }
+        assert!(is_offered("WASAPI", "null"));
+    }
 
     #[test]
     fn test_device_enumeration() {

@@ -61,6 +61,7 @@ pub fn convert_rate(audio: StereoAudio, target_rate: u32) -> Result<StereoAudio>
 
 /// Decode an audio file to interleaved f32 samples, with its rate and channel count
 fn decode_audio(path: &Path) -> Result<(Vec<f32>, u32, u16)> {
+    use symphonia::core::codecs::audio::well_known::CODEC_ID_VORBIS;
     use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::errors::Error;
     use symphonia::core::formats::probe::Hint;
@@ -96,7 +97,8 @@ fn decode_audio(path: &Path) -> Result<(Vec<f32>, u32, u16)> {
 
     // Keep the silence that MP3 and AAC encoders add at the start. Tracks
     // imported so far contain it, and a new import has to line up with them.
-    let options = AudioDecoderOptions::default().gapless(false);
+    // Vorbis never had it: the 128 frames it would add are not audio.
+    let options = AudioDecoderOptions::default().gapless(params.codec == CODEC_ID_VORBIS);
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(params, &options)
         .map_err(|e| unsupported(e.to_string()))?;
