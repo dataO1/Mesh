@@ -178,6 +178,22 @@ All notable changes to Mesh are documented in this file.
 
 ### Changed
 
+- **All libraries updated** — Mesh now uses the newest stable version of
+  every library, on every platform the same Rust version (1.100.1), and
+  ONNX Runtime 1.32 with the same analysis results as before. What you can
+  notice:
+  - Windows: with no output chosen in the settings, the sound follows when
+    the system's default output changes. Unplugging a sound card in use no
+    longer risks a crash.
+  - Linux: ALSA outputs try to come back after standby and after dropouts.
+  - MP3 and OGG files that go above full scale, as loud masters do, are no
+    longer cut off there when they are imported.
+  - Wi-Fi: a newer NetworkManager library for scanning and connecting.
+
+- **Orange Pi: updated system** — NixOS with Mesa 26.3 (graphics),
+  PipeWire 1.6 (audio), cage 0.3 and systemd 262. The kernel stays the
+  same.
+
 - **One mesh-cue package for Linux** — `mesh-cue-cuda` is gone. The normal
   `mesh-cue` package uses the graphics card if there is one. Installing it
   replaces either of the old packages.
