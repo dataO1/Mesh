@@ -1,0 +1,10 @@
+StorePath: /nix/store/qkaiafirk9ssnncyglg5r7wx0dcnnkmv-mesh-player-0.9.13-rc.19
+URL: nar/056rnkahiqbjbjvss4dywpv6r2gf0sybcma5zymw2qlvfs88zf82.nar.xz
+Compression: xz
+FileHash: sha256:056rnkahiqbjbjvss4dywpv6r2gf0sybcma5zymw2qlvfs88zf82
+FileSize: 13218844
+NarHash: sha256:1s5my7c2lg281d6il6n1j0l62sqffl3kmcppxdqgb7sjfsz4qfbq
+NarSize: 50045264
+References: 7b2py1iqgrfdrm4ddwn4dk0h3g7qnypz-alsa-lib-1.2.14 92bxysqjh9wv18ybfmsikhpdngplzfz6-systemd-minimal-libs-258.2 9nia1rznvhxjpdgiqgfh3g1czvij6y7i-libxi-1.8.2 h4qhxh7vwmxgy6w05g0xsf6r1bfi9vga-gcc-15.2.0-lib nrkkl7wdkfm269im62yj4pccp315rq1g-libx11-1.8.12 sr92cpqmj2xiqak0hlwsi7g9m0c99rlz-libxcursor-1.2.3 wjxpaix0cdpww0bldvzsq2d1bjc6g62b-glibc-2.40-66
+Deriver: 9csc7kbvxqdl9cf4gc01mz1x6plgzbr8-mesh-player-0.9.13-rc.19.drv
+Sig: mesh-embedded:qT2KFSuT5LZ7+T4WBQ7tjBRie6bpgeX/P3Ra9/GSLKKWuwDuW12s9dEsZZt+ANquoHmH0cZuXi71Al2RWW3NBQ==
