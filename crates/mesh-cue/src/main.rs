@@ -20,6 +20,7 @@ fn main() -> iced::Result {
     // Essentia is not thread-safe, so we run analysis in subprocesses.
     procspawn::init();
     mesh_core::startup::show_fatal_errors("Mesh Cue");
+    mesh_core::startup::choose_graphics();
 
     // Initialize logger - set RUST_LOG=debug for verbose output
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))

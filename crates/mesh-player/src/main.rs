@@ -130,6 +130,7 @@ mod rt_init {
 
 fn main() -> iced::Result {
     mesh_core::startup::show_fatal_errors("Mesh Player");
+    mesh_core::startup::choose_graphics();
 
     // Parse command line arguments
     let args: Vec<String> = std::env::args().collect();

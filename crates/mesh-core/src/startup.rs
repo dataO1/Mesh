@@ -1,4 +1,4 @@
-//! Shows why a program ends unexpectedly
+//! What both programs do first
 
 /// Show a window with the reason when the program's main thread panics.
 ///
@@ -37,3 +37,23 @@ pub fn show_error(program: &str, message: &str) {
 
 #[cfg(not(windows))]
 pub fn show_error(_program: &str, _message: &str) {}
+
+/// Choose what draws the window on Windows, unless WGPU_BACKEND and
+/// WGPU_POWER_PREF ask for something else.
+///
+/// Drawing on an AMD RX 6700 XT (driver 26.12.1) stopped for good two seconds
+/// after the start, with Vulkan and with DirectX 12, and the window froze. The
+/// graphics chip in the processor next to it works. It is fast enough for the
+/// window and leaves the card to the stem separation, which chooses its device
+/// itself. Without such a chip the card draws as before. DirectX 12 comes with
+/// Windows, also on computers without a graphics card.
+///
+/// Call it before anything else starts threads.
+pub fn choose_graphics() {
+    #[cfg(windows)]
+    for (name, value) in [("WGPU_BACKEND", "dx12"), ("WGPU_POWER_PREF", "low")] {
+        if std::env::var_os(name).is_none() {
+            std::env::set_var(name, value);
+        }
+    }
+}

@@ -325,6 +325,12 @@ All notable changes to Mesh are documented in this file.
   once because their database lacks a newer column. It is now converted
   from every earlier format, and all tracks stay.
 
+- **Windows: the window froze after two seconds with an AMD card** — Mesh now
+  draws its window with the graphics chip in the processor, if there is one,
+  and with DirectX 12 instead of Vulkan. Stem separation still uses the
+  graphics card. The environment variables `WGPU_BACKEND` (`vulkan`) and
+  `WGPU_POWER_PREF` (`high`) bring the old way back.
+
 - **Windows: no more silent end** — When Mesh cannot start or crashes, a
   window shows the reason.
 
