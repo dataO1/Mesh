@@ -1,0 +1,503 @@
+diff --git a/src/ahead.h b/src/ahead.h
+new file mode 100644
+index 0000000..3a6cb3d
+--- /dev/null
++++ b/src/ahead.h
+@@ -0,0 +1,91 @@
++// ahead.h — keep the graphics card busy.
++//
++// A track is separated in chunks. Around the network, each one needs work that only the processor
++// does: spectrograms before it, masks and inverse spectrograms after it. One after the other, the
++// graphics card waits for the processor half of the time. So the next chunks are prepared, and
++// the last ones finished, in threads of their own while the network runs.
++//
++// Nothing here depends on the kind of device: a fast one finds the next chunk ready, a slow one
++// just has it ready earlier. The network itself always runs in the calling thread, and the
++// results are handed over in order, so the sound is the same to the last bit.
++#pragma once
++
++#include "ggml-backend.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cstdlib>
++#include <deque>
++#include <future>
++#include <thread>
++#include <utility>
++#include <vector>
++
++namespace st {
++
++// Call f(0) to f(n - 1), on as many threads as there are processors
++template <class F>
++void parallel_for(int n, const F& f) {
++    const int threads = std::min(n, std::max(1, (int)std::thread::hardware_concurrency()));
++    if (threads <= 1) {
++        for (int i = 0; i < n; i++) f(i);
++        return;
++    }
++    std::atomic<int> next{0};
++    std::vector<std::future<void>> workers;   // a future waits for its thread, also after an exception
++    for (int k = 0; k < threads; k++)
++        workers.push_back(std::async(std::launch::async, [&] {
++            for (int i; (i = next.fetch_add(1)) < n;) f(i);
++        }));
++    for (auto& w : workers) w.get();
++}
++
++// For every chunk i of n: prepare(i) -> P, compute(i, P&) -> R, finish(P&, R&) -> Y, merge(i, Y&).
++// compute and merge run in this thread, in order. prepare and finish may run in any thread, up to
++// `ahead` chunks before and after compute. Chunks take a few hundred MB, so that stays small.
++// With ahead == 0 (the network runs on the processor and needs all of it) everything runs in turn.
++template <class Prepare, class Compute, class Finish, class Merge>
++void run_ahead(int n, int ahead, const Prepare& prepare, const Compute& compute, const Finish& finish,
++               const Merge& merge) {
++    using P = decltype(prepare(0));
++    using R = decltype(compute(0, std::declval<P&>()));
++    using Y = decltype(finish(std::declval<P&>(), std::declval<R&>()));
++    if (ahead <= 0) {
++        for (int i = 0; i < n; i++) {
++            P p = prepare(i);
++            R r = compute(i, p);
++            Y y = finish(p, r);
++            merge(i, y);
++        }
++        return;
++    }
++    std::deque<std::future<P>> prepared;
++    std::deque<std::future<Y>> finished;
++    int started = 0, merged = 0;
++    auto merge_next = [&] {
++        Y y = finished.front().get();
++        finished.pop_front();
++        merge(merged++, y);
++    };
++    for (int i = 0; i < n; i++) {
++        for (; started < n && started <= i + ahead; started++)
++            prepared.push_back(std::async(std::launch::async, [&prepare, k = started] { return prepare(k); }));
++        P p = prepared.front().get();
++        prepared.pop_front();
++        R r = compute(i, p);
++        while ((int)finished.size() >= ahead) merge_next();
++        finished.push_back(std::async(std::launch::async, [&finish, p = std::move(p), r = std::move(r)]() mutable {
++            return finish(p, r);
++        }));
++    }
++    while (!finished.empty()) merge_next();
++}
++
++// How many chunks to have ready: enough that one is always waiting, few enough for the memory
++inline int chunks_ahead(ggml_backend_t backend) {
++    if (const char* v = std::getenv("STEMS_AHEAD")) return std::atoi(v);   // to try and to test
++    const ggml_backend_dev_t dev = ggml_backend_get_device(backend);
++    return dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU ? 0 : 2;
++}
++
++} // namespace st
+diff --git a/src/htdemucs.cpp b/src/htdemucs.cpp
+index 46848d5..23fb8ba 100644
+--- a/src/htdemucs.cpp
++++ b/src/htdemucs.cpp
+@@ -12,6 +12,7 @@
+ // Every matmul asks for GGML_PREC_F32. On Vulkan that is what keeps the operands out of fp16,
+ // which costs the quiet stems 60 dB of SNR (docs/PARITY.md).
+ #include "htdemucs.h"
++#include "ahead.h"
+ 
+ #include "gguf_model.h"
+ #include "stft.h"
+@@ -428,41 +429,58 @@ struct HTDemucs::Impl {
+         return g;
+     }
+ 
+-    // HTDemucs.forward on one segment of normalised audio: [C][L] -> [S][C][L].
+-    void run(Graph& g, const float* seg, float* out, const std::string& dump_dir = "") const {
+-        const int S = (int)sources.size(), C = channels, L = segment_samples();
++    struct Prepared {
++        std::vector<float> mag, wav;
++        double mean, sd, meant, sdt;
++    };
++    struct Raw {
++        std::vector<float> x, xt;   // both branches, as the network returns them
++    };
++
++    // HTDemucs.forward on one segment of normalised audio: [C][L] -> [S][C][L], in three steps of
++    // which only `compute` uses the backend.
++    Prepared prepare(const float* seg) const {
++        const int C = channels, L = segment_samples();
+         const int T = n_frames(), F = kNfft / 2;
++        Prepared p;
+ 
+         // Spectrogram, complex-as-channels: channel index c*2 + {re, im}; layout [T, F, 2C].
+-        std::vector<std::vector<cplx>> z(C);
+-        std::vector<float> mag((size_t)2 * C * F * T);
++        std::vector<float>& mag = p.mag;
++        mag.resize((size_t)2 * C * F * T);
+         for (int c = 0; c < C; c++) {
+             int frames = 0;
+-            z[c] = htdemucs_spec(fft, seg + (size_t)c * L, L, frames);
++            const std::vector<cplx> z = htdemucs_spec(fft, seg + (size_t)c * L, L, frames);
+             for (size_t i = 0; i < (size_t)F * T; i++) {
+-                mag[(size_t)(2 * c) * F * T + i] = (float)z[c][i].real();
+-                mag[(size_t)(2 * c + 1) * F * T + i] = (float)z[c][i].imag();
++                mag[(size_t)(2 * c) * F * T + i] = (float)z[i].real();
++                mag[(size_t)(2 * c + 1) * F * T + i] = (float)z[i].imag();
+             }
+         }
+-        const double mean = mean_of(mag.data(), mag.size());
+-        const double sd = std_of(mag.data(), mag.size(), mean);
+-        for (float& v : mag) v = (float)((v - mean) / (1e-5 + sd));
+-
+-        std::vector<float> wav(seg, seg + (size_t)C * L);
+-        const double meant = mean_of(wav.data(), wav.size());
+-        const double sdt = std_of(wav.data(), wav.size(), meant);
+-        for (float& v : wav) v = (float)((v - meant) / (1e-5 + sdt));
++        p.mean = mean_of(mag.data(), mag.size());
++        p.sd = std_of(mag.data(), mag.size(), p.mean);
++        for (float& v : mag) v = (float)((v - p.mean) / (1e-5 + p.sd));
++
++        p.wav.assign(seg, seg + (size_t)C * L);
++        p.meant = mean_of(p.wav.data(), p.wav.size());
++        p.sdt = std_of(p.wav.data(), p.wav.size(), p.meant);
++        for (float& v : p.wav) v = (float)((v - p.meant) / (1e-5 + p.sdt));
++        return p;
++    }
+ 
+-        ggml_backend_tensor_set(g.in_x, mag.data(), 0, mag.size() * sizeof(float));
+-        ggml_backend_tensor_set(g.in_xt, wav.data(), 0, wav.size() * sizeof(float));
++    Raw compute(const Graph& g, const Prepared& p, const std::string& dump_dir = "") const {
++        const int S = (int)sources.size(), C = channels, L = segment_samples();
++        const int T = n_frames(), F = kNfft / 2;
++        ggml_backend_tensor_set(g.in_x, p.mag.data(), 0, p.mag.size() * sizeof(float));
++        ggml_backend_tensor_set(g.in_xt, p.wav.data(), 0, p.wav.size() * sizeof(float));
+         ggml_backend_tensor_set(g.pos2d, g.pos2d_data.data(), 0, g.pos2d_data.size() * sizeof(float));
+         ggml_backend_tensor_set(g.pos1d, g.pos1d_data.data(), 0, g.pos1d_data.size() * sizeof(float));
+         std::string err;
+         if (!graph_compute_checked(backend, g.gf, "htdemucs", err)) throw std::runtime_error(err);
+ 
+-        std::vector<float> ox((size_t)S * 2 * C * F * T), oxt((size_t)S * C * L);
+-        ggml_backend_tensor_get(g.out_x, ox.data(), 0, ox.size() * sizeof(float));
+-        ggml_backend_tensor_get(g.out_xt, oxt.data(), 0, oxt.size() * sizeof(float));
++        Raw r;
++        r.x.resize((size_t)S * 2 * C * F * T);
++        r.xt.resize((size_t)S * C * L);
++        ggml_backend_tensor_get(g.out_x, r.x.data(), 0, r.x.size() * sizeof(float));
++        ggml_backend_tensor_get(g.out_xt, r.xt.data(), 0, r.xt.size() * sizeof(float));
+ 
+         if (!dump_dir.empty()) {
+             for (ggml_tensor* t : g.taps) {
+@@ -472,19 +490,25 @@ struct HTDemucs::Impl {
+                 if (f) { fwrite(buf.data(), sizeof(float), buf.size(), f); fclose(f); }
+             }
+         }
++        return r;
++    }
+ 
+-        std::vector<cplx> spec((size_t)F * T);
+-        for (int s = 0; s < S; s++)
+-            for (int c = 0; c < C; c++) {
+-                const float* re = &ox[(size_t)(s * 2 * C + 2 * c) * F * T];
+-                const float* im = &ox[(size_t)(s * 2 * C + 2 * c + 1) * F * T];
+-                for (size_t i = 0; i < (size_t)F * T; i++)
+-                    spec[i] = cplx(re[i] * sd + mean, im[i] * sd + mean);
+-                const std::vector<float> y = htdemucs_ispec(fft, spec, T, L);
+-                float* o = out + ((size_t)s * C + c) * L;
+-                const float* t = &oxt[((size_t)s * C + c) * L];
+-                for (int i = 0; i < L; i++) o[i] = (float)(t[i] * sdt + meant) + y[i];
+-            }
++    std::vector<float> finish(const Prepared& p, const Raw& r) const {
++        const int S = (int)sources.size(), C = channels, L = segment_samples();
++        const int T = n_frames(), F = kNfft / 2;
++        std::vector<float> out((size_t)S * C * L);
++        parallel_for(S * C, [&](int k) {
++            const float* re = &r.x[(size_t)(2 * k) * F * T];
++            const float* im = &r.x[(size_t)(2 * k + 1) * F * T];
++            std::vector<cplx> spec((size_t)F * T);
++            for (size_t i = 0; i < (size_t)F * T; i++)
++                spec[i] = cplx(re[i] * p.sd + p.mean, im[i] * p.sd + p.mean);
++            const std::vector<float> y = htdemucs_ispec(fft, spec, T, L);
++            float* o = out.data() + (size_t)k * L;
++            const float* t = &r.xt[(size_t)k * L];
++            for (int i = 0; i < L; i++) o[i] = (float)(t[i] * p.sdt + p.meant) + y[i];
++        });
++        return out;
+     }
+ };
+ 
+@@ -533,9 +557,8 @@ const char* HTDemucs::backend_name() const { return ggml_backend_name(p_->backen
+ 
+ std::vector<float> HTDemucs::forward(int mi, const float* seg, const std::string& dump_dir) const {
+     auto g = p_->build(mi, !dump_dir.empty());
+-    std::vector<float> out((size_t)p_->sources.size() * p_->channels * p_->segment_samples());
+-    p_->run(*g, seg, out.data(), dump_dir);
+-    return out;
++    const Impl::Prepared p = p_->prepare(seg);
++    return p_->finish(p, p_->compute(*g, p, dump_dir));
+ }
+ 
+ // demucs.apply.apply_model, reproduced: bag -> shifts -> split -> one padded segment.
+@@ -593,7 +616,6 @@ std::vector<float> HTDemucs::separate(const float* mix_in, int len, const Separa
+ 
+     std::vector<float> estimates((size_t)S * C * len, 0.0f);
+     std::vector<float> totals(S, 0.0f);
+-    std::vector<float> seg_in, seg_out((size_t)S * C * seg);
+ 
+     for (int mi = 0; mi < P.n_models; mi++) {
+         auto g = P.build(mi, false);
+@@ -602,18 +624,30 @@ std::vector<float> HTDemucs::separate(const float* mix_in, int len, const Separa
+         auto split = [&](const View& v) {
+             std::vector<float> out((size_t)S * C * v.length, 0.0f);
+             std::vector<float> sum_w(v.length, 0.0f);
+-            for (int off = 0; off < v.length; off += stride) {
++            auto chunk_at = [&](int n) {
++                const int off = n * stride;
++                return View{v.buf, v.total, v.offset + off, std::min(seg, v.length - off)};
++            };
++            auto prepare = [&](int n) {
++                std::vector<float> in;
++                padded(chunk_at(n), seg, in);
++                return P.prepare(in.data());
++            };
++            auto compute = [&](int, Impl::Prepared& p) {
+                 if (opt.should_cancel && opt.should_cancel()) throw Cancelled();
+-                View chunk{v.buf, v.total, v.offset + off, std::min(seg, v.length - off)};
+-                padded(chunk, seg, seg_in);
+-                P.run(*g, seg_in.data(), seg_out.data());
+-                const int trim = (seg - chunk.length) / 2;          // center_trim
++                return P.compute(*g, p);
++            };
++            auto finish = [&](Impl::Prepared& p, Impl::Raw& r) { return P.finish(p, r); };
++            auto merge = [&](int n, std::vector<float>& y) {
++                const int off = n * stride, length = chunk_at(n).length;
++                const int trim = (seg - length) / 2;                // center_trim
+                 for (int sc = 0; sc < S * C; sc++)
+-                    for (int i = 0; i < chunk.length; i++)
+-                        out[(size_t)sc * v.length + off + i] += weight[i] * seg_out[(size_t)sc * seg + trim + i];
+-                for (int i = 0; i < chunk.length; i++) sum_w[off + i] += weight[i];
++                    for (int i = 0; i < length; i++)
++                        out[(size_t)sc * v.length + off + i] += weight[i] * y[(size_t)sc * seg + trim + i];
++                for (int i = 0; i < length; i++) sum_w[off + i] += weight[i];
+                 if (opt.progress) opt.progress(++done, total_passes);
+-            }
++            };
++            run_ahead((v.length + stride - 1) / stride, chunks_ahead(P.backend), prepare, compute, finish, merge);
+             for (int sc = 0; sc < S * C; sc++)
+                 for (int i = 0; i < v.length; i++) out[(size_t)sc * v.length + i] /= sum_w[i];
+             return out;
+diff --git a/src/roformer.cpp b/src/roformer.cpp
+index 8798645..fede6f1 100644
+--- a/src/roformer.cpp
++++ b/src/roformer.cpp
+@@ -12,6 +12,7 @@
+ //   mask.{s}.{b}.{k}.weight, mask.{s}.{b}.{k}.bias                k < mask_layers, tanh between
+ #include "roformer.h"
+ 
++#include "ahead.h"
+ #include "gguf_model.h"
+ #include "stft.h"
+ 
+@@ -44,7 +45,7 @@ struct Graph {
+     ggml_tensor* in_feat = nullptr;          // band-major blocks of [dim_in_b, T]
+     ggml_tensor* pos_t = nullptr;            // [T] rope positions for the time transformer
+     ggml_tensor* pos_f = nullptr;            // [B] rope positions for the freq transformer
+-    std::vector<ggml_tensor*> masks;         // [stem * B + band] -> [dim_in_b, T]
++    std::vector<ggml_tensor*> masks;         // [stem] -> [all bands' dim_in_b in a row, T]
+     ~Graph() {
+         if (alloc) ggml_gallocr_free(alloc);
+         if (ctx) ggml_free(ctx);
+@@ -207,6 +208,7 @@ struct RoFormer::Impl {
+         // Mask estimators: per stem and band, an MLP (tanh between layers) then GLU.
+         ggml_tensor* xb = ggml_cont(ctx, ggml_permute(ctx, x, 0, 2, 1, 3));              // [D, T, B]
+         for (int s = 0; s < n_stems; s++) {
++            std::vector<ggml_tensor*> stem;
+             for (int b = 0; b < B; b++) {
+                 const std::string n = "mask." + std::to_string(s) + "." + std::to_string(b) + ".";
+                 ggml_tensor* h = ggml_view_2d(ctx, xb, D, T, xb->nb[1], (size_t)b * xb->nb[2]);
+@@ -217,10 +219,13 @@ struct RoFormer::Impl {
+                 const int64_t half = dim_in(b);                                          // GLU on dim 0
+                 ggml_tensor* a = ggml_view_2d(ctx, h, half, T, h->nb[1], 0);
+                 ggml_tensor* gate = ggml_view_2d(ctx, h, half, T, h->nb[1], half * sizeof(float));
+-                ggml_tensor* m = ggml_mul(ctx, a, ggml_sigmoid(ctx, gate));              // [dim_in_b, T]
+-                ggml_set_output(m);
+-                g->masks.push_back(m);
++                stem.push_back(ggml_mul(ctx, a, ggml_sigmoid(ctx, gate)));               // [dim_in_b, T]
+             }
++            // One tensor per stem: fetching each band on its own from a graphics card takes
++            // hundreds of round trips, during which it does nothing
++            ggml_tensor* m = concat_all(ctx, stem, 0);
++            ggml_set_output(m);
++            g->masks.push_back(m);
+         }
+ 
+         g->gf = ggml_new_graph_custom(ctx, n_nodes, false);
+@@ -231,18 +236,27 @@ struct RoFormer::Impl {
+         return g;
+     }
+ 
+-    // MelBandRoformer.forward / BSRoformer.forward on one chunk: [C][chunk] -> [S][C][chunk].
+-    void run(const Graph& g, const float* in, float* out) const {
+-        const int C = channels, L = chunk, T = n_frames(), F = n_bins(), B = n_bands();
+-
+-        std::vector<std::vector<cplx>> z(C);
++    struct Prepared {
++        std::vector<std::vector<cplx>> z;        // [C] spectrograms
++        std::vector<float> feat;
++    };
++    using Masks = std::vector<std::vector<float>>;   // [S]
++
++    // MelBandRoformer.forward / BSRoformer.forward on one chunk: [C][chunk] -> [S][C][chunk],
++    // in three steps of which only `compute` uses the backend.
++    Prepared prepare(const float* in) const {
++        const int C = channels, L = chunk, T = n_frames(), B = n_bands();
++        Prepared p;
++        std::vector<std::vector<cplx>>& z = p.z;
++        z.resize(C);
+         for (int c = 0; c < C; c++) {
+             int frames = 0;
+             z[c] = torch_stft(*fft, in + (size_t)c * L, L, hop, stft_normalized, frames);
+         }
+ 
+         // 'b (f s) t c' indexed by the band frequency lists, then 'b f t c -> b t (f c)'.
+-        std::vector<float> feat(total_feat() * T);
++        std::vector<float>& feat = p.feat;
++        feat.resize((size_t)total_feat() * T);
+         for (int b = 0; b < B; b++) {
+             float* blk = &feat[band_feat_off[b] * T];
+             const int din = dim_in(b);
+@@ -251,37 +265,48 @@ struct RoFormer::Impl {
+                 for (int c = 0; c < C; c++)
+                     for (int t = 0; t < T; t++) {
+                         const cplx v = z[c][(size_t)f * T + t];
+-                        float* p = &blk[(size_t)t * din + (j * C + c) * 2];
+-                        p[0] = (float)v.real();
+-                        p[1] = (float)v.imag();
++                        float* q = &blk[(size_t)t * din + (j * C + c) * 2];
++                        q[0] = (float)v.real();
++                        q[1] = (float)v.imag();
+                     }
+             }
+         }
++        return p;
++    }
++
++    Masks compute(const Graph& g, const Prepared& p) const {
++        const int T = n_frames(), B = n_bands();
+         std::vector<int32_t> pt(T), pf(B);
+         for (int i = 0; i < T; i++) pt[i] = i;
+         for (int i = 0; i < B; i++) pf[i] = i;
+-        ggml_backend_tensor_set(g.in_feat, feat.data(), 0, feat.size() * sizeof(float));
++        ggml_backend_tensor_set(g.in_feat, p.feat.data(), 0, p.feat.size() * sizeof(float));
+         ggml_backend_tensor_set(g.pos_t, pt.data(), 0, pt.size() * sizeof(int32_t));
+         ggml_backend_tensor_set(g.pos_f, pf.data(), 0, pf.size() * sizeof(int32_t));
+         std::string err;
+         if (!graph_compute_checked(backend, g.gf, "roformer", err)) throw std::runtime_error(err);
+-
+-        // Average the masks where bands overlap, apply them, and invert.
+-        std::vector<float> m;
+-        std::vector<cplx> acc((size_t)C * F * T), spec((size_t)F * T);
++        Masks masks(n_stems);
+         for (int s = 0; s < n_stems; s++) {
+-            std::fill(acc.begin(), acc.end(), cplx(0.0, 0.0));
++            masks[s].resize(ggml_nelements(g.masks[s]));
++            ggml_backend_tensor_get(g.masks[s], masks[s].data(), 0, masks[s].size() * sizeof(float));
++        }
++        return masks;
++    }
++
++    // Average the masks where bands overlap, apply them, and invert.
++    std::vector<float> finish(const Prepared& p, const Masks& masks) const {
++        const int C = channels, L = chunk, T = n_frames(), F = n_bins(), B = n_bands();
++        const int all = total_feat();
++        std::vector<float> out((size_t)n_stems * C * L);
++        parallel_for(n_stems, [&](int s) {
++            const std::vector<float>& m = masks[s];
++            std::vector<cplx> acc((size_t)C * F * T, cplx(0.0, 0.0)), spec((size_t)F * T);
+             for (int b = 0; b < B; b++) {
+-                ggml_tensor* mt = g.masks[(size_t)s * B + b];
+-                m.resize(ggml_nelements(mt));
+-                ggml_backend_tensor_get(mt, m.data(), 0, m.size() * sizeof(float));
+-                const int din = dim_in(b);
+                 for (int j = 0; j < band_sizes[b]; j++) {
+                     const int f = band_freqs[band_freq_off[b] + j];
+                     for (int c = 0; c < C; c++)
+                         for (int t = 0; t < T; t++) {
+-                            const float* p = &m[(size_t)t * din + (j * C + c) * 2];
+-                            acc[((size_t)c * F + f) * T + t] += cplx(p[0], p[1]);
++                            const float* q = &m[(size_t)t * all + band_feat_off[b] + (j * C + c) * 2];
++                            acc[((size_t)c * F + f) * T + t] += cplx(q[0], q[1]);
+                         }
+                 }
+             }
+@@ -290,14 +315,15 @@ struct RoFormer::Impl {
+                     const double denom = std::max(bands_per_freq[f], 1);
+                     for (int t = 0; t < T; t++) {
+                         const size_t i = (size_t)f * T + t;
+-                        spec[i] = z[c][i] * (acc[(size_t)c * F * T + i] / denom);
++                        spec[i] = p.z[c][i] * (acc[(size_t)c * F * T + i] / denom);
+                     }
+                 }
+                 if (zero_dc) std::fill(spec.begin(), spec.begin() + T, cplx(0.0, 0.0));
+                 const std::vector<float> y = torch_istft(*fft, spec, T, hop, stft_normalized);
+-                std::copy(y.begin(), y.begin() + L, out + ((size_t)s * C + c) * L);
++                std::copy(y.begin(), y.begin() + L, out.begin() + ((size_t)s * C + c) * L);
+             }
+-        }
++        });
++        return out;
+     }
+ 
+     // utils.demix_track: chunks of `chunk` every `step`, linear fades, reflect-padded borders.
+@@ -333,9 +359,10 @@ struct RoFormer::Impl {
+         // Two chunks overlap at a time, so float is exact enough and halves the memory: a six-stem
+         // model needs 250 MB per minute of audio here in double.
+         std::vector<float> result((size_t)S * C * Lp, 0.0f), counter(Lp, 0.0f);
+-        std::vector<float> part((size_t)C * Cc), y((size_t)S * C * Cc);
+-        for (int i = 0; i < Lp; i += step) {
++        auto prepare_chunk = [&](int k) {
++            const int i = k * step;
+             const int length = std::min(Cc, Lp - i);
++            std::vector<float> part((size_t)C * Cc);
+             for (int c = 0; c < C; c++) {
+                 const float* src = &x[(size_t)c * Lp + i];
+                 float* dst = &part[(size_t)c * Cc];
+@@ -349,8 +376,16 @@ struct RoFormer::Impl {
+                     }
+                 }
+             }
++            return prepare(part.data());
++        };
++        auto compute_chunk = [&](int, Prepared& p) {
+             tick();
+-            run(g, part.data(), y.data());
++            return compute(g, p);
++        };
++        auto finish_chunk = [&](Prepared& p, Masks& m) { return finish(p, m); };
++        auto merge_chunk = [&](int n, std::vector<float>& y) {
++            const int i = n * step;
++            const int length = std::min(Cc, Lp - i);
+             std::vector<float> w = window;
+             if (i == 0) std::fill(w.begin(), w.begin() + fade, 1.0f);
+             else if (i + Cc >= Lp) std::fill(w.end() - fade, w.end(), 1.0f);
+@@ -358,7 +393,8 @@ struct RoFormer::Impl {
+                 for (int t = 0; t < length; t++)
+                     result[(size_t)k * Lp + i + t] += y[(size_t)k * Cc + t] * w[t];
+             for (int t = 0; t < length; t++) counter[i + t] += w[t];
+-        }
++        };
++        run_ahead((Lp + step - 1) / step, chunks_ahead(backend), prepare_chunk, compute_chunk, finish_chunk, merge_chunk);
+ 
+         std::vector<float> out((size_t)S * C * len);
+         const int off = pad ? border : 0;
+@@ -448,9 +484,8 @@ const char* RoFormer::backend_name() const { return ggml_backend_name(p_->backen
+ 
+ std::vector<float> RoFormer::forward(const float* in) const {
+     auto g = p_->build();
+-    std::vector<float> out((size_t)p_->n_stems * p_->channels * p_->chunk);
+-    p_->run(*g, in, out.data());
+-    return out;
++    const Impl::Prepared p = p_->prepare(in);
++    return p_->finish(p, p_->compute(*g, p));
+ }
+ 
+ std::vector<float> RoFormer::separate(const float* mix_in, int len, const SeparateOptions& opt) const {

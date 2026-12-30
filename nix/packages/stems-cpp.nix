@@ -20,6 +20,7 @@ pkgs.stdenv.mkDerivation {
     ../../packaging/stems-cpp/cpu-tiny-numbers.patch
     ../../packaging/stems-cpp/mingw.patch
     ../../packaging/stems-cpp/small-tensors.patch
+    ../../packaging/stems-cpp/work-ahead.patch
   ];
 
   nativeBuildInputs = with pkgs; [ cmake ninja shaderc-pinned ];
