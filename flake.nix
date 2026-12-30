@@ -17,12 +17,13 @@
       flake = false;
     };
 
-    # Two things stay at the versions that are known to work with graphics
-    # cards, `nix flake update` does not move them:
+    # Some things stay at the versions that are known to work, `nix flake
+    # update` does not move them:
     # - The Orange Pi's kernel. Newer board support has another vendor kernel,
     #   without the Panthor driver that Mesa needs for the graphics chip.
     # - The compiler of the separation engine's shaders. A newer one turns on
     #   more ways to calculate, which have to be tried on real cards first.
+    # - The tools that make models (nix/apps/convert-*.nix).
     nixpkgs-pinned.url = "github:NixOS/nixpkgs/cad22e7d996aea55ecab064e84834289143e44a0";
 
     # Orange Pi 5 / RK3588 board support for embedded NixOS
@@ -122,10 +123,13 @@
     # recursiveUpdate needed because both sides produce packages.aarch64-linux.*
     nixpkgs.lib.recursiveUpdate (flake-utils.lib.eachDefaultSystem (system:
       let
+        # Also for the tools that make models: they need its Python 3.11, and the
+        # models must come out the same
+        pkgsPinned = import nixpkgs-pinned { inherit system; };
         overlays = [
           (import rust-overlay)
           # Only for the separation engine (nix/packages/stems-cpp.nix)
-          (final: prev: { shaderc-pinned = (import nixpkgs-pinned { inherit system; }).shaderc; })
+          (final: prev: { shaderc-pinned = pkgsPinned.shaderc; })
         ];
         pkgs = import nixpkgs { inherit system overlays; };
 
@@ -165,7 +169,7 @@
 
         # nn~ Pure Data external for neural audio effects
         nnTilde = import ./nix/packages/nn-tilde.nix {
-          inherit (pkgs) lib stdenv llvmPackages fetchFromGitHub cmake puredata libtorch-bin curl patchelf;
+          inherit (pkgsPinned) lib stdenv llvmPackages fetchFromGitHub cmake puredata libtorch-bin curl patchelf;
         };
 
         # =======================================================================
@@ -185,39 +189,40 @@
 
         # ONNX model conversion (Demucs PyTorch → ONNX)
         convertModelApp = import ./nix/apps/convert-model.nix {
-          inherit pkgs demucs-onnx;
+          pkgs = pkgsPinned;
+          inherit demucs-onnx;
         };
 
         # ML classification head conversion (Essentia TF → ONNX)
         convertMlModelApp = import ./nix/apps/convert-ml-model.nix {
-          inherit pkgs;
+          pkgs = pkgsPinned;
         };
 
         # Beat This! model conversion (PyTorch → ONNX)
         convertBeatModelApp = import ./nix/apps/convert-beat-model.nix {
-          inherit pkgs;
+          pkgs = pkgsPinned;
         };
 
         # MuQ-MuLan ONNX export spike (Phase 2 of embedding-models research)
         convertMuqMulanApp = import ./nix/apps/convert-muq-mulan-model.nix {
-          inherit pkgs;
+          pkgs = pkgsPinned;
         };
 
         # Derive intensity-axis variants from MuQ-MuLan's text tower
         # (text-anchored linear-probe aggression replacement).
         deriveAggressionAxesApp = import ./nix/apps/derive-aggression-axes.nix {
-          inherit pkgs;
+          pkgs = pkgsPinned;
         };
 
         # LLM-based per-track intensity grading (Audio Flamingo 3) for
         # building track-level priors. Dev-side only — never bundled.
         gradeTracksApp = import ./nix/apps/grade-tracks.nix {
-          inherit pkgs;
+          pkgs = pkgsPinned;
         };
 
         # Build nn~ Pure Data external for neural audio effects
         buildNnTildeApp = import ./nix/apps/build-nn-tilde.nix {
-          inherit pkgs;
+          pkgs = pkgsPinned;
           nn-tilde = nnTilde;
         };
 
@@ -233,7 +238,7 @@
 
         # BPM accuracy report (export DB + scrape Beatport + comparison)
         bpmReportApp = import ./nix/apps/bpm-report.nix {
-          inherit pkgs;
+          pkgs = pkgsPinned;
         };
 
         # =======================================================================
@@ -250,7 +255,7 @@
         # patch, and exports the LD_LIBRARY_PATH / TRITON_LIBCUDA_PATH env vars
         # the serve scripts need. Enter with: nix develop .#mlspike
         mlspikeShell = import ./nix/devshell-mlspike.nix {
-          inherit pkgs;
+          pkgs = pkgsPinned;
         };
 
       in

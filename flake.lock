@@ -3,11 +3,11 @@
     "demucs-onnx": {
       "flake": false,
       "locked": {
-        "lastModified": 1797168178,
-        "narHash": "sha256-ztbxyiWJ/En66upWIfGIQ9ERKNqrmt7eGUuQhZuOG3k=",
+        "lastModified": 1741715849,
+        "narHash": "sha256-PA4QxYMWa3Obm+cpeqUUuzdQ5ymQYivIHJC3C7JJ5Mk=",
         "owner": "sevagh",
         "repo": "demucs.onnx",
-        "rev": "27054ccfea0b7f30faed64074710518ed565a0ed",
+        "rev": "265a3297a3c15f2cd30906c803d158bc35947a2e",
         "type": "github"
       },
       "original": {
@@ -170,11 +170,11 @@
     "nn-tilde": {
       "flake": false,
       "locked": {
-        "lastModified": 1797438825,
-        "narHash": "sha256-6astKcYeVgfQkYJDnIoEG+jn8RTSR636DvBgjss5g2Q=",
+        "lastModified": 1751979962,
+        "narHash": "sha256-0r02VUaFvLFHi0cWowX24VKLteWbWmof1nVDqWTT8tU=",
         "owner": "acids-ircam",
         "repo": "nn_tilde",
-        "rev": "db3ca4ecfde108deb0b148c23ff9a145a2c9374a",
+        "rev": "ca97f8259442649fe7b5acacd8d9cdd8757098dd",
         "type": "github"
       },
       "original": {
