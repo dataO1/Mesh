@@ -155,7 +155,7 @@ pkgs.writeShellApplication {
     $CTR run --rm \
       -v "$PROJECT_ROOT:/project:ro" \
       -v /nix/store:/nix/store:ro \
-      -e "GLSLC=${pkgs.lib.getBin pkgs.shaderc}/bin/glslc" \
+      -e "GLSLC=${pkgs.lib.getBin pkgs.shaderc-pinned}/bin/glslc" \
       -e "VULKAN_HEADERS=${pkgs.vulkan-headers}" \
       -e "SPIRV_HEADERS=${pkgs.spirv-headers}" \
       -v "$TARGET_DIR:/project/target:rw" \

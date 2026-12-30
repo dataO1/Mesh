@@ -112,4 +112,7 @@ jobs:
           mesa=$(nix build --no-link --print-out-paths --inputs-from . 'nixpkgs#mesa^out')
           export VK_DRIVER_FILES=$(ls "$mesa"/share/vulkan/icd.d/lvp_icd.*.json)
           export GGML_VK_VISIBLE_DEVICES=0 MESH_TEST_GPU=1
+          # Mesa's software device calculates wrong with matrix instructions,
+          # which it has since 26.3. The app's own check notices it.
+          export GGML_VK_DISABLE_COOPMAT=1
           nix develop -c cargo test -p mesh-cue --lib separation::engine -- --nocapture

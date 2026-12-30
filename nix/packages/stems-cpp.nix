@@ -22,7 +22,7 @@ pkgs.stdenv.mkDerivation {
     ../../packaging/stems-cpp/small-tensors.patch
   ];
 
-  nativeBuildInputs = with pkgs; [ cmake ninja shaderc ];
+  nativeBuildInputs = with pkgs; [ cmake ninja shaderc-pinned ];
   buildInputs = with pkgs; [ vulkan-headers vulkan-loader spirv-headers ];
 
   cmakeFlags = [

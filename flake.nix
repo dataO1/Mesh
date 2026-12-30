@@ -17,18 +17,22 @@
       flake = false;
     };
 
-    # Orange Pi 5 / RK3588 board support for embedded NixOS, and the nixpkgs
-    # that builds its kernel. Both stay fixed, `nix flake update` does not move
-    # them: newer versions of the board support have another vendor kernel,
-    # without the Panthor driver that Mesa needs for the graphics chip.
-    nixpkgs-embedded.url = "github:NixOS/nixpkgs/cad22e7d996aea55ecab064e84834289143e44a0";
+    # Two things stay at the versions that are known to work with graphics
+    # cards, `nix flake update` does not move them:
+    # - The Orange Pi's kernel. Newer board support has another vendor kernel,
+    #   without the Panthor driver that Mesa needs for the graphics chip.
+    # - The compiler of the separation engine's shaders. A newer one turns on
+    #   more ways to calculate, which have to be tried on real cards first.
+    nixpkgs-pinned.url = "github:NixOS/nixpkgs/cad22e7d996aea55ecab064e84834289143e44a0";
+
+    # Orange Pi 5 / RK3588 board support for embedded NixOS
     nixos-rk3588 = {
       url = "github:gnull/nixos-rk3588/afd1e1db0933edbc6cdebda444f3c4a2ba91e32d";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
-  outputs = { self, nixpkgs, nixpkgs-embedded, flake-utils, rust-overlay, nn-tilde, demucs-onnx, nixos-rk3588 }:
+  outputs = { self, nixpkgs, nixpkgs-pinned, flake-utils, rust-overlay, nn-tilde, demucs-onnx, nixos-rk3588 }:
     let
       # =====================================================================
       # Embedded NixOS configuration (Orange Pi 5)
@@ -49,7 +53,7 @@
         in pkgs.makeRustPlatform { cargo = toolchain; rustc = toolchain; };
 
       # Native aarch64 pkgs for the vendor kernel (used by nixos-rk3588 board module)
-      embeddedKernelPkgs = import nixpkgs-embedded {
+      embeddedKernelPkgs = import nixpkgs-pinned {
         system = "aarch64-linux";
       };
 
@@ -118,7 +122,11 @@
     # recursiveUpdate needed because both sides produce packages.aarch64-linux.*
     nixpkgs.lib.recursiveUpdate (flake-utils.lib.eachDefaultSystem (system:
       let
-        overlays = [ (import rust-overlay) ];
+        overlays = [
+          (import rust-overlay)
+          # Only for the separation engine (nix/packages/stems-cpp.nix)
+          (final: prev: { shaderc-pinned = (import nixpkgs-pinned { inherit system; }).shaderc; })
+        ];
         pkgs = import nixpkgs { inherit system overlays; };
 
         # meshVersion is defined in the outer let block (line 39) and visible here.

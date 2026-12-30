@@ -151,7 +151,7 @@
         "type": "github"
       }
     },
-    "nixpkgs-embedded": {
+    "nixpkgs-pinned": {
       "locked": {
         "lastModified": 1767116409,
         "narHash": "sha256-5vKw92l1GyTnjoLzEagJy5V5mDFck72LiQWZSOnSicw=",
@@ -214,7 +214,7 @@
         "flake-utils": "flake-utils",
         "nixos-rk3588": "nixos-rk3588",
         "nixpkgs": "nixpkgs",
-        "nixpkgs-embedded": "nixpkgs-embedded",
+        "nixpkgs-pinned": "nixpkgs-pinned",
         "nn-tilde": "nn-tilde",
         "rust-overlay": "rust-overlay"
       }
