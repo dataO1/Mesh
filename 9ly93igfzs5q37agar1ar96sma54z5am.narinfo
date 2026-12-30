@@ -1,0 +1,10 @@
+StorePath: /nix/store/9ly93igfzs5q37agar1ar96sma54z5am-etc-nix-registry.json
+URL: nar/08p6p3dlkzqy0b6hr6g9chsvc0v0810zdf3q7c0vx74zq3fr4kpc.nar.xz
+Compression: xz
+FileHash: sha256:08p6p3dlkzqy0b6hr6g9chsvc0v0810zdf3q7c0vx74zq3fr4kpc
+FileSize: 264
+NarHash: sha256:0raxmq913sqswb856vczhba9rcw3cg7nq9lpyb0sr99vqbpry7i8
+NarSize: 280
+References: 7xckwygydd441bm4sqg2m5s8rxhsj0zy-source
+Deriver: kvgz3g0y7i310sdl57hgz7pzqsklvmdl-etc-nix-registry.json.drv
+Sig: mesh-embedded:Xcjd9X8com4LqqKFE2d5G5HK8PZxNkh4o+igvHqGjCvKpJt6BZagn0qmZrZ/UZEnJkUcKZaNpLe+eXYZQV7LCg==

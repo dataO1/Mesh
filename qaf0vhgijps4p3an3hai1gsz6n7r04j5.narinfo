@@ -1,0 +1,10 @@
+StorePath: /nix/store/qaf0vhgijps4p3an3hai1gsz6n7r04j5-pam.d
+URL: nar/1fn7iygsc6r7m942l1z9fgs59xzckkadqxnil47cvrnz8j3ls3nn.nar.xz
+Compression: xz
+FileHash: sha256:1fn7iygsc6r7m942l1z9fgs59xzckkadqxnil47cvrnz8j3ls3nn
+FileSize: 1168
+NarHash: sha256:1y5qfj24nh46m0w9vw2ykjv0wh0ny7bqqfz886dlafx6nvv9244f
+NarSize: 31832
+References: 2c5wlk57213sbc2ij1zipwhdvaln4yq0-limits.conf 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 6viha0y9h8jxbm0jwfbgjh9iyn3x0z1h-linux-pam-1.7.4 90zsx2c9jjmgzccypnfsk0qaj0fiw955-util-linux-2.42.4-lastlog ngqaz3h4a5ih2i14x5nfflc89wz3qrjj-xauth-1.1.5
+Deriver: frsyjj1giq0b30ksvfqdk99iha2yz4fk-pam.d.drv
+Sig: mesh-embedded:JlETORiwxg/qCY3G8jYEs+znfvkJP+eV6w/7hy0bP1jGAMebf8yMfdPs+e84hgr26FM8C3KlBYYhAUj9qJNlCg==

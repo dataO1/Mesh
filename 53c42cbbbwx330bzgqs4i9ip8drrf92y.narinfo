@@ -1,0 +1,10 @@
+StorePath: /nix/store/53c42cbbbwx330bzgqs4i9ip8drrf92y-X-Restart-Triggers-dbus
+URL: nar/0cdwk6cvgf3m029x2nvfaxjvqzfg1nhj6r2yhmsjb7wrlxlvkpw5.nar.xz
+Compression: xz
+FileHash: sha256:0cdwk6cvgf3m029x2nvfaxjvqzfg1nhj6r2yhmsjb7wrlxlvkpw5
+FileSize: 180
+NarHash: sha256:02xyrz3pj81fr8z198fz8dynq6gb65wz2hks7fgb97s1ma4xds72
+NarSize: 168
+References: 1hrhrg2w090sfay8n0z8xjwzzb1p387v-dbus-1
+Deriver: ilb1myc3j88a20aarvycspr891qblzn0-X-Restart-Triggers-dbus.drv
+Sig: mesh-embedded:xW/LH2HC9ykYIY9iQ8AvthvziRaB/dhZ61XIYkyEJlVklCRkM3vLh7/USyYyK8mTcec2hNypC3tL5OYn581bCg==

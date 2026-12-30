@@ -1,0 +1,10 @@
+StorePath: /nix/store/bvl67gbnqxp1gmj72lhpgz68zhflyvqd-user-generators
+URL: nar/0dpxmv6kwdh16bgbvf3rb5nz0r4wrqzif4z7lw6mssg8h4apbmnw.nar.xz
+Compression: xz
+FileHash: sha256:0dpxmv6kwdh16bgbvf3rb5nz0r4wrqzif4z7lw6mssg8h4apbmnw
+FileSize: 120
+NarHash: sha256:0sjjj9z1dhilhpc8pq4154czrb79z9cm044jvn75kxcjv6v5l2m5
+NarSize: 96
+References: 
+Deriver: cwai63cq8r06q5mjmi5rk72rkw6lc5fv-user-generators.drv
+Sig: mesh-embedded:XgU5FGWqICrQmzsSqySo+L2cZM+oMT6kh/34/AbF9chPBvV7vwpWCIO0OVlOMx+9aFrdVj5stutsuzT2QHU3Dw==

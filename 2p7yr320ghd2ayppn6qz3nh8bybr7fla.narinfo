@@ -1,0 +1,10 @@
+StorePath: /nix/store/2p7yr320ghd2ayppn6qz3nh8bybr7fla-etc-systemd-system.conf
+URL: nar/1j7iavgangg4d8bhs0y0v2xanpga849jm4n63spl18qg7xalqg84.nar.xz
+Compression: xz
+FileHash: sha256:1j7iavgangg4d8bhs0y0v2xanpga849jm4n63spl18qg7xalqg84
+FileSize: 548
+NarHash: sha256:1qyhyhllxdqkv643grw5l7s3lw5nn5zrxiivhx0yqb8ccm295i0b
+NarSize: 808
+References: 1cmghcqc29jbdd1h5pb5j2c81jpamldn-exfatprogs-1.4.5 62srq7b53ay8jvhx781nrwlk63is8hgr-btrfs-progs-7.3 dawhxmrrfhs0vlxd284sv63k06bmmpgh-util-linux-minimal-2.42.4-bin jlijfgbgwyfyl686kzdg0y1zwflffl17-mtools-4.0.50 lw5j0jq31z135dvl7n7arkw5r8k2isn7-dosfstools-4.2 zfvm4gx6jidhnfh54warlfz8l2dkaqba-openssh-10.6p2 zlc922d1s5yka4q730zs7lwclxad8vd0-e2fsprogs-1.47.4-bin
+Deriver: 2sh83fc1c8favmm9xa59971hz1czd2ci-etc-systemd-system.conf.drv
+Sig: mesh-embedded:+CT+N1Cp819NvNUDBkyIr7kK6R1oS9I7VovksdOtGEXy7QtqEaHYDzszEDdsMqYqaYzkTfZSUU6q+h8DLWlgDQ==

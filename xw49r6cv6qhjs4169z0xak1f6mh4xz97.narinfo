@@ -1,0 +1,10 @@
+StorePath: /nix/store/xw49r6cv6qhjs4169z0xak1f6mh4xz97-firmware
+URL: nar/1dg62bj5cg2bp3kbhcp4sk6j1hb3awlzmm7bz8s77i13qps5ipgx.nar.xz
+Compression: xz
+FileHash: sha256:1dg62bj5cg2bp3kbhcp4sk6j1hb3awlzmm7bz8s77i13qps5ipgx
+FileSize: 17508
+NarHash: sha256:0bx1k842sz7y7is8dh9rg25srfwy62jyvqb81nvp4m7173wc8bi1
+NarSize: 553176
+References: 01caq06r2d8sh97g0fqdxf4yaqybhjm0-wireless-regdb-2026.09.03-zstd 1q86fm8ahh25gi9qxvnisbnk1jl3fjjs-sof-firmware-2025.12.2-zstd 54rbzxwyi3cz48qy0k0lmcbjwr0p2mcl-rtl8192su-firmware-0-unstable-2016-10-05-zstd 63bawaa77dillm7q1xcmd0y7xxl3wdq5-linux-firmware-20261224-zstd 6kidiss4yyzcsqzns34ysmz3p2m58f8c-raspberrypi-wireless-firmware-0-unstable-2025-04-08-zstd 6sga5g4s5q8w0z1r9bgfq6lz064ygvk1-orangepi-firmware-2024.01.24 hnjdpd6qd5dkkx1n74h6hkcm9xksjgx1-ipw2200-firmware-3.1-zstd q6451b4vdz1ra91hg84bq7hmfn3fcp5d-libreelec-dvb-firmware-1.5.0-zstd ralp86jqhszz7gf3k0lwm530ypxmxxrg-rtl8761b-firmware-rtk1395-zstd sdnw6w1hzvz6v1czihqv87y0wwr1zaar-alsa-firmware-1.2.4-zstd wvqshh5i2b77n3kgz0bqy6mzfi24xvhl-rt5677-firmware-4.16-10-zstd x9w7mmxgwwj8q16lwd76a72wajsnx7dv-zd1211-firmware-1.5-zstd
+Deriver: s5m1x3hf6k20f19hba133zzd5jl7fchj-firmware.drv
+Sig: mesh-embedded:fvCcbZnY/eu8Pw8pqKvvO9arH6bAw4kj7imPITDA8E79s/6fBmuXcqbUaQJayxqj7twYy4q86KCGjCZlANsPCA==

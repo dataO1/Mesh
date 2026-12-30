@@ -1,0 +1,10 @@
+StorePath: /nix/store/qyij3ka0lcz004rg9dkwnvvvjknhdvfc-unit-mesh-cpu-idle.service
+URL: nar/1shb5jc8dlypvan2qp9blbb0xiipwq97ph6p93apfh9shb4lszxp.nar.xz
+Compression: xz
+FileHash: sha256:1shb5jc8dlypvan2qp9blbb0xiipwq97ph6p93apfh9shb4lszxp
+FileSize: 716
+NarHash: sha256:1b16kndnlngx8asx268b9jyg2fq80nhcz2hm8q1g64hyfrwr8h19
+NarSize: 1376
+References: 5kwa8agdhgya8g0cp674f1vmnxhb511d-disable-cpu-idle 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94
+Deriver: qpfi9zyzaj7sqwiqslshjc49ymnihd9x-unit-mesh-cpu-idle.service.drv
+Sig: mesh-embedded:Aq+wOfgofz9c46gSVraP3bWg4menuQ8uxRuX9961zpGGTvnVxufeLtJlPE6Q4hFpaw3ynVNiYqcQkpdU9H/4DQ==

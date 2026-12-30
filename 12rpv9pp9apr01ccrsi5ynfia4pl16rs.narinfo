@@ -1,0 +1,10 @@
+StorePath: /nix/store/12rpv9pp9apr01ccrsi5ynfia4pl16rs-unit-wireplumber.service
+URL: nar/071s7hdzgm6ccy7l0x5qgil6hydcwyi763q59lqnyzk724z33mv0.nar.xz
+Compression: xz
+FileHash: sha256:071s7hdzgm6ccy7l0x5qgil6hydcwyi763q59lqnyzk724z33mv0
+FileSize: 808
+NarHash: sha256:1amqi2zzabb7szc18269yhs3pixwgs7wx3hg6ji5d8xgic2hck1a
+NarSize: 1632
+References: 01zqy5qjmy7yznyv8nblyjlgbamq66sy-wireplumber-0.5.21 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 5zqa48k3252cpg2rjh8dxlsv5cqkdgn9-wireplumber-lv2-plugins 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qbhb5pn6qa6vsa5zc0lq8alafirsn4d5-wireplumber-configs qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94 vkyqbv2qjwnfg4gnv6wp18z31jrhhwvw-pipewire-ladspa-plugins
+Deriver: flfsq1siyq8aniwqwn3n7c9r095bv1gn-unit-wireplumber.service.drv
+Sig: mesh-embedded:rbXQ8wS3PyEY/HDBTupazfndVKBSFPVxvefWTx847lClYpgXPjfk2iyDNVosqXhkO1CPeuF/wMHeKcfEvBsqDg==

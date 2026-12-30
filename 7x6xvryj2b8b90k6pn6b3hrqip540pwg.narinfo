@@ -1,0 +1,10 @@
+StorePath: /nix/store/7x6xvryj2b8b90k6pn6b3hrqip540pwg-etc-hostname
+URL: nar/0s7vb7s93k68l8jl52zqwr13q1drh2z79vl2j3vfqgx3rpfhn9hh.nar.xz
+Compression: xz
+FileHash: sha256:0s7vb7s93k68l8jl52zqwr13q1drh2z79vl2j3vfqgx3rpfhn9hh
+FileSize: 148
+NarHash: sha256:0344chlpxrpxn362ib11ws4hrjg44smx9lwr6rg4bw83kv6v3dqn
+NarSize: 128
+References: 
+Deriver: b5dg0nq4f4vzp5k8pq69m1y04wkqk04v-etc-hostname.drv
+Sig: mesh-embedded:niYkfzs+o6rjveAdqC4u2+fUBnF8R02n5uDw68PSYuJg3zn104FE6waa7FnX8wTy7OeXTQ9EBjFtX5U4E5fNCg==

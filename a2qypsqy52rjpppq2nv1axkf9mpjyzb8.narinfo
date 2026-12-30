@@ -1,0 +1,10 @@
+StorePath: /nix/store/a2qypsqy52rjpppq2nv1axkf9mpjyzb8-unit-generate-shutdown-ramfs.service
+URL: nar/1fvqf8qzb4n779wcfgnhca0s8yxqi891mz75ijp29n3m734ay3gk.nar.xz
+Compression: xz
+FileHash: sha256:1fvqf8qzb4n779wcfgnhca0s8yxqi891mz75ijp29n3m734ay3gk
+FileSize: 920
+NarHash: sha256:0h2y3y39vjw3jdj207jim01mqwskrgvlf3fbbwpmppsbms4dqy1l
+NarSize: 1864
+References: 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 h07h9l1w1x2sf1c5r9r817vii33awigy-make-initrd-ng-0.1.0 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 m0myjlf2787ys179n6wjpkfdjsxzayg3-shutdown-ramfs-contents.json qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94
+Deriver: xrlw4lqnwy7nmr95h44ibf1mj4dfrbkw-unit-generate-shutdown-ramfs.service.drv
+Sig: mesh-embedded:XDIfkaQv8gjH9uNC2T1/8hune98QAOFfZdHAowxbhJyk+PA4MkSmiEjnLiDl/rcbTR0szwhoK8aBY4zpQn7rAA==

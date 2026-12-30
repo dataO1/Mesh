@@ -1,0 +1,10 @@
+StorePath: /nix/store/38ifvdip8ap2wi3vdjwq1jmszgjna4pn-unit-systemd-tmpfiles-resetup.service
+URL: nar/1vfyhvndj8d9rcwlb1micnl60v1nbqbqd68fi4h9mia8d3qmjf0c.nar.xz
+Compression: xz
+FileHash: sha256:1vfyhvndj8d9rcwlb1micnl60v1nbqbqd68fi4h9mia8d3qmjf0c
+FileSize: 936
+NarHash: sha256:05sgn56lw3lwaxvrrds0dxmxq12vjps4hd069lgkiqqzqn2pzqri
+NarSize: 1856
+References: 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 hjxmp39fvlqvhkr3149ynkfrp6llwfc3-X-Restart-Triggers-systemd-tmpfiles-resetup iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94
+Deriver: fifzr24k9892b1mhdidkjqhfq6d2j0fl-unit-systemd-tmpfiles-resetup.service.drv
+Sig: mesh-embedded:XtfIiyE6YOhnhKPG9CFaoUFHHAI8fUUMN9MlTCMeWvBS90xsaHNZxVl1oNi/pIVOEEccaHOmUJc02cPKkq6JBQ==

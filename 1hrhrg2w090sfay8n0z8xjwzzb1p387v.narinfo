@@ -1,0 +1,10 @@
+StorePath: /nix/store/1hrhrg2w090sfay8n0z8xjwzzb1p387v-dbus-1
+URL: nar/0ay80hzs3dlb5fj61p9j6a0lwm8nij690mbnmzgxnwix09323qck.nar.xz
+Compression: xz
+FileHash: sha256:0ay80hzs3dlb5fj61p9j6a0lwm8nij690mbnmzgxnwix09323qck
+FileSize: 3092
+NarHash: sha256:0lp0sw72pbblxqqlrjz5px8f46xxakhj5kw1b3cm30zzpdcb0x7y
+NarSize: 13536
+References: 60q1ixc4k7lv37yc4a6vl8451xaav31m-system-path bgwkazw9yqz6nrxpi01d8r1rvszl7abh-rtkit-0.14 hypljbgfwimp914pl0hpz1dj4pzi067c-polkit-128 j9iaklmxzs7lhwd02y8hhfqm1kqsxzc0-udisks-2.11.2 l3iqvwznc6diybimhd39q856vmf6pvck-dbus-1.16.6 ndp8ia35yv8l4vnlid7fnnia6677f8kn-modemmanager-1.24.2 s0jprkfb9fvs0lzjbadd7z18p6h15lnr-networkmanager-1.58.1 sjglmdq0bb6vza5habh5crjaq8y43xi5-wpa_supplicant-2.12.2
+Deriver: rsgiyqn5f5fw68piy1nni0q08v6n423y-dbus-1.drv
+Sig: mesh-embedded:S5PqUDmm+OYJvTW4NBhliGsrtEyfpThx10AmAFgkli1pJ9FqDmKJrNBw4c2jVir1okRBtKh4MGz2IBF4751zDg==

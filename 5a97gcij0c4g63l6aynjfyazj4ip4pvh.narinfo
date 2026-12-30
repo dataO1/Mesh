@@ -1,0 +1,10 @@
+StorePath: /nix/store/5a97gcij0c4g63l6aynjfyazj4ip4pvh-X-Restart-Triggers-systemd-udevd
+URL: nar/1r71xqkps0dbhzly6v3vrrwfxlh0dr1k3aj3prl23zwgwmi91wj6.nar.xz
+Compression: xz
+FileHash: sha256:1r71xqkps0dbhzly6v3vrrwfxlh0dr1k3aj3prl23zwgwmi91wj6
+FileSize: 184
+NarHash: sha256:161qsfb667f1pml24h8dyhf2vrzm6lxrr120fb32y2mcznsw3a81
+NarSize: 168
+References: 5yky0qyr1dnlhzzqrgfgl7zn0iikb583-udev-rules
+Deriver: sqbsd0yihqks7xkd3wdrwgq68dvyprpy-X-Restart-Triggers-systemd-udevd.drv
+Sig: mesh-embedded:+8WUQMApAKfYnilwNSnFw2t35yrPKXzWEuCGJL9y6KLtjAuxh6IjbvAwnywVFP4P5KDknfKwrMqNRe1DoyDeCw==

@@ -1,0 +1,10 @@
+StorePath: /nix/store/pjbp2n81xbcylr6khnrycd3cy61230ir-etc-fstab
+URL: nar/0wzv13ahx62cpvbc41s1m5rmdi9m9hwrwj4m62f67rap9jbqxlbf.nar.xz
+Compression: xz
+FileHash: sha256:0wzv13ahx62cpvbc41s1m5rmdi9m9hwrwj4m62f67rap9jbqxlbf
+FileSize: 396
+NarHash: sha256:1chjgm4api3g3m3xlw6p2dx66wvsxi1f37bzc31iqw812303sngz
+NarSize: 480
+References: 
+Deriver: ihxw6ym6lnd38mlxfgc2m9q1mfddsk1l-etc-fstab.drv
+Sig: mesh-embedded:bbF/Tbbcamp9EpAou5rFZqG6VDGerL4o9kVieQziilCLwDOtQIG7OqO7eR+0cZy3S04RRQJsL+hZQF2hFSk3CQ==

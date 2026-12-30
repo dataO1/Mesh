@@ -1,0 +1,10 @@
+StorePath: /nix/store/kdfb36lqdydhx7na6gbp739mx5pyszcm-etc-wireplumber-wireplumber.conf.d-99-mesh-audio.conf
+URL: nar/1vcnwkp34zgvy6pknacs4d18fx8izrm3xpf35k1ag28w8yknkrmv.nar.xz
+Compression: xz
+FileHash: sha256:1vcnwkp34zgvy6pknacs4d18fx8izrm3xpf35k1ag28w8yknkrmv
+FileSize: 452
+NarHash: sha256:11xaasakwqf4131lvhcr7cnf0fpd2wznhx3gi3q10kz0i2gdg7b5
+NarSize: 1168
+References: 
+Deriver: fn0hmxrk9n5l44fxmlkwj8bvxsqq78mk-etc-wireplumber-wireplumber.conf.d-99-mesh-audio.conf.drv
+Sig: mesh-embedded:JjomKjXTDbPw10slbO595jk6OI2+O0ev1AgFpTnIXf6gwRBXiIA1jUjkIRwrXluy0go/jiDGM8neihuBNeOrCw==

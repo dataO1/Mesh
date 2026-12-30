@@ -1,0 +1,10 @@
+StorePath: /nix/store/l0r2ar6l5f8jlnp4v176aprdhxfjdbrm-pipewire-configs
+URL: nar/0myjp0x84kkiq7kvkw0rc7h3jn8s76qbdwyscbrd8n6mkz52wvmv.nar.xz
+Compression: xz
+FileHash: sha256:0myjp0x84kkiq7kvkw0rc7h3jn8s76qbdwyscbrd8n6mkz52wvmv
+FileSize: 260
+NarHash: sha256:0pdqvm33wbadhgfakg1l10nz3sd4pzmb9d54g66m3cx344bncpbv
+NarSize: 720
+References: krfw3s4vcbs6bcf2rjr1l08p9wqpqd0x-pipewire-extra-config
+Deriver: bq20jcwrlkcfmf39iwknsiyncifaxd95-pipewire-configs.drv
+Sig: mesh-embedded:ENC0dhU4h78mnBsMIHqfvoDwyz27XVkIxuIcmxQ9Kqryw22k/kXh1yk/7UIESRtyOnlLzaLpZJBXMS3bCHE6CQ==

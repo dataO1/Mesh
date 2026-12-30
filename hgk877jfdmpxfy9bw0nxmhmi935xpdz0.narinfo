@@ -1,0 +1,10 @@
+StorePath: /nix/store/hgk877jfdmpxfy9bw0nxmhmi935xpdz0-unit-systemd-journald-.service
+URL: nar/193vdwhwbri48vm0rgwarc90d0wzbzzz8vha2gkn0x29jys4lp0b.nar.xz
+Compression: xz
+FileHash: sha256:193vdwhwbri48vm0rgwarc90d0wzbzzz8vha2gkn0x29jys4lp0b
+FileSize: 640
+NarHash: sha256:16bdgn23wwz3wxa5n3xpvvr2qbagipyajxzwak7cs5k9d9wlq9r5
+NarSize: 1304
+References: 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 76iij6i4l8gdpa542cqbgm6qf720gb95-X-Restart-Triggers-systemd-journald- a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94
+Deriver: whybh1rdx4ccm5zs114v46c86x56lhk7-unit-systemd-journald-.service.drv
+Sig: mesh-embedded:vdMuVgBVmcGgnXGKoVjuNNoQWZtzJFlFGcgiU5veQdy4UCOFJ6VRjy2asTJu9BQUQKnailKJreKGfS0CT7mMCg==

@@ -1,0 +1,10 @@
+StorePath: /nix/store/9bi6zngxai83jk9992l40d48zsv2hh0d-etc-alsa-conf.d-99-mesh.conf
+URL: nar/03n7vh0hhxivcm0wzw6c0p575g9478caiiap1i341msxz7xixf3d.nar.xz
+Compression: xz
+FileHash: sha256:03n7vh0hhxivcm0wzw6c0p575g9478caiiap1i341msxz7xixf3d
+FileSize: 232
+NarHash: sha256:11ybdi0sgb5s5gl7rmckbrggib9lhpl0dhwm0i65gbpkkfpwha2m
+NarSize: 312
+References: 
+Deriver: vxr2hpwfdx6b143ps39sspf48qzyqz9d-etc-alsa-conf.d-99-mesh.conf.drv
+Sig: mesh-embedded:/bTd6Jj56NluGn+z7r6fJYO7nz9yL8RU6ZiDrbecLKm7eeWM/juJMaeVhNWIicjydU8mxn0TBlhrxbzj0fFqCA==

@@ -1,0 +1,10 @@
+StorePath: /nix/store/8wm2xcyapm5sk56a3jgx22d9yqwqjzv1-nixos-tmpfiles.d
+URL: nar/11kvvf6vkiq0dqwn4mmmcfkdf1cbf9l3kw1lisny51h2r4z1cs29.nar.xz
+Compression: xz
+FileHash: sha256:11kvvf6vkiq0dqwn4mmmcfkdf1cbf9l3kw1lisny51h2r4z1cs29
+FileSize: 796
+NarHash: sha256:0ji7i5lfyl279yij7n9p98lb0l3v0lvn0nclf7g0gk4v7mr4955q
+NarSize: 2216
+References: kbqchxga1p5vz6d4qpsi72ym8lsylwm0-slicer-presets.yaml vmmanizs4kfl0lyjjsl7q7w1j5m4l4ln-stub-ld-aarch64-unknown-linux-musl wl185055q9s2f10r8w9v020pm0y3gynh-midi.yaml
+Deriver: 1nwxhz0r7lp0g74wj2s1n61vq54mfwm9-nixos-tmpfiles.d.drv
+Sig: mesh-embedded:HxDSSVse8cDZj3VSw/LLJdbTbDwTt1fG4o++R3hEARoifxujJLnFSKP+A1bzkyj98EHm/jRTRmwF5QLm6ihBBw==

@@ -1,0 +1,10 @@
+StorePath: /nix/store/lhn08dz5h9bs5v9hdxrwm1szb3cx9k4x-etc-modprobe.d-firmware.conf
+URL: nar/0n0rz0yng8pj8nz51wjdn1ydic81f5xxjplp42kk18drss9y8cg4.nar.xz
+Compression: xz
+FileHash: sha256:0n0rz0yng8pj8nz51wjdn1ydic81f5xxjplp42kk18drss9y8cg4
+FileSize: 208
+NarHash: sha256:0kp2p959nabs5r26iamfrg80lb0ajdb0ih2cvr3v6py4l85j3cnq
+NarSize: 208
+References: xw49r6cv6qhjs4169z0xak1f6mh4xz97-firmware
+Deriver: k30p4l03dbz1a3dhbrfgv5hg3gp6bv0q-etc-modprobe.d-firmware.conf.drv
+Sig: mesh-embedded:u1QSOe5ADz9iR7xSGZR2DjvdqkA0FaCAwblSeFcNqiip4axEbRwuBuL7uezjd1xnSZHktbnrFAXG/3fCMxgFDQ==

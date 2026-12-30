@@ -1,0 +1,10 @@
+StorePath: /nix/store/62ibfnsnchviy5qqx5w2767ki11gam66-X-Reload-Triggers-polkit
+URL: nar/1bf6b9fsj4dz7pf54n60jpy2dvya4n5346zanv97d670h8183aif.nar.xz
+Compression: xz
+FileHash: sha256:1bf6b9fsj4dz7pf54n60jpy2dvya4n5346zanv97d670h8183aif
+FileSize: 244
+NarHash: sha256:1py6mx8lrhxxw5wg4nf4pj0423xdvi4bl7ad9vp7kmsi34n10c90
+NarSize: 248
+References: 60q1ixc4k7lv37yc4a6vl8451xaav31m-system-path mihnrjjrgvkh8pljzx8qi26cgaw8kf4d-etc-polkit-1-rules.d-10-nixos.rules
+Deriver: i40zizxagcaxnpb6zmq165xhd8s8f39c-X-Reload-Triggers-polkit.drv
+Sig: mesh-embedded:H6igL3J4fuZPCnRFIzdAQIKUZGVf8cri+tW8JlTaEMP+XLC2oW15ceDSmTFwkTNwKEqhKu8NJJzTpojg032NDw==

@@ -1,0 +1,10 @@
+StorePath: /nix/store/h76bb58pvp810v0lsq4nglsdg01p4673-etc-profile
+URL: nar/1gsdfbshn4ylkw2ykcwbxzjr7rs961zn4iyv13sqpk04mqhs7xn3.nar.xz
+Compression: xz
+FileHash: sha256:1gsdfbshn4ylkw2ykcwbxzjr7rs961zn4iyv13sqpk04mqhs7xn3
+FileSize: 512
+NarHash: sha256:02izy9d0f99vkm69j72dmmyxn3z4r11bc79hfhbc80grybfl7j68
+NarSize: 736
+References: d9v12046jb33lxdp87xlcxn3f7kd2p9q-set-environment
+Deriver: s4z92hs0i4qjn69nhigzdkp2nw0an5m1-etc-profile.drv
+Sig: mesh-embedded:hGeUYSe5YVIq1zMOW4PJSPkAgOTzBkUMVZGlEJEP/NiWM5RRRuFGcwdkuE/ZtFKS44fmNEfuOFF3u+hlx7YrBA==

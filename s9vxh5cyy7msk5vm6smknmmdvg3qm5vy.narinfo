@@ -1,0 +1,10 @@
+StorePath: /nix/store/s9vxh5cyy7msk5vm6smknmmdvg3qm5vy-X-Restart-Triggers-systemd-modules-load
+URL: nar/009ngmadnffgycnsaiwnm781lj15140dm0jy42g5968p9ziny2jd.nar.xz
+Compression: xz
+FileHash: sha256:009ngmadnffgycnsaiwnm781lj15140dm0jy42g5968p9ziny2jd
+FileSize: 184
+NarHash: sha256:1q1k5b5xjfwkglbqxrsv7mkxpq63kwgvszknp9kqxd2n1ylypz8d
+NarSize: 168
+References: dc77a03zk58i0nip1k9i1p4l9p1bfk67-nixos.conf
+Deriver: 05jh79zgkkc0lvyz08j7qi0c3rnjq590-X-Restart-Triggers-systemd-modules-load.drv
+Sig: mesh-embedded:7gnWilPiFr6zGF9YCWgID766lF7GaIlmdFZ0HZGlcHs8f6TBnrv4gwYqKphGB8pZwo7JW8KeAfJs9iwcEjIACA==

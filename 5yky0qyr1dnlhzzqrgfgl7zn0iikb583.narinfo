@@ -1,0 +1,10 @@
+StorePath: /nix/store/5yky0qyr1dnlhzzqrgfgl7zn0iikb583-udev-rules
+URL: nar/1fzr1hngb33j29vkmhbdzlym2fnys8l9y1axa7pdmp3slgdpv1lr.nar.xz
+Compression: xz
+FileHash: sha256:1fzr1hngb33j29vkmhbdzlym2fnys8l9y1axa7pdmp3slgdpv1lr
+FileSize: 37580
+NarHash: sha256:0p0yhiprs9f1shpx39jaspzm0kqqcycl5gl3k4650065zwxiy187
+NarSize: 263848
+References: 087drghnrki2fvggz2fdqd2mb4gsjr2z-lvm2-2.03.41-bin 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 agdkpdacva0dxapp806dnxdr8ag5g4gy-bash-interactive-5.3p20 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 h7f9z0y46pc3v061f16hmvbizx306w9x-mdadm-4.6 j3v8yhh13fbkjz0cwbr7qzw8a0bjpp7s-udev-path lk12ydrgb0436zsr187sblqzq1f4gpww-ethtool-7.2 mwcsb6byym2vjz1vy8996ii7pf7hnfds-bash-5.3p20
+Deriver: ccwli64m5nshhg2i195a0csg1g8qdxzi-udev-rules.drv
+Sig: mesh-embedded:CJ4YMf2uWjzZTkPKk3kA2LXKESLT9W65n0bE83xUm+x9AqtVy6F7fNUQRQXk9SwC7SpA093lK202ZgsBoj7GBQ==

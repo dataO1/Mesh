@@ -1,0 +1,10 @@
+StorePath: /nix/store/5kwa8agdhgya8g0cp674f1vmnxhb511d-disable-cpu-idle
+URL: nar/1647aa4i8wfmjnn1v135sldl2hn057s4j8cp8cvvni14pxkbwly0.nar.xz
+Compression: xz
+FileHash: sha256:1647aa4i8wfmjnn1v135sldl2hn057s4j8cp8cvvni14pxkbwly0
+FileSize: 348
+NarHash: sha256:15h6yn8rhm0gl6jvarid3nkhk4r9ka8gwd9j9il838riy0v4y1zv
+NarSize: 424
+References: mwcsb6byym2vjz1vy8996ii7pf7hnfds-bash-5.3p20
+Deriver: 0v9qnwmdfk70m8jdwp2jgvx957d9aplr-disable-cpu-idle.drv
+Sig: mesh-embedded:F6rNlXjUpdRF+c3DTXnERyt01FEMNPOJKZn6c2GlQpFM7k9IoldxI+bsbidIq/k9s+kYEYZbAycFKdjsryRTAQ==

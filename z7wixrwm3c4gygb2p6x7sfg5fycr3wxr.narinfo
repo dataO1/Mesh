@@ -1,0 +1,10 @@
+StorePath: /nix/store/z7wixrwm3c4gygb2p6x7sfg5fycr3wxr-user-units
+URL: nar/0kr530w14cwc93dpqpgjf8m25mvkw473b6vchh85ybz94vllhcnc.nar.xz
+Compression: xz
+FileHash: sha256:0kr530w14cwc93dpqpgjf8m25mvkw473b6vchh85ybz94vllhcnc
+FileSize: 1808
+NarHash: sha256:16q17m5y7xvbdiwn8ar1ipzgmh9gyqx16lyvjdn9jb3zjngrlrg0
+NarSize: 23000
+References: 01zqy5qjmy7yznyv8nblyjlgbamq66sy-wireplumber-0.5.21 12rpv9pp9apr01ccrsi5ynfia4pl16rs-unit-wireplumber.service 26zq5yfh2ha965c8fld812rra6sq6cfv-unit-systemd-tmpfiles-setup.service 3rksh4pnw8ady74064qyxrp4rbya00hz-unit-pipewire.service 3x21fr5pvw3yy9p27nan3bvkpi8nf3rv-unit-pipewire.socket 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 b5asi6rjd799ays6ghh45lnvnp899l35-unit-dbus.socket h98lmhgqyh3ym56lzq20fwvri5zwpp5v-unit-dbus.service imqli3rsi5gb77caiscmv38hx35jpzi5-unit-systemd-tmpfiles-clean.timer l3iqvwznc6diybimhd39q856vmf6pvck-dbus-1.16.6 mv0nh10wqvl4qv7hkhk0k7gn0w5rmlmj-pipewire-1.6.12 qrjq6skhb8wb3fbhg08lpf6b7pil120g-unit-nixos-fake-graphical-session.target r55x6yfvfis331qa8nq0jyfkfckl15mh-unit-nixos-activation.service wxflhny17jfmspnrlpvcga3ifbjx7sib-unit-filter-chain.service
+Deriver: fv2xyyafmyapsdcz3skiq4ymj67yzgil-user-units.drv
+Sig: mesh-embedded:vLOO9mWZlH+PHHgigDcpSqNTi9ZqWTudIpxHGtPcbozWdMh5XyByvuUcVNJd9CUhuZuV1ZYe6Hw/GLlCjJa3DQ==

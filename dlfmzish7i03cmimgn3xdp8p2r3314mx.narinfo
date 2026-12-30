@@ -1,0 +1,10 @@
+StorePath: /nix/store/dlfmzish7i03cmimgn3xdp8p2r3314mx-unit-systemd-makefs-.service
+URL: nar/0ljh5sv6rax8yl9gjldn8z88xiia1n8yrg3ihn2qibcy308fy19y.nar.xz
+Compression: xz
+FileHash: sha256:0ljh5sv6rax8yl9gjldn8z88xiia1n8yrg3ihn2qibcy308fy19y
+FileSize: 836
+NarHash: sha256:1nydzrivxh81axk42vyy6rr429ai8i8y0wbrw3wf7wwf0wj2xdjl
+NarSize: 2120
+References: 1cmghcqc29jbdd1h5pb5j2c81jpamldn-exfatprogs-1.4.5 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 62srq7b53ay8jvhx781nrwlk63is8hgr-btrfs-progs-7.3 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 9dphfy20ibkgk8baz8dy3fs4x7zx3q9w-util-linux-2.42.4-bin a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 jlijfgbgwyfyl686kzdg0y1zwflffl17-mtools-4.0.50 lw5j0jq31z135dvl7n7arkw5r8k2isn7-dosfstools-4.2 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94 zlc922d1s5yka4q730zs7lwclxad8vd0-e2fsprogs-1.47.4-bin
+Deriver: n8y2agdvwrs3wpif30pyz8yzqwdgsxws-unit-systemd-makefs-.service.drv
+Sig: mesh-embedded:xPmMOs9pzZLFzEOQKSAPpwODCUP2YHOw7faRqIgTLPHJRYAEsmngdfhjGWLGVGBlOe7mb+tUskTJWxWDF2lOCg==

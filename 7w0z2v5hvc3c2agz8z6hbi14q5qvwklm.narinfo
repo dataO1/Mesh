@@ -1,0 +1,10 @@
+StorePath: /nix/store/7w0z2v5hvc3c2agz8z6hbi14q5qvwklm-unit-cage-tty1.service
+URL: nar/1hj8njpkd63mls2i265mnxhn44r6ivapglr0g23ng8vibpadpai7.nar.xz
+Compression: xz
+FileHash: sha256:1hj8njpkd63mls2i265mnxhn44r6ivapglr0g23ng8vibpadpai7
+FileSize: 1132
+NarHash: sha256:073713b2fnp8v128lnc97ycnvzm6rgh2wvhpq9yman78spj9g4w0
+NarSize: 2208
+References: 5bbqx9c8mnw1b3j8ba9wvc8g9zmyg558-mesh-player-wrapper 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 j1i2c58v0a6h7sl51g4ff8rm63dlk2f8-cage-0.3.1 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94
+Deriver: 24lg6jfrkwgdn4l797fdz7jlcq473mbx-unit-cage-tty1.service.drv
+Sig: mesh-embedded:/kgC/ubsnuoE4rZPuCO8doyrmwe6T07F/iO5RegOLWjzMCaD6a/kjME6pF/NEZw82fBWJYEHdf1gCedeEAdQDw==

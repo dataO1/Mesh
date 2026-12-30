@@ -1,0 +1,10 @@
+StorePath: /nix/store/wl185055q9s2f10r8w9v020pm0y3gynh-midi.yaml
+URL: nar/14dm30m1mw145xqll3dcmyp9b2hp8jm7qb0dch0p21xkfr2pcny1.nar.xz
+Compression: xz
+FileHash: sha256:14dm30m1mw145xqll3dcmyp9b2hp8jm7qb0dch0p21xkfr2pcny1
+FileSize: 2164
+NarHash: sha256:0r52wbb856k0p0r0yqwbvgwczyy60nbbvf56vyh43wrkha13dsng
+NarSize: 61016
+References: 
+Sig: mesh-embedded:xkZZmidZiYXwTO7COFLmr+2GwyQP/ch4ZJFi/snRJUvInE6OyNQ/G6YCONBNgxItTrIjMUAFLFIBTC7EDc/4Dg==
+CA: fixed:r:sha256:0r52wbb856k0p0r0yqwbvgwczyy60nbbvf56vyh43wrkha13dsng

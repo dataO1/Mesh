@@ -1,0 +1,10 @@
+StorePath: /nix/store/fngbb8dph2hclv78iilrbr7rgaqj9g8h-92-low-latency
+URL: nar/1870y7cln1nn04yjgiqv929rmp9vzrmmbdpik7ibp2mbzx8nws7p.nar.xz
+Compression: xz
+FileHash: sha256:1870y7cln1nn04yjgiqv929rmp9vzrmmbdpik7ibp2mbzx8nws7p
+FileSize: 280
+NarHash: sha256:13akdjckfw4xlcwg9j95lfmgix5sfliwgr19l9rcmfhfcnjihg3m
+NarSize: 448
+References: 
+Deriver: n11s950cpl5d5p71b3a0k4fkiv72ay7l-92-low-latency.drv
+Sig: mesh-embedded:CRCze40pKt1uVRLyHfkPVwCnSn2v/WBF1Vy7o/QJlZaJcKk9dNqyxwCF46YhuFidJEoh9bKcXA++0e2HMYSaBg==

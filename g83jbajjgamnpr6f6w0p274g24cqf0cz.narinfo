@@ -1,0 +1,10 @@
+StorePath: /nix/store/g83jbajjgamnpr6f6w0p274g24cqf0cz-etc-sysctl.d-60-nixos.conf
+URL: nar/0bz1d3h6sj2ndaf1n68ss9ajk6jp6lwvw5mk3y66vpg49v2d22ab.nar.xz
+Compression: xz
+FileHash: sha256:0bz1d3h6sj2ndaf1n68ss9ajk6jp6lwvw5mk3y66vpg49v2d22ab
+FileSize: 484
+NarHash: sha256:095xxh82f6r77gk88qkl14hlpc510p74s4cibf2ixn1vb84i7vmw
+NarSize: 744
+References: 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2
+Deriver: knk0l9pw8ryv46aqav96299m0zzl6wwa-etc-sysctl.d-60-nixos.conf.drv
+Sig: mesh-embedded:Ex1tY8x1Pc2Sm/IuMiXplZfyOz6oAQTXocCIIfigShRZfBOUheereHjIOF5B2A5KoHW6YCH3vlNkEIVp0K/yDg==

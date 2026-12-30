@@ -1,0 +1,10 @@
+StorePath: /nix/store/9bk7m1c6173x86r054h8vp7dmm79yc8f-mesh-audio-init
+URL: nar/08gif53fny82pap39p8ad293xy9dmy3nrp72930ygcbprrj165kq.nar.xz
+Compression: xz
+FileHash: sha256:08gif53fny82pap39p8ad293xy9dmy3nrp72930ygcbprrj165kq
+FileSize: 472
+NarHash: sha256:1x7mdasjvj45q0mxpb4kaxc8ykr6hzj5pwf2vzzz06rc0z0p7lkz
+NarSize: 688
+References: mwcsb6byym2vjz1vy8996ii7pf7hnfds-bash-5.3p20 xz6wkxscsdf2ax16kw2ccza7i6w1dvm1-alsa-utils-1.2.16
+Deriver: m62132p5n4ib530ygc86si455gfddb6a-mesh-audio-init.drv
+Sig: mesh-embedded:nFpW2CyzfdktHk1XXqwysSNhN5knbvviGxjs+qbHlTz1inV+dYC0MI8Ol8XiCO1uxddSTr3MpjZvHjVhxRfnDw==

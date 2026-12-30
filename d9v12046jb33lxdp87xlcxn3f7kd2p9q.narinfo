@@ -1,0 +1,10 @@
+StorePath: /nix/store/d9v12046jb33lxdp87xlcxn3f7kd2p9q-set-environment
+URL: nar/1hvrxfcr59bf0iy4pfa9mjwcnl08v99mc06mkhcbpzr7svz90qi5.nar.xz
+Compression: xz
+FileHash: sha256:1hvrxfcr59bf0iy4pfa9mjwcnl08v99mc06mkhcbpzr7svz90qi5
+FileSize: 1224
+NarHash: sha256:1ryg12knqrj7dkvykgwzc4ircqqjh0fibnmp87gf7gfw50hij2jn
+NarSize: 4584
+References: 3yi4057axchk84h9nww6z51kzrlaswjv-lessconfig ybw7aqlvz0lmxbikkigci3s512m2yvhj-pipewire-1.6.12-jack
+Deriver: 8lq396dbckd8aahp665s5kykxz9c1hmb-set-environment.drv
+Sig: mesh-embedded:tBsMnCYQKyjh0nD6TdE5dpzsth96BcsB9RdJzJmZT07JfoI+HCwdcMEStm6Z9ThXHCq9XfrHm+NAgjGuyRlKAQ==

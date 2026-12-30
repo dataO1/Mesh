@@ -1,0 +1,10 @@
+StorePath: /nix/store/9w1mj34x37vpxr9x7m0qybz28c1w54xf-mesh-irq-affinity
+URL: nar/07x5xgkjfn4hkqwax0v894glqhfqs7yaggghmk5anqw02jdwlg62.nar.xz
+Compression: xz
+FileHash: sha256:07x5xgkjfn4hkqwax0v894glqhfqs7yaggghmk5anqw02jdwlg62
+FileSize: 504
+NarHash: sha256:1ignp5yiqmwmms99isvddhwl5ibwgvivxsngikc3z5q9mjrq1w6j
+NarSize: 776
+References: mwcsb6byym2vjz1vy8996ii7pf7hnfds-bash-5.3p20
+Deriver: fhfjv73z3v0gll943v7w8nv7g2638cd2-mesh-irq-affinity.drv
+Sig: mesh-embedded:zLVkcP4jHBFaJBsQqF/m4KLxlK80i3is4oj3V3VbFGqhYfcoiS1GHT4TAF+hNKysq3Q76nnyqcvqlaqxSLuIBQ==

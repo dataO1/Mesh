@@ -1,0 +1,10 @@
+StorePath: /nix/store/qn2iwz090z3nbzd7k7k1nh2j3ddd47jm-unit-NetworkManager.service
+URL: nar/04vaji0l2vgq6n7l7l0d7wxp7ssgn7p1pva76h18d36wns80mx8a.nar.xz
+Compression: xz
+FileHash: sha256:04vaji0l2vgq6n7l7l0d7wxp7ssgn7p1pva76h18d36wns80mx8a
+FileSize: 716
+NarHash: sha256:18wryvjj48v1saj1f4xbynrp1f0zbpnjc994fr3jhfg5h8yp3y3s
+NarSize: 1416
+References: 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94 vk6x01hddj7nc5107h233ak82s1w85ap-X-Restart-Triggers-NetworkManager
+Deriver: f6c7lsbf3h7346vdb6d5br9d4brx3068-unit-NetworkManager.service.drv
+Sig: mesh-embedded:FGY7LR2ipamqbQJ+bDvTQPwGvQ622uoCFvwzet+AulWFCNhpGJ29/CzhLpeEsmz6dX32j+NUxhJQNee1DpPOCQ==

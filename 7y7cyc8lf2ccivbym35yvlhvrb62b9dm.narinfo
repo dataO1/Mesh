@@ -1,0 +1,10 @@
+StorePath: /nix/store/7y7cyc8lf2ccivbym35yvlhvrb62b9dm-unit-systemd-udev-settle.service-disabled
+URL: nar/0zqx03cv062fkpxsd3awhj79jlidax0fvg2fg3nx0wxwscyxic80.nar.xz
+Compression: xz
+FileHash: sha256:0zqx03cv062fkpxsd3awhj79jlidax0fvg2fg3nx0wxwscyxic80
+FileSize: 200
+NarHash: sha256:112fyxkbrayl0ks5v8xz4449jnvnh15z4482j84bdir735xmxc38
+NarSize: 320
+References: 
+Deriver: lsbrcpg201j2syhib57rw6345b6anzfn-unit-systemd-udev-settle.service-disabled.drv
+Sig: mesh-embedded:4wpjuRgc9SubRiKp7sUlrh0TXlWI1ARdOzBS+pfKTzUlHV09ecZ4CVhm/zhBOEW/h1aQgYYmd3RuG9Wr/rkZAA==

@@ -1,0 +1,10 @@
+StorePath: /nix/store/lxfbldlf65lcpmwfjz2jqx9yfq7bch7l-unit-mesh-audio-init.service
+URL: nar/1w5k33zxprn5q40hn2k5cws31h3ywa4fss4vl7fnd13qi058mh1a.nar.xz
+Compression: xz
+FileHash: sha256:1w5k33zxprn5q40hn2k5cws31h3ywa4fss4vl7fnd13qi058mh1a
+FileSize: 696
+NarHash: sha256:0yzayy98i1n9lmjfpzzx4xdwhvgq2k39aay34h1isznl3xzbp8wm
+NarSize: 1360
+References: 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 9bk7m1c6173x86r054h8vp7dmm79yc8f-mesh-audio-init a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94
+Deriver: vgsha40rkvj01aqgwchn9mw053rgc2fg-unit-mesh-audio-init.service.drv
+Sig: mesh-embedded:+W0j2ee78j9ibCLV9o7nHjSDStESgc9a1cy2TAf9Nel3uTY6wXPXNvObH8dA4A1iv+vHcNFWO9qZKJP6cf9wDg==

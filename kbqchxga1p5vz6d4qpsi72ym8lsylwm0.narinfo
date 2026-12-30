@@ -1,0 +1,10 @@
+StorePath: /nix/store/kbqchxga1p5vz6d4qpsi72ym8lsylwm0-slicer-presets.yaml
+URL: nar/0lhaqhqskbbqyxy9m9sy9zsv2axlg4rllnmnjgq1f417a6qmix8j.nar.xz
+Compression: xz
+FileHash: sha256:0lhaqhqskbbqyxy9m9sy9zsv2axlg4rllnmnjgq1f417a6qmix8j
+FileSize: 548
+NarHash: sha256:16854an102zb97nzcncv20d6i9almhr016xjwlc2k42jnk9kf7pk
+NarSize: 9112
+References: 
+Sig: mesh-embedded:zCNVp88w2lL81f/YLa/9rI6Vr2GdVW2EVpyofL8QGSsruVWY2yOlEZp62dCbMEqHUsvmgT+3lJOh3XGch4pBDw==
+CA: fixed:r:sha256:16854an102zb97nzcncv20d6i9almhr016xjwlc2k42jnk9kf7pk

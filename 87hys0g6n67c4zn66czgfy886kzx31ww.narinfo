@@ -1,0 +1,10 @@
+StorePath: /nix/store/87hys0g6n67c4zn66czgfy886kzx31ww-users-groups.json
+URL: nar/1zscv6rjxj85w10m9dpk0p84xri127dyxr2i9d5yzfc8747lm7iw.nar.xz
+Compression: xz
+FileHash: sha256:1zscv6rjxj85w10m9dpk0p84xri127dyxr2i9d5yzfc8747lm7iw
+FileSize: 1428
+NarHash: sha256:0vprq6i05wd6z335i7laf3q0d1rfzh4qrnvf0x0w8hh718xj5vb2
+NarSize: 21320
+References: 
+Deriver: c91vdnl107dyv0b5pxpqna3ykf192y18-users-groups.json.drv
+Sig: mesh-embedded:9o2IG2iQp8WvfrNkqus7D8QPsumGdsXfyFSrk+NueBHZnols6xipXTY90c5h04B1yYVbDWJYg5SnKsANPFXUCw==

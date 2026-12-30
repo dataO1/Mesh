@@ -1,0 +1,10 @@
+StorePath: /nix/store/m986jyd1792wmj96jfxcgqzn340lhmh0-etc-os-release
+URL: nar/0wi3rxcbyjnm28fwp9mzjyb1nzinxfrk01fm5dgni41jiq6f6wxa.nar.xz
+Compression: xz
+FileHash: sha256:0wi3rxcbyjnm28fwp9mzjyb1nzinxfrk01fm5dgni41jiq6f6wxa
+FileSize: 424
+NarHash: sha256:1hsywcyhlhcb0793lkb3cq1441yg7b4k3cnxv3jkz78gsmph9nzf
+NarSize: 624
+References: 
+Deriver: ffmlirg2kv1mxv5cycij6b5a8kwizp00-etc-os-release.drv
+Sig: mesh-embedded:ENwywpTr8bg4eQvXCKpXvJ143isH8WUnd8FRuZHA5aRAKd1wmedAcgN0fSKgQobtGFx5R6KulvUWF05R8OgYBA==

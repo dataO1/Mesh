@@ -1,0 +1,10 @@
+StorePath: /nix/store/mfm1h5qyfcmvna01mwkr2ndqd1n2rrgj-55-nixos-aslr-entropy.conf
+URL: nar/1hfbvmry5qvdpf346skgq71jfyf1zhhxvw6s5gixdv1ki8i6krqq.nar.xz
+Compression: xz
+FileHash: sha256:1hfbvmry5qvdpf346skgq71jfyf1zhhxvw6s5gixdv1ki8i6krqq
+FileSize: 164
+NarHash: sha256:0mgr24dqyv5z1i3s1g61z7si23d28rk4g782pyhas2d5bsn3q05w
+NarSize: 160
+References: 
+Deriver: 3z1qnfyw4308dkc0dzn6z5acb9w920r4-55-nixos-aslr-entropy.conf.drv
+Sig: mesh-embedded:EExatPESNlv3o5rW9KvpocfmyDzvxpYRggStNky3dJ6FHEUqCDGezdRKmdVVT1FIEPg0CLvcQI3TC0eHiJs7BQ==

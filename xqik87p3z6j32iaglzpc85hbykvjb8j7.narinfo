@@ -1,0 +1,10 @@
+StorePath: /nix/store/xqik87p3z6j32iaglzpc85hbykvjb8j7-nixos-version
+URL: nar/13gamcj1c49c9g63fw8jxf238havah1f6x4biqcs51xg6y121dwg.nar.xz
+Compression: xz
+FileHash: sha256:13gamcj1c49c9g63fw8jxf238havah1f6x4biqcs51xg6y121dwg
+FileSize: 1728
+NarHash: sha256:054m9aldv1wbbxzkgjg08cqff9wpxahk9sbwfmd24hajp5hcwz9p
+NarSize: 3376
+References: mwcsb6byym2vjz1vy8996ii7pf7hnfds-bash-5.3p20
+Deriver: 5yzzcvkxi4k4sfri26wwpsl8n9ihl22b-nixos-version.drv
+Sig: mesh-embedded:OOHRTEa05FaKYWKbYUFw0L/OAeEgEVQJxCkA6EEbDndzqbuDgwJ0Bgo53L3BFHaPS0MdjdaQFwU4STq9StYvBQ==

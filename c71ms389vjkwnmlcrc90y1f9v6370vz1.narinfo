@@ -1,0 +1,10 @@
+StorePath: /nix/store/c71ms389vjkwnmlcrc90y1f9v6370vz1-jack-libs
+URL: nar/02rkrsbxaq8zkydgsm4dnrb3bfqbkmya1xh5qw96lbscx6h62vx0.nar.xz
+Compression: xz
+FileHash: sha256:02rkrsbxaq8zkydgsm4dnrb3bfqbkmya1xh5qw96lbscx6h62vx0
+FileSize: 240
+NarHash: sha256:0sj3kqqpk30clgf0lyimbmd2ls93i7rpk55f3nw5w333aqcbap8z
+NarSize: 520
+References: ybw7aqlvz0lmxbikkigci3s512m2yvhj-pipewire-1.6.12-jack
+Deriver: krp73yxv16ylx2kgbpkgvhf72dz8llab-jack-libs.drv
+Sig: mesh-embedded:e7ArlxOJC2rC8mbbh2Oml7gtV8j6aJScTXzVt1pOH/M2uvgc1/wi4CXmqw/3OSIEfv4u/tCCEklcZN2lyTpEBQ==

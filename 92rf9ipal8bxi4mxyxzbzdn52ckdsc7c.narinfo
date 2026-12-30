@@ -1,0 +1,10 @@
+StorePath: /nix/store/92rf9ipal8bxi4mxyxzbzdn52ckdsc7c-theme.yaml
+URL: nar/1j2k3kxiph08sxjydkwbwgr9iyay3jgb4xnk1cbi0v2sjv30y6v9.nar.xz
+Compression: xz
+FileHash: sha256:1j2k3kxiph08sxjydkwbwgr9iyay3jgb4xnk1cbi0v2sjv30y6v9
+FileSize: 620
+NarHash: sha256:04ij2h6baa8ifak8br0ysybx602bk945j9ixqx2wzmqamb0bwdr4
+NarSize: 1544
+References: 
+Sig: mesh-embedded:DkPzMf0f0hzt5XgptOjQUld7RUW/xK56QeIzrNVnK6r67mvUQdZE+qAtL7ehxIlZPn5+FIIXXwQxCZ3tiSr/Dg==
+CA: fixed:r:sha256:04ij2h6baa8ifak8br0ysybx602bk945j9ixqx2wzmqamb0bwdr4

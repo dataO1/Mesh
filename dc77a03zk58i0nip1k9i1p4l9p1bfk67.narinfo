@@ -1,0 +1,10 @@
+StorePath: /nix/store/dc77a03zk58i0nip1k9i1p4l9p1bfk67-nixos.conf
+URL: nar/1c2a0m0xhp5g3bwxflfv98hhh3halwqk42s0h8fd1f92ln04i4ad.nar.xz
+Compression: xz
+FileHash: sha256:1c2a0m0xhp5g3bwxflfv98hhh3halwqk42s0h8fd1f92ln04i4ad
+FileSize: 168
+NarHash: sha256:0q3zwcmmlv2h5v98h3cn114dvrw8123v4rng4w9gy71mxim117ln
+NarSize: 152
+References: 
+Deriver: 9v09ph6cqaw38mxkhnrcrpanc8fj7dz7-nixos.conf.drv
+Sig: mesh-embedded:+OZq90xPlCr/X4wiGYfj9JR20J2JeB5LYrPZT5McpCcnh6sAmgSE97wJhfqnPY/TjkEZSC9s6qJhyudgJcuLCQ==

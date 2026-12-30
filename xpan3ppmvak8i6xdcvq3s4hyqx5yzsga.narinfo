@@ -1,0 +1,10 @@
+StorePath: /nix/store/xpan3ppmvak8i6xdcvq3s4hyqx5yzsga-switch-inhibitors
+URL: nar/0vvy1cfh24hq19y6h8hk8fvx4fj7lmdsh725xlyifnvpmwqy22rs.nar.xz
+Compression: xz
+FileHash: sha256:0vvy1cfh24hq19y6h8hk8fvx4fj7lmdsh725xlyifnvpmwqy22rs
+FileSize: 164
+NarHash: sha256:0x26js4bfjh99dcrlkqh3n6ci102rzk3w2bpiy53ilvmdqrdiwqn
+NarSize: 152
+References: 
+Deriver: p7aqa678k8s41qmr43q0v6s5lyf0dxcr-switch-inhibitors.drv
+Sig: mesh-embedded:guV/aRtnJneeQr9npzp39DR0NKCijHTpmUOVNuQk2RMOX/VhtRf/tLeCgHzbKkcqqwbB9e/wrxCTTrizgXitAQ==

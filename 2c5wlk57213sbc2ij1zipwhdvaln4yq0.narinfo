@@ -1,0 +1,10 @@
+StorePath: /nix/store/2c5wlk57213sbc2ij1zipwhdvaln4yq0-limits.conf
+URL: nar/14z5aay54za9llfznbr38k9rzw4xy9invi65fqn84nbym5dhmjnw.nar.xz
+Compression: xz
+FileHash: sha256:14z5aay54za9llfznbr38k9rzw4xy9invi65fqn84nbym5dhmjnw
+FileSize: 204
+NarHash: sha256:0y5faikz26ydb5y0chhrypvj6c9krwm0i5m88wc723f20rrxwrzm
+NarSize: 248
+References: 
+Deriver: maggia3ahxjkmb0gnb7z0l4n451hss8s-limits.conf.drv
+Sig: mesh-embedded:roMR46y1N5PuFOjz3aHhGsFfTiIHztIBqr5ekP5Y9EjFZdUBOODunGXdlRafIoR73mQsEOB30IxvPHZkzlvXBA==

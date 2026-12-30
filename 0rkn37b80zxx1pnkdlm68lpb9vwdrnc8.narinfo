@@ -1,0 +1,10 @@
+StorePath: /nix/store/0rkn37b80zxx1pnkdlm68lpb9vwdrnc8-initrd-k
+URL: nar/1plrdbylhaaw99ysihi32cs0g5jfh35kaslk66vgspamad7ad5lk.nar.xz
+Compression: xz
+FileHash: sha256:1plrdbylhaaw99ysihi32cs0g5jfh35kaslk66vgspamad7ad5lk
+FileSize: 24692484
+NarHash: sha256:1rp92zrn066gcl1pvr9ifv118xqqpfd4ayqvv1p2r3qc2823pv4y
+NarSize: 24716096
+References: 
+Deriver: mcq8m6x4hiwcnn2lajyjrhvjry5xc2v2-initrd-k.drv
+Sig: mesh-embedded:UGCtMbEW8jBuCfPyJzmd80pp2x/0fp0Q6jxcT3zybc0fQudLvdUOQkieKE/ErnZsYYKaeuH6Si728yl3ckpoDQ==

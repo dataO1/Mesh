@@ -1,0 +1,10 @@
+StorePath: /nix/store/n4h6f23rwnzqjy6cs0v5jdxxlh93bhqh-cpupower-6.1.75-jr-noble
+URL: nar/1m255i0jy69f1wqw0k4k5qabidk45gzh1jqkw6clyf3vcbybyznm.nar.xz
+Compression: xz
+FileHash: sha256:1m255i0jy69f1wqw0k4k5qabidk45gzh1jqkw6clyf3vcbybyznm
+FileSize: 62064
+NarHash: sha256:0xh848pg4z19bd3yiri7izmf3a3fq3mbxl59wi4xbi2v18yj5pdr
+NarSize: 320288
+References: n4h6f23rwnzqjy6cs0v5jdxxlh93bhqh-cpupower-6.1.75-jr-noble q1lr86rzsxxbbqdz8m6bcv94saaz8wlv-bash-5.3p3 wjxpaix0cdpww0bldvzsq2d1bjc6g62b-glibc-2.40-66 xi73fhblx66rh6083j3kv79k25kn5k8r-pciutils-3.14.0
+Deriver: 76b9vfidx587z1vp9b4qj6lmf0zc3v4p-cpupower-6.1.75-jr-noble.drv
+Sig: mesh-embedded:qRv9JxJyMRGmo6CRts+na4ZqvBnV68e6VWdd0ZJsD4pyetUWELUrgyaBJE9DLzRbmQMMVExjHFVx15uqzNMiDQ==

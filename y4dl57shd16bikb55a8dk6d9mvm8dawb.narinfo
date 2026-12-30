@@ -1,0 +1,10 @@
+StorePath: /nix/store/y4dl57shd16bikb55a8dk6d9mvm8dawb-etc-pam-environment
+URL: nar/14n7xys58129g549ffa99jga2971pck15hjmcswg8glh0lbmkyfm.nar.xz
+Compression: xz
+FileHash: sha256:14n7xys58129g549ffa99jga2971pck15hjmcswg8glh0lbmkyfm
+FileSize: 848
+NarHash: sha256:00p4i48haf29y6iag8sfya7ik61ll25x3q406l0r4hzsld9624ch
+NarSize: 3856
+References: ybw7aqlvz0lmxbikkigci3s512m2yvhj-pipewire-1.6.12-jack
+Deriver: mbyjsdiqak0xzdn11yk69rzwn8fnc63b-etc-pam-environment.drv
+Sig: mesh-embedded:qB71Q40m9Us7gAVrbcl5rlulRivwTDbeMCaMhIDi9+0hioXZFNqrrNnez4g5uNMKYxJKM+79Ne0v62UflFtmDQ==

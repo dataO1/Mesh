@@ -1,0 +1,10 @@
+StorePath: /nix/store/m0myjlf2787ys179n6wjpkfdjsxzayg3-shutdown-ramfs-contents.json
+URL: nar/1l0zd334683yj8s5q7k4gvp4y1ir2am9fggz21m8sf49p578sdd7.nar.xz
+Compression: xz
+FileHash: sha256:1l0zd334683yj8s5q7k4gvp4y1ir2am9fggz21m8sf49p578sdd7
+FileSize: 440
+NarHash: sha256:0mprsng3b2n42wg5nasv0qp7mgls57wk1bbdckvwsk6ic689nrml
+NarSize: 968
+References: 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 m986jyd1792wmj96jfxcgqzn340lhmh0-etc-os-release mwcsb6byym2vjz1vy8996ii7pf7hnfds-bash-5.3p20
+Deriver: 3gx3v1n8m1sf3gvkjxi4vwwayyjcwdzs-shutdown-ramfs-contents.json.drv
+Sig: mesh-embedded:md4yf4jz4Zi2obsyaMneZBERnuTHaxFGe31/Ezz3obBkoPGfEV3hdEm4gh8wkccPLBHt8OCAFjaNfVfMNZfKCg==

@@ -1,0 +1,10 @@
+StorePath: /nix/store/b6x8gs82gyqc5afv7fcpd8cqmx5xvg09-unit-script-suid-sgid-wrappers-start
+URL: nar/0lwnwxysc3896h92ski90pndvz84nkcy12mc3fh30b4bln1l96af.nar.xz
+Compression: xz
+FileHash: sha256:0lwnwxysc3896h92ski90pndvz84nkcy12mc3fh30b4bln1l96af
+FileSize: 1488
+NarHash: sha256:17yiz3nikmvxmzgjlfr3baxxlss55wd3pnngxqkcvmzx4w0syj73
+NarSize: 5616
+References: 0wlw21wrb0z1ll43ymhyjg48gyinjigq-security-wrapper-newgrp-aarch64-unknown-linux-musl 0x9zn11ljazvmvqqk28b0svygjk89hnj-security-wrapper-dbus-daemon-launch-helper-aarch64-unknown-linux-musl 5a8dkbkx86cgpi2zn2ksrf7wnbvp3phz-security-wrapper-chsh-aarch64-unknown-linux-musl 5z3v1221v0bnhpbw6yb9wcjgk31n0kms-security-wrapper-unix_chkpwd-aarch64-unknown-linux-musl 66yzmliwwq53sl0bq5sy7wyyk66pq5cs-security-wrapper-newuidmap-aarch64-unknown-linux-musl di1zszc2yqhwsgr0qvq3c5v0qm7v90rf-security-wrapper-su-aarch64-unknown-linux-musl hjp042lbharidmbikcqkzal17k39g1sf-libcap-2.78 mwcsb6byym2vjz1vy8996ii7pf7hnfds-bash-5.3p20 nmp7smqjnvq2f1xqxsmxlwhmncddgv1d-security-wrapper-sudo-aarch64-unknown-linux-musl pq4i1043ld9cxrpz4vbc0qh0sxqfcmq7-security-wrapper-sudoedit-aarch64-unknown-linux-musl psfi83zliq9d8y58h97mlh7qfqrrwyg1-security-wrapper-newgidmap-aarch64-unknown-linux-musl rw6x5p24bxa8c5k2pa8408cdm7m7jxm0-security-wrapper-passwd-aarch64-unknown-linux-musl w77kmk4mzl3gpfkr2mwd9i7mwp6yzxs4-security-wrapper-umount-aarch64-unknown-linux-musl ww75rfrp6w7c7mvn8i9d58x4l35wsn7m-security-wrapper-sg-aarch64-unknown-linux-musl xwhap1wdp9gkl0lg16l5ljdq6w1khvr3-security-wrapper-mount-aarch64-unknown-linux-musl
+Deriver: h29b6vgialypaiprhnaa83zdfmq71b1n-unit-script-suid-sgid-wrappers-start.drv
+Sig: mesh-embedded:y1axHqvxPrSJeUhamz/rVqPm7S2Na+K9d4apYQUtSQHCQApzoJ0H32625LB1I2o9aVPoygBHBwNdmaS70s2OBg==

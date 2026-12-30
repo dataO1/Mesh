@@ -1,0 +1,10 @@
+StorePath: /nix/store/76iij6i4l8gdpa542cqbgm6qf720gb95-X-Restart-Triggers-systemd-journald-
+URL: nar/17rbqyykhv76ypaz52nxzzrmqrgmpi0l31ncrpirzglmzbbhpksb.nar.xz
+Compression: xz
+FileHash: sha256:17rbqyykhv76ypaz52nxzzrmqrgmpi0l31ncrpirzglmzbbhpksb
+FileSize: 196
+NarHash: sha256:0xjms2sbxvzphxvj6701w3b61x14lpcl832x4na7qr3iwpi5hz4f
+NarSize: 184
+References: vc9bs3fa5wrydih03gggqw3l4dm8c5dz-etc-systemd-journald.conf
+Deriver: vi8j3p85x29kl6s56g0j9skk573yjvkb-X-Restart-Triggers-systemd-journald-.drv
+Sig: mesh-embedded:q/4uy7AmZN5cOf0iI7+ZLFCCZuCbXCvOpxyTrK38kn/PbsZdt1Lw6hLZIVVLuGs3u7zDE2JAxBfeqFoOLSTnBw==

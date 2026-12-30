@@ -1,0 +1,10 @@
+StorePath: /nix/store/mihnrjjrgvkh8pljzx8qi26cgaw8kf4d-etc-polkit-1-rules.d-10-nixos.rules
+URL: nar/1xj91512xshxv8aif88z0pnnxw6ffqrxivjjv005ypzdm01g6ryi.nar.xz
+Compression: xz
+FileHash: sha256:1xj91512xshxv8aif88z0pnnxw6ffqrxivjjv005ypzdm01g6ryi
+FileSize: 596
+NarHash: sha256:1sdbds1mxd9f69qpy183g8mmjaa70g3pxhk7pg7z3lrlph2py9nj
+NarSize: 1424
+References: 
+Deriver: azx2v0n7fn459hp4kbmp6fgmfd0r7af4-etc-polkit-1-rules.d-10-nixos.rules.drv
+Sig: mesh-embedded:7Gg4lgTWcYUH3Mo2MtZB5JYYGlMIPF/xGkrkFPnKM3U3JrBJ6Qco9COcJgSgt9eVuIdGfn8DJtAqS1BXgdlIDQ==

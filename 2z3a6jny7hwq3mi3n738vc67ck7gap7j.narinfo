@@ -1,0 +1,10 @@
+StorePath: /nix/store/2z3a6jny7hwq3mi3n738vc67ck7gap7j-unit-systemd-fsck-.service
+URL: nar/032s2vak1dkx1l683f9f8fahx39zdqb2ghgbdqrkpdcbbg89wz2p.nar.xz
+Compression: xz
+FileHash: sha256:032s2vak1dkx1l683f9f8fahx39zdqb2ghgbdqrkpdcbbg89wz2p
+FileSize: 832
+NarHash: sha256:0grn75jzpq4bym49v8a49krvalbz9wh6q279cxxf3iwch9dp0zbp
+NarSize: 2120
+References: 1cmghcqc29jbdd1h5pb5j2c81jpamldn-exfatprogs-1.4.5 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 62srq7b53ay8jvhx781nrwlk63is8hgr-btrfs-progs-7.3 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 9dphfy20ibkgk8baz8dy3fs4x7zx3q9w-util-linux-2.42.4-bin a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 jlijfgbgwyfyl686kzdg0y1zwflffl17-mtools-4.0.50 lw5j0jq31z135dvl7n7arkw5r8k2isn7-dosfstools-4.2 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94 zlc922d1s5yka4q730zs7lwclxad8vd0-e2fsprogs-1.47.4-bin
+Deriver: 1jrn9rghzgh14f8mkgh7yf376mxc2gvi-unit-systemd-fsck-.service.drv
+Sig: mesh-embedded:zv+ZWwpCQ8ufLjmwz3K4hkeHDFMpqm+o7cUjGIn8XLC82DDc5E0jsIqsxk90Xijj2r3PRYlHMsW3bdnn5VNRBQ==

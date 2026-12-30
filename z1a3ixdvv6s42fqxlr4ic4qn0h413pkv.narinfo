@@ -1,0 +1,10 @@
+StorePath: /nix/store/z1a3ixdvv6s42fqxlr4ic4qn0h413pkv-nix.conf
+URL: nar/1m7a9qwfxmpd5jpq7wn2dkjq4768g575yn0zw0x2rwyf2lal132s.nar.xz
+Compression: xz
+FileHash: sha256:1m7a9qwfxmpd5jpq7wn2dkjq4768g575yn0zw0x2rwyf2lal132s
+FileSize: 616
+NarHash: sha256:01xd2xpgg1188n7gmd39n7wjwzvaqj58h0w63dlwm81xpb7ka8f6
+NarSize: 912
+References: 
+Deriver: xbph2sjslhrmrim6bsag8595dvyf3dis-nix.conf.drv
+Sig: mesh-embedded:fdMDCcJsD3H9fuesJ6axBFGG5KkN8ObpV2Sa1UC6g5aGk+AhbSSoZuc9OkXgibrnMi4hwnleGfj7rF4NNwKpCA==

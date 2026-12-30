@@ -1,0 +1,10 @@
+StorePath: /nix/store/0x9zn11ljazvmvqqk28b0svygjk89hnj-security-wrapper-dbus-daemon-launch-helper-aarch64-unknown-linux-musl
+URL: nar/0jp3gfbq1rg63r1276587dybgb67pql0lid84vams0002lqrb620.nar.xz
+Compression: xz
+FileHash: sha256:0jp3gfbq1rg63r1276587dybgb67pql0lid84vams0002lqrb620
+FileSize: 40364
+NarHash: sha256:1sz4ixy19xij0q0d157dr8rm8p7h0q8498r3dcjs7ak7sknqs8d7
+NarSize: 150680
+References: gh01wh5xx2imy4dlam2wc1sa6d6bpx6c-linux-headers-static-7.3 l3iqvwznc6diybimhd39q856vmf6pvck-dbus-1.16.6
+Deriver: bl3q837804z1mhcg38c5xzf26fs9rl4s-security-wrapper-dbus-daemon-launch-helper-aarch64-unknown-linux-musl.drv
+Sig: mesh-embedded:pWW72udKDIGHutk4H7iFEHcBvMWmWxmG7aV3mghRRl3V5NrDWFpnI2HIes/KAwbWxRp7EOLMlPJbjzpIs9YiDg==

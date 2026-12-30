@@ -1,0 +1,10 @@
+StorePath: /nix/store/6sga5g4s5q8w0z1r9bgfq6lz064ygvk1-orangepi-firmware-2024.01.24
+URL: nar/131bhp3557j0nc45qnqjxiawsbr9ivsir30ham5pf9lj4f0grf7j.nar.xz
+Compression: xz
+FileHash: sha256:131bhp3557j0nc45qnqjxiawsbr9ivsir30ham5pf9lj4f0grf7j
+FileSize: 12776316
+NarHash: sha256:12kghkyllk0qspmj2ybcskbz0s2mcwacljx0q08i3mpr902w1xis
+NarSize: 59014048
+References: 
+Deriver: 3mp755j7g9n0vvgl1bz3ix9k197ijqv2-orangepi-firmware-2024.01.24.drv
+Sig: mesh-embedded:jW2Icu9L/w560l2iYwmAvNX1dR7CiwyNAPCZcAqn+gQYUGO++P+fC3KDp7Wttjh9yLHCzpKjojoo/L7RpeheAw==

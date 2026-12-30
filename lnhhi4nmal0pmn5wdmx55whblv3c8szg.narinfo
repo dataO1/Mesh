@@ -1,0 +1,10 @@
+StorePath: /nix/store/lnhhi4nmal0pmn5wdmx55whblv3c8szg-unit-nix-daemon.service
+URL: nar/1cx6agmrgyswsxr83bxns2pvs4q4n5rb497ksygplzp8g9phnz0q.nar.xz
+Compression: xz
+FileHash: sha256:1cx6agmrgyswsxr83bxns2pvs4q4n5rb497ksygplzp8g9phnz0q
+FileSize: 832
+NarHash: sha256:16nc4kypzns3bssjxlrs68h0cfwk6x8ljyfxjpmz81ayabgjpdlz
+NarSize: 1744
+References: 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 98idcj9sihi6rlnqwpv2cnazs7mghd4w-X-Restart-Triggers-nix-daemon a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 hjlmdl0vxfp3gk79vv2vpfj683jqql0f-nix-2.35.6+1 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94 yp785n4q1k8sgfda645xr0vd52izc0zf-nss-cacert-3.131.1 zfvm4gx6jidhnfh54warlfz8l2dkaqba-openssh-10.6p2
+Deriver: bmh1m2j18zqknqkvm38skln9pxz1kz8l-unit-nix-daemon.service.drv
+Sig: mesh-embedded:EX0hiouJqOu5M4j6bPHWinYucJS4gOffQATJELQqsmT7E+OI4OIGtNKPSkqMOuOe0YrAetYC2264W0SCeWYHDw==

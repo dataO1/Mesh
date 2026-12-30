@@ -1,0 +1,10 @@
+StorePath: /nix/store/d9nr326j10pxzn6j0y3nr5hdapbjww8b-system-generators
+URL: nar/1p5cac00znswml19fpfcjddq5bnkghy6hrdxrgdy5xhmq307r7qa.nar.xz
+Compression: xz
+FileHash: sha256:1p5cac00znswml19fpfcjddq5bnkghy6hrdxrgdy5xhmq307r7qa
+FileSize: 264
+NarHash: sha256:158h45pafpxj5d6hy6caiik5sbv1amrc6gf80mn9fqfqw312f619
+NarSize: 416
+References: s0jprkfb9fvs0lzjbadd7z18p6h15lnr-networkmanager-1.58.1
+Deriver: pf7flir1kz96mwflkpyzhvkwmphxdmir-system-generators.drv
+Sig: mesh-embedded:4Oh44XdV2+hNUsBy9Jxt9GM+Yi0o1HygckOmfDPhGy7Wcp1RPnqG30wpQIVdBrJiAQQdZZJSlc48wdjCckQNAA==

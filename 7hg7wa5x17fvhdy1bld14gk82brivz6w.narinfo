@@ -1,0 +1,10 @@
+StorePath: /nix/store/7hg7wa5x17fvhdy1bld14gk82brivz6w-unit-systemd-udevd.service
+URL: nar/03fz4y26lspwkmzw62zajgjis1b34l2g7zlhb72cfhiwq05qqc2w.nar.xz
+Compression: xz
+FileHash: sha256:03fz4y26lspwkmzw62zajgjis1b34l2g7zlhb72cfhiwq05qqc2w
+FileSize: 656
+NarHash: sha256:0jqhx7sl4g8q35nn6973lc4z2h37f2j66skyzqi9mlx5bbsq3g9i
+NarSize: 1320
+References: 5a97gcij0c4g63l6aynjfyazj4ip4pvh-X-Restart-Triggers-systemd-udevd 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94
+Deriver: 6m5v4mzv9l6nslla0dqfzni9wcn4byx2-unit-systemd-udevd.service.drv
+Sig: mesh-embedded:2O5wUs7H7nKphGGlrTEjVqB62uYz8dYcWh4mUIMvYkxoDFWWLa/S/eKXfTBcp1HSI7CgPsgVB7PUjbrzN7X/Aw==

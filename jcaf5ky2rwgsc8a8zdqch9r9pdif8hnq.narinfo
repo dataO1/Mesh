@@ -1,0 +1,10 @@
+StorePath: /nix/store/jcaf5ky2rwgsc8a8zdqch9r9pdif8hnq-install-extlinux-conf.sh
+URL: nar/18b0lighln6v9c20738k153v76f7i405pv518y00p4kxxcg75fqi.nar.xz
+Compression: xz
+FileHash: sha256:18b0lighln6v9c20738k153v76f7i405pv518y00p4kxxcg75fqi
+FileSize: 316
+NarHash: sha256:0bmpg0s21lnnbpdb13pn46ilr1ys7hy5bwavl7qv7vcmp6hdg6gq
+NarSize: 352
+References: fc2rac1ybfrp8v74jj01y5c0kfan88mj-extlinux-conf-builder.sh mwcsb6byym2vjz1vy8996ii7pf7hnfds-bash-5.3p20
+Deriver: 1ajbassrxbg88w30xadg671la4h3c44d-install-extlinux-conf.sh.drv
+Sig: mesh-embedded:uea1gOtuHtjxO0GU/V0w6nonlR41JcvBx+e/NOawTeYSpX4HaTRFnevIwLsQ/fgDabxaD6XFsHtkMXt+uZl9Bg==

@@ -1,0 +1,10 @@
+StorePath: /nix/store/237v06v80v8n179hxzgs6c6fdwb2g8vn-hwdb.bin
+URL: nar/0in63laxa9qx6bnr6yh0v2fsp3zrd2yxwaj5y67as3jq26qgcmy7.nar.xz
+Compression: xz
+FileHash: sha256:0in63laxa9qx6bnr6yh0v2fsp3zrd2yxwaj5y67as3jq26qgcmy7
+FileSize: 1698460
+NarHash: sha256:1bkg7a2cwhwpn3f2hnkqhzk27z27zyz73inpy8q0j2x2whsnhr0x
+NarSize: 13884672
+References: 
+Deriver: wrgaqwjsr2wnid97hm42s2hv4caci2l5-hwdb.bin.drv
+Sig: mesh-embedded:AANjmcHl/UeFynH6z2JnQMB8I88a8ETjj+WoIGKzKQ/04Dt9Vnv/wRUIUscDlu0H/wmFE5SZBoL0crjiNj/zCw==

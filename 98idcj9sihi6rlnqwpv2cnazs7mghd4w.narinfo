@@ -1,0 +1,10 @@
+StorePath: /nix/store/98idcj9sihi6rlnqwpv2cnazs7mghd4w-X-Restart-Triggers-nix-daemon
+URL: nar/0sw13lwpnl75prwihnis8ywrcg1y7fjxaqlq7dh2kgwgkrvcg2r0.nar.xz
+Compression: xz
+FileHash: sha256:0sw13lwpnl75prwihnis8ywrcg1y7fjxaqlq7dh2kgwgkrvcg2r0
+FileSize: 184
+NarHash: sha256:07x41xsnydriq0pr5sjlcsyb842jjyw8fyd1xghca66rhagkp6qm
+NarSize: 168
+References: z1a3ixdvv6s42fqxlr4ic4qn0h413pkv-nix.conf
+Deriver: whm7p54ymnk66qq7jvjxzyfmyf1agkfl-X-Restart-Triggers-nix-daemon.drv
+Sig: mesh-embedded:IP5TR8La6AEpEqJx5OJ7Jg3h86i43GujI7+Jy/9tG/TozUjgoG7dBENo7Ln3gZJ+fgHa+5APb/oVyTqHXE7iDQ==

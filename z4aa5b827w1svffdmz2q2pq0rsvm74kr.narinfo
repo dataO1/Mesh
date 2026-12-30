@@ -1,0 +1,10 @@
+StorePath: /nix/store/z4aa5b827w1svffdmz2q2pq0rsvm74kr-unit-polkit.service
+URL: nar/04l8qsf6rp4dwkbr6g7gj81narcsf0wgc68axw4d6bhkvdqpyh1v.nar.xz
+Compression: xz
+FileHash: sha256:04l8qsf6rp4dwkbr6g7gj81narcsf0wgc68axw4d6bhkvdqpyh1v
+FileSize: 724
+NarHash: sha256:0jz9g0a231aaixlhpi8wchpakwhrpixyxwqiji9mk9y63sx43azz
+NarSize: 1472
+References: 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 62ibfnsnchviy5qqx5w2767ki11gam66-X-Reload-Triggers-polkit 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 hypljbgfwimp914pl0hpz1dj4pzi067c-polkit-128 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94 s6kr4f2racfr27rfjc74ld412ffbx8ix-X-Restart-Triggers-polkit
+Deriver: kh53hbzyjd28239pdvgc7v4dq7wwxm7y-unit-polkit.service.drv
+Sig: mesh-embedded:qo2ZXs0+jqVSwxirFKXmIpJB3bkQ6KSX3qsVXwy5uCYVMcmU/3aDSwKIsf4KoNqBiKNp7X1cn/fr1Bv+IW9JAg==

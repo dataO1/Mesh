@@ -1,0 +1,10 @@
+StorePath: /nix/store/prwyq5zhk1rzha5aj1yyw8h7jkaskz8c-systemd-generator-environment.json
+URL: nar/11wv4viaqws39vycjnx2606qfwpavczgc8v3xf78r11vv7iy53fq.nar.xz
+Compression: xz
+FileHash: sha256:11wv4viaqws39vycjnx2606qfwpavczgc8v3xf78r11vv7iy53fq
+FileSize: 452
+NarHash: sha256:09l4ck750bn1kygnml9xj34ldgsaqn6a5pq08p7pzfvs2q3djkch
+NarSize: 656
+References: 1cmghcqc29jbdd1h5pb5j2c81jpamldn-exfatprogs-1.4.5 62srq7b53ay8jvhx781nrwlk63is8hgr-btrfs-progs-7.3 dawhxmrrfhs0vlxd284sv63k06bmmpgh-util-linux-minimal-2.42.4-bin jlijfgbgwyfyl686kzdg0y1zwflffl17-mtools-4.0.50 lw5j0jq31z135dvl7n7arkw5r8k2isn7-dosfstools-4.2 zfvm4gx6jidhnfh54warlfz8l2dkaqba-openssh-10.6p2 zlc922d1s5yka4q730zs7lwclxad8vd0-e2fsprogs-1.47.4-bin
+Deriver: shsb3i8v4k6xi5z73bnv6mdg0jndzd38-systemd-generator-environment.json.drv
+Sig: mesh-embedded:lAVzEo8ih46fc9Kw/yMvzCVXoaCe7ZcMnNEbw8hV+7ndrTk6PpOOS7cnblq86ia+ewIfNyjk6OYWB2NzGB/1DA==

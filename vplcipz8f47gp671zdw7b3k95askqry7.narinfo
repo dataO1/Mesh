@@ -1,0 +1,10 @@
+StorePath: /nix/store/vplcipz8f47gp671zdw7b3k95askqry7-k-modules
+URL: nar/1gmnrynf3hfd8wwxn627yi0lrjrf76j2cndshyprv3n7p2ap9pcm.nar.xz
+Compression: xz
+FileHash: sha256:1gmnrynf3hfd8wwxn627yi0lrjrf76j2cndshyprv3n7p2ap9pcm
+FileSize: 268
+NarHash: sha256:1z9ayizld6ihg63ia6sv329qpizqz6mpjx0jxhwfiwp59bbxa2pj
+NarSize: 1024
+References: da5afq02j71z17hlpfj5xw50n1cfn9rh-k-modules
+Deriver: 0bqj5jgdc3fbd243ziwm7qw9f0ar7zdr-k-modules.drv
+Sig: mesh-embedded:3mZsoYH4KAFdq64bxQx4R1fMLeJ/y1d6HfiqY7c/WQKGShFur+CrBNQ6Is0TkFMxgYTDAWsBDwTGBxNRYswYDQ==

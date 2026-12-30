@@ -1,6 +1,12 @@
 {
   "versions": [
     {
+      "tag_name": "v0.9.13-rc.22",
+      "prerelease": true,
+      "commit": "6b1d398eea0e0e8f1025a6b6ffe0bbfc84c41c10",
+      "published_at": "2026-12-30T23:00:42Z"
+    },
+    {
       "tag_name": "v0.9.13-rc.20",
       "prerelease": true,
       "commit": "e856fd6cf7f53c17eb57d5a90850aa835370da93",
@@ -11,48 +17,6 @@
       "prerelease": true,
       "commit": "1fe469ef0520aa2ce9857089638b50e5dd994367",
       "published_at": "2026-12-30T13:21:02Z"
-    },
-    {
-      "tag_name": "v0.9.13-rc.18",
-      "prerelease": true,
-      "commit": "cf6c942d2691d98cb545df3da2a8d96a920d411b",
-      "published_at": "2026-12-29T09:21:56Z"
-    },
-    {
-      "tag_name": "v0.9.13-rc.17",
-      "prerelease": true,
-      "commit": "71e11f4ffd6df600ad6e86e838dfa9b171c4efc5",
-      "published_at": "2026-12-27T12:50:24Z"
-    },
-    {
-      "tag_name": "v0.9.13-rc.16",
-      "prerelease": true,
-      "commit": "407a82e00f8cd14e36d0e5c9f18c696633de724f",
-      "published_at": "2026-12-27T00:32:55Z"
-    },
-    {
-      "tag_name": "v0.9.13-rc.15",
-      "prerelease": true,
-      "commit": "ff0545897e4fc1b3c8a72575136a1dc29ada68e0",
-      "published_at": "2026-07-30T23:13:25Z"
-    },
-    {
-      "tag_name": "v0.9.13-rc.14",
-      "prerelease": true,
-      "commit": "ca4fda5a81dc8e8c9cffe59956d90a4e2967c883",
-      "published_at": "2026-07-30T20:37:33Z"
-    },
-    {
-      "tag_name": "v0.9.13-rc.12",
-      "prerelease": true,
-      "commit": "af5509fecc33578d83dac7abf8bfe205da2289dd",
-      "published_at": "2026-07-16T12:20:53Z"
-    },
-    {
-      "tag_name": "v0.9.13-rc.11",
-      "prerelease": true,
-      "commit": "2adac25c0c61a63e21c16268bfff96661e645c74",
-      "published_at": "2026-07-14T19:13:11Z"
     }
   ]
 }

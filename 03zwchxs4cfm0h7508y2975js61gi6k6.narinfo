@@ -1,0 +1,10 @@
+StorePath: /nix/store/03zwchxs4cfm0h7508y2975js61gi6k6-X-Restart-Triggers-systemd-sysctl
+URL: nar/1x8ka56p77kk1pqqrq1qfp3vw28d0crd16ia3qf0hjhkn8icqk8q.nar.xz
+Compression: xz
+FileHash: sha256:1x8ka56p77kk1pqqrq1qfp3vw28d0crd16ia3qf0hjhkn8icqk8q
+FileSize: 196
+NarHash: sha256:1i375sb35x9g8vn5fp7vwh6zz3d3ays5l0r9yrimb03zax6jzk44
+NarSize: 184
+References: g83jbajjgamnpr6f6w0p274g24cqf0cz-etc-sysctl.d-60-nixos.conf
+Deriver: 67vqdj26d9m60f126mvsrz370fdkm6fn-X-Restart-Triggers-systemd-sysctl.drv
+Sig: mesh-embedded:ivWD9YKaU5PToLrHLAd88VsYZTcAryohhRjasDJnAcfFkh3178wT3Aft+asSc69gZahJ8SxMs6jLFupe4zquCg==

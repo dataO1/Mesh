@@ -1,0 +1,10 @@
+StorePath: /nix/store/h98lmhgqyh3ym56lzq20fwvri5zwpp5v-unit-dbus.service
+URL: nar/16i4n0vwdrdnnkisq37122fm7ss2ykaqp1ppk41yi6p969wrhgpk.nar.xz
+Compression: xz
+FileHash: sha256:16i4n0vwdrdnnkisq37122fm7ss2ykaqp1ppk41yi6p969wrhgpk
+FileSize: 640
+NarHash: sha256:02az9j3nczkp6vf0m9w46b748gmhz0bqmijfrrxia9fcs48nz18g
+NarSize: 1280
+References: 53c42cbbbwx330bzgqs4i9ip8drrf92y-X-Restart-Triggers-dbus 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94
+Deriver: 6sqjlhiqylywixx3fa7wplj1p0ab08vb-unit-dbus.service.drv
+Sig: mesh-embedded:Mz2nCarOXEbG/wPljOSNo01Dclq9hoylPpFmow9JPPXUEhPNXE0vBsS5/B45ewQUTNNP3lTg1EqYZLRj8+X5CQ==

@@ -1,0 +1,10 @@
+StorePath: /nix/store/wkypjbgwba9556ri6irvaczibrf2b4v5-device-tree-overlays
+URL: nar/0dh958v7bm0dik5mx5n60m5kj32h5y5vqvpna87ac1r7wdjq24jc.nar.xz
+Compression: xz
+FileHash: sha256:0dh958v7bm0dik5mx5n60m5kj32h5y5vqvpna87ac1r7wdjq24jc
+FileSize: 40072
+NarHash: sha256:1i36ynb7nakkjwj4sixzgg7ghqaqdc855wnjwbii3wqy5pd4irbf
+NarSize: 1021808
+References: 
+Deriver: vidxr6wnbzwr3r4h4gh8mbv5ndqaad6q-device-tree-overlays.drv
+Sig: mesh-embedded:5FEH66Ls6C5gg0qKn3sP04x0rGGyIUt37W5/BeDXAXo1TxUNwIphxhSFZ0NiXmU+1SRLFCpIyHUgC16+jsZFAQ==

@@ -1,0 +1,10 @@
+StorePath: /nix/store/kmbmyfi1ylhqyg6zzx9zn03jya9p5ws7-mesh-update
+URL: nar/0s6qjjzbacq7q9dnw3wq5w3nij4wscp069g5hzs9944p9w5m0pyb.nar.xz
+Compression: xz
+FileHash: sha256:0s6qjjzbacq7q9dnw3wq5w3nij4wscp069g5hzs9944p9w5m0pyb
+FileSize: 464
+NarHash: sha256:0gswg3k9jj9avpb1yaci265gciwh38kj033nyixs6ld8yxhdfskp
+NarSize: 616
+References: 9l5j57ivh4nsghj77cq7icahw3sj8xj6-nixos-rebuild-27.05 mwcsb6byym2vjz1vy8996ii7pf7hnfds-bash-5.3p20
+Deriver: hiazxwqcq5dfhdz56kb4cgrilz5i31hv-mesh-update.drv
+Sig: mesh-embedded:SeUX1OXe/DH/D+MPmae9ZotW4nQ56WbNl4qXysnpaXl6r3rgAwmrvxYFWOTXG/OFQbVWp0QCGyLEXcsAUsHiBw==

@@ -1,0 +1,10 @@
+StorePath: /nix/store/igiml6bgsglxhls8v76v9ww6bgxn7qvd-issue
+URL: nar/1jsc5yr0nqrm174rwc43dm4c8sj7gh8w7z4z7935q3577c4f2iqh.nar.xz
+Compression: xz
+FileHash: sha256:1jsc5yr0nqrm174rwc43dm4c8sj7gh8w7z4z7935q3577c4f2iqh
+FileSize: 240
+NarHash: sha256:1ldgy685arlv6xm03w4ffsqhlc6jz2gnwb0c7y6r1iwiqd96a09n
+NarSize: 232
+References: 
+Deriver: banmpc1cxdi6ar9xqgv5piiss8qalwcm-issue.drv
+Sig: mesh-embedded:7P4pIa5iO86msDAgrtYT13XIAoBSje14J0Vjyyb8HvHKjdguTv6CHsTVaUnfbWIhHnSBIl55+Mxt2TxcHlYMDg==

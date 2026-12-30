@@ -1,0 +1,10 @@
+StorePath: /nix/store/vc9bs3fa5wrydih03gggqw3l4dm8c5dz-etc-systemd-journald.conf
+URL: nar/1qc1q78qlvq0cicds9blsvd928k0fsimzw93xfbb3xjz35d2hi82.nar.xz
+Compression: xz
+FileHash: sha256:1qc1q78qlvq0cicds9blsvd928k0fsimzw93xfbb3xjz35d2hi82
+FileSize: 188
+NarHash: sha256:04bmlv80sfd9v7yhgkzjx0872d4sm5lyn0rx5nxyw5wk6xlif0lp
+NarSize: 176
+References: 
+Deriver: wy5sakxz0yb6j3gx43d16wf3dbnx129m-etc-systemd-journald.conf.drv
+Sig: mesh-embedded:Z3FQP6f0XkRUQpwWnJ+h8ja0B8lEgaxjWwiG+ZOpUUI3YKSrcehJFhPMA1NPvSbEflP84oCf+DHZmg8EPzY3BQ==

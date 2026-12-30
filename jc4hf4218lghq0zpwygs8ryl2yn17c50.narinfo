@@ -1,0 +1,10 @@
+StorePath: /nix/store/jc4hf4218lghq0zpwygs8ryl2yn17c50-system-shutdown
+URL: nar/0dpxmv6kwdh16bgbvf3rb5nz0r4wrqzif4z7lw6mssg8h4apbmnw.nar.xz
+Compression: xz
+FileHash: sha256:0dpxmv6kwdh16bgbvf3rb5nz0r4wrqzif4z7lw6mssg8h4apbmnw
+FileSize: 120
+NarHash: sha256:0sjjj9z1dhilhpc8pq4154czrb79z9cm044jvn75kxcjv6v5l2m5
+NarSize: 96
+References: 
+Deriver: 368p0wf7k2il23hk9b5q4xwrlb99rida-system-shutdown.drv
+Sig: mesh-embedded:RYWbZZroCVDTebwZfPb/DaFwTBzLoKuCPFPxwJU9ANa92Vs8iwbCn3Kd5/KSEPY5awSYYeDerwDaY+j/0asKAw==

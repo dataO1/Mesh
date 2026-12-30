@@ -1,0 +1,10 @@
+StorePath: /nix/store/0y8428fmqj8vq5sgmzjgbi7p1van60n6-unit-systemd-modules-load.service
+URL: nar/0z200zgcg0ilfb6cca17nla08mfm8bdffp0misj2pq2c7chsqlvr.nar.xz
+Compression: xz
+FileHash: sha256:0z200zgcg0ilfb6cca17nla08mfm8bdffp0misj2pq2c7chsqlvr
+FileSize: 672
+NarHash: sha256:1x6s1j4l6xwbshps905sc3l7mifzlpa4i5caghj2crzpkwwx0r6s
+NarSize: 1344
+References: 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94 s9vxh5cyy7msk5vm6smknmmdvg3qm5vy-X-Restart-Triggers-systemd-modules-load
+Deriver: 543z2a1d78fd0g8bns6258r75kh4djya-unit-systemd-modules-load.service.drv
+Sig: mesh-embedded:797eK5mprTB5c5bKCtCvLabXPFG6MB4Z9JMihxGfB1V+BtrVqn6IkEwx7LQNOvuLylbVenK7+6UVwo+b+mN8Cw==

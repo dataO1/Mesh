@@ -1,0 +1,10 @@
+StorePath: /nix/store/z8s1gmgzdd63d096jjgzfzpw16g4jfql-unit-suid-sgid-wrappers.service
+URL: nar/15s2nlg6vjnjwnw4j1i32dvbwvirqn4whbnqp0bwz9yaqj671i8v.nar.xz
+Compression: xz
+FileHash: sha256:15s2nlg6vjnjwnw4j1i32dvbwvirqn4whbnqp0bwz9yaqj671i8v
+FileSize: 796
+NarHash: sha256:1knaassi17pk8lp9qsgjbs7j0flk742msilgp1c2867yxd68a4yi
+NarSize: 1600
+References: 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 b6x8gs82gyqc5afv7fcpd8cqmx5xvg09-unit-script-suid-sgid-wrappers-start f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94
+Deriver: is2q7brm8qbh1llapbj5mpm8md704ak0-unit-suid-sgid-wrappers.service.drv
+Sig: mesh-embedded:1ZxLQVA472NNdf7plSHSGYDsy+ZcxLBTzg0pPwNUYA+/iPEOt8CkvfiSsznxc46nIcFaY5CDRrhAtBhjp9yiDg==

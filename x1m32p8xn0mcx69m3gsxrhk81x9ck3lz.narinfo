@@ -1,0 +1,10 @@
+StorePath: /nix/store/x1m32p8xn0mcx69m3gsxrhk81x9ck3lz-unit-mesh-irq-affinity.service
+URL: nar/1hyxniabca4660g7l4p5hbf0z6nkkzyfqrcclmb5d5bb97m0zbfi.nar.xz
+Compression: xz
+FileHash: sha256:1hyxniabca4660g7l4p5hbf0z6nkkzyfqrcclmb5d5bb97m0zbfi
+FileSize: 724
+NarHash: sha256:077mxs8pqskynd32bhzllhg57w8s5vg12dmqlx7azrilpkb39sb1
+NarSize: 1416
+References: 5rd5hbl4p2rfazl6rjiy73d45xcck3fv-tzdata-2026f 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 9w1mj34x37vpxr9x7m0qybz28c1w54xf-mesh-irq-affinity a6yqhqrjkgcml7c2ywy9dbym626nyqci-coreutils-9.12 f7sr0hnl86r22kh15dwhih8197i6vkjb-gnused-4.10 iqwk8wyd0lrj6arl7nfm127ikm53d5wd-findutils-4.11.0 qkvhpy0zrs2hrz96i8cy1l9jiy6lwfjl-gnugrep-3.12 r07a2ydd88inn1q188gz76d6d048752v-glibc-locales-2.44-94
+Deriver: dhb9dfnpvi312hi7qz465pqig616qnkg-unit-mesh-irq-affinity.service.drv
+Sig: mesh-embedded:XtJwtDdDFTmhMZpBayb1umONQn1sB1YPiXUscFGU2jcE8Ch1z4DSz9LHD2s+wc0XTgvwk5FNAi5YjNMEfPUaBw==
