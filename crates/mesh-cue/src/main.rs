@@ -19,6 +19,7 @@ fn main() -> iced::Result {
     // This is required for process-based parallelism to work correctly.
     // Essentia is not thread-safe, so we run analysis in subprocesses.
     procspawn::init();
+    mesh_core::startup::show_fatal_errors("Mesh Cue");
 
     // Initialize logger - set RUST_LOG=debug for verbose output
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
@@ -58,4 +59,5 @@ fn main() -> iced::Result {
         .theme(MeshCueApp::theme)
         .subscription(MeshCueApp::subscription)
         .run()
+        .inspect_err(|e| mesh_core::startup::show_error("Mesh Cue", &e.to_string()))
 }

@@ -129,6 +129,8 @@ mod rt_init {
 }
 
 fn main() -> iced::Result {
+    mesh_core::startup::show_fatal_errors("Mesh Player");
+
     // Parse command line arguments
     let args: Vec<String> = std::env::args().collect();
     let start_midi_learn = args.iter().any(|arg| arg == "--midi-learn");
@@ -350,7 +352,8 @@ fn main() -> iced::Result {
     .font(mesh_widgets::AppFont::PressStart2P.font_data())
     .font(mesh_widgets::AppFont::Exo.font_data())
     .default_font(config.display.font.to_iced_font())
-    .run();
+    .run()
+    .inspect_err(|e| mesh_core::startup::show_error("Mesh Player", &e.to_string()));
 
     // Keep audio handle alive until we're done (it will be dropped here)
     drop(audio_handle);
