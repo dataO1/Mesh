@@ -178,6 +178,10 @@ All notable changes to Mesh are documented in this file.
 
 ### Changed
 
+- **Faster import of mixed tracks** — The graphics card no longer waits for
+  the processor during stem separation, and the next track is separated while
+  the last one is still being analysed. The stems sound the same.
+
 - **All libraries updated** — Mesh now uses the newest stable version of
   every library, on every platform the same Rust version (1.100.1), and
   ONNX Runtime 1.32 with the same analysis results as before. What you can
