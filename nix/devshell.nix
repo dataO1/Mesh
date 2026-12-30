@@ -1,7 +1,7 @@
 # Development shell for mesh
 # Provides only what's needed for local cargo build/run/test
 # Heavy deps (PyTorch, libtorch, model conversion) are handled by CI
-{ pkgs, common, rustToolchain, pkgsUnfree }:
+{ pkgs, common, rustToolchain }:
 
 # Commented out: model conversion is handled by CI (release.yml build-models job)
 # Uncomment if you need to run `nix run .#convert-model` locally
@@ -18,31 +18,13 @@
 # in
 
 let
-  # ONNX Runtime for stem separation and ML analysis (x86_64 Linux).
-  #
-  # The ort crate's own download (pyke cu12 build) has CUDA kernels for
-  # sm_75/80/90 only and no PTX, so every CUDA op fails on RTX 50-series
-  # GPUs (sm_120) with `cudaErrorSymbolNotFound`. Microsoft's official GPU
-  # build carries compute_90 PTX, which the driver compiles for newer GPUs
-  # (first run takes about 40 s, then it is cached). It is also the build the
-  # CUDA .deb bundles (nix/apps/build-deb.nix). Its CPU provider works on
-  # machines without an NVIDIA GPU.
-  ortGpuEnabled = pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64;
-  onnxruntimeGpu = pkgs.fetchzip {
-    url = "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-gpu-1.23.2.tgz";
-    hash = "sha256-FgHSM7jZdjwHQCp0kIKawpOGyC4vTIyzXwZFLQOqf8E=";
+  # ONNX Runtime for ML analysis (x86_64 Linux). The same build the .deb
+  # bundles (nix/apps/build-deb.nix). Stem separation has its own engine.
+  ortEnabled = pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64;
+  onnxruntime = pkgs.fetchzip {
+    url = "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz";
+    hash = "sha256-HTWckUyaMmJVqOzo8wIeIIE6PLucUHMUhw6JwMxqby0=";
   };
-  # CUDA 12 libraries the ORT CUDA provider loads at runtime
-  cudaRuntimeLibs = map pkgs.lib.getLib (with pkgsUnfree.cudaPackages_12; [
-    cuda_cudart
-    libcublas
-    libcufft
-    libcurand
-    cuda_nvrtc
-    cudnn
-  ]);
-  ortLibraryPath = pkgs.lib.makeLibraryPath cudaRuntimeLibs
-    + ":${onnxruntimeGpu}/lib:/run/opengl-driver/lib";
 in
 pkgs.mkShell {
   name = "mesh-dev-shell";
@@ -141,13 +123,16 @@ pkgs.mkShell {
 
     # JACK settings
     export JACK_NO_AUDIO_RESERVATION=1
-  '' + pkgs.lib.optionalString ortGpuEnabled ''
-    # ONNX Runtime: link ort against Microsoft's GPU build instead of the ort
-    # crate's download (see `onnxruntimeGpu` above). The CUDA provider and the
-    # CUDA 12 libraries it needs are found at runtime through this path.
-    export ORT_LIB_LOCATION="${onnxruntimeGpu}/lib"
+  '' + pkgs.lib.optionalString ortEnabled ''
+    # ONNX Runtime: link ort against Microsoft's build instead of the ort
+    # crate's download (see `onnxruntime` above)
+    export ORT_LIB_LOCATION="${onnxruntime}/lib"
     export ORT_PREFER_DYNAMIC_LINK=1
-    export LD_LIBRARY_PATH="${ortLibraryPath}:$LD_LIBRARY_PATH"
+    export LD_LIBRARY_PATH="${onnxruntime}/lib:$LD_LIBRARY_PATH"
+  '' + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+    # Stem separation engine, on the graphics card if there is one. NixOS
+    # provides the drivers in /run/opengl-driver.
+    export MESH_STEMS_DIR="${common.stemsCpp}/lib"
   '' + ''
 
     # Setup patched crates (referenced by [patch.crates-io] in Cargo.toml)
@@ -202,8 +187,7 @@ pkgs.mkShell {
     echo "╠═══════════════════════════════════════════════════════════════════════╣"
     echo "║  Run:                                                                ║"
     echo "║    cargo run -p mesh-player          # Performance mode (JACK)       ║"
-    echo "║    cargo run -p mesh-cue             # Editor mode (CPU stems)       ║"
-    echo "║    cargo run -p mesh-cue --features cuda     # NVIDIA CUDA stems     ║"
+    echo "║    cargo run -p mesh-cue             # Editor mode                   ║"
     echo "║    cargo test                        # Run all tests                 ║"
     echo "╠═══════════════════════════════════════════════════════════════════════╣"
     echo "║  Release (cargo release):                                            ║"

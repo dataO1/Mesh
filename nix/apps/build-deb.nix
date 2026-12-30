@@ -2,15 +2,13 @@
 # Uses Ubuntu 22.04 for glibc 2.35 compatibility (Pop!_OS 22.04, Ubuntu 22.04+)
 #
 # Usage:
-#   nix run .#build-deb           # CPU-only build (works everywhere)
-#   nix run .#build-deb-cuda      # NVIDIA CUDA 12 GPU acceleration
+#   nix run .#build-deb
 #
-# Output: dist/deb/mesh-player_*.deb, mesh-cue_*.deb (or mesh-cue-cuda_*.deb)
+# Output: dist/deb/mesh-player_*.deb, mesh-cue_*.deb
 #
 # Prerequisites:
 #   - Podman or Docker installed and running
 #   - NixOS: virtualisation.podman.enable = true (or docker)
-#   - For CUDA builds: NVIDIA drivers + CUDA 12 toolkit on target system
 #
 # Why container? Nix uses a newer glibc than most distros. Building in Ubuntu 22.04
 # ensures the binaries work on Pop!_OS 22.04, Ubuntu 22.04, Debian 12, etc.
@@ -27,15 +25,16 @@
 #      - libtag.so.2 (TagLib 2.x, older distros have 1.x)
 #   3. Setting rpath to /usr/lib/mesh/ for bundled libs
 #
-# GPU Acceleration:
-#   - CPU build (default): Works on any system, no external dependencies
-#   - CUDA build: Requires NVIDIA GPU + CUDA 12 toolkit installed on target
+# Graphics cards:
+#   - One mesh-cue package for every computer. Its stem separation engine
+#     (packaging/stems-cpp/build.sh) uses the graphics card through Vulkan
+#     (AMD, NVIDIA, Intel) and the processor if there is none
 #
 # ═══════════════════════════════════════════════════════════════════════════════
-{ pkgs, enableCuda ? false }:
+{ pkgs }:
 
 pkgs.writeShellApplication {
-  name = "build-deb${if enableCuda then "-cuda" else ""}";
+  name = "build-deb";
   runtimeInputs = with pkgs; [ podman coreutils ];
   # SC2016: Variables inside single-quoted heredoc are expanded by the container's shell
   excludeShellChecks = [ "SC2016" ];
@@ -55,19 +54,9 @@ pkgs.writeShellApplication {
       exit 1
     fi
 
-    # GPU acceleration settings (set at Nix build time)
-    ENABLE_CUDA="${if enableCuda then "1" else "0"}"
-    GPU_SUFFIX="${if enableCuda then "-cuda" else ""}"
-
-    if [[ "$ENABLE_CUDA" == "1" ]]; then
-      echo "╔═══════════════════════════════════════════════════════════════════════╗"
-      echo "║       Portable .deb Build (Ubuntu 22.04 + NVIDIA CUDA 12)             ║"
-      echo "╚═══════════════════════════════════════════════════════════════════════╝"
-    else
-      echo "╔═══════════════════════════════════════════════════════════════════════╗"
-      echo "║           Portable .deb Build (Ubuntu 22.04 Container)                ║"
-      echo "╚═══════════════════════════════════════════════════════════════════════╝"
-    fi
+    echo "╔═══════════════════════════════════════════════════════════════════════╗"
+    echo "║           Portable .deb Build (Ubuntu 22.04 Container)                ║"
+    echo "╚═══════════════════════════════════════════════════════════════════════╝"
     echo ""
 
     # Determine project root (where Cargo.toml is)
@@ -103,13 +92,17 @@ pkgs.writeShellApplication {
     echo "    (First run installs build deps, subsequent builds are faster)"
     echo ""
 
-    # Run the build in the container
+    # Run the build in the container. Ubuntu 22.04 has no shader compiler
+    # (glslc) and too old Vulkan headers, so these come from Nix. They are only
+    # used during the build.
     $CTR run --rm -i \
       -v "$PROJECT_ROOT:/project:ro" \
       -v "$TARGET_DIR:/build:rw" \
       -v "$OUTPUT_DIR:/output:rw" \
-      -e "ENABLE_CUDA=$ENABLE_CUDA" \
-      -e "GPU_SUFFIX=$GPU_SUFFIX" \
+      -v /nix/store:/nix/store:ro \
+      -e "GLSLC=${pkgs.lib.getBin pkgs.shaderc}/bin/glslc" \
+      -e "VULKAN_HEADERS=${pkgs.vulkan-headers}" \
+      -e "SPIRV_HEADERS=${pkgs.spirv-headers}" \
       -w /project \
       "$IMAGE" \
       bash << 'CONTAINER_SCRIPT'
@@ -118,7 +111,7 @@ pkgs.writeShellApplication {
         # =====================================================================
         # Phase 1: Install build tools and dependencies
         # =====================================================================
-        echo "==> [1/8] Installing build dependencies..."
+        echo "==> [1/9] Installing build dependencies..."
         echo "    Updating apt cache..."
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
@@ -136,6 +129,7 @@ pkgs.writeShellApplication {
           build-essential \
           pkg-config \
           cmake \
+          ninja-build \
           git \
           python3 \
           patchelf \
@@ -171,7 +165,7 @@ pkgs.writeShellApplication {
         export CARGO_HOME=/build/cargo
 
         echo ""
-        echo "==> [2/8] Setting up Rust toolchain..."
+        echo "==> [2/9] Setting up Rust toolchain..."
         echo "    Cache contents: $(ls /build 2>/dev/null | tr '\n' ' ' || echo '(empty)')"
 
         if [[ -f "$CARGO_HOME/bin/cargo" ]]; then
@@ -195,7 +189,7 @@ pkgs.writeShellApplication {
         # Phase 3: Build FFmpeg 4.x (distros have 6.x which is ABI-incompatible)
         # =====================================================================
         echo ""
-        echo "==> [3/8] Building FFmpeg 4.x (required by Essentia)..."
+        echo "==> [3/9] Building FFmpeg 4.x (required by Essentia)..."
         DEPS_PREFIX=/build/deps
         mkdir -p "$DEPS_PREFIX"/{lib,include,lib/pkgconfig}
 
@@ -227,7 +221,7 @@ pkgs.writeShellApplication {
         # Phase 4: Build TagLib 2.x (older distros only have 1.x)
         # =====================================================================
         echo ""
-        echo "==> [4/8] Building TagLib 2.x (audio metadata library)..."
+        echo "==> [4/9] Building TagLib 2.x (audio metadata library)..."
         if [[ -f "$DEPS_PREFIX/lib/libtag.so.2" ]]; then
           echo "    Already built (cached)"
         else
@@ -259,7 +253,7 @@ pkgs.writeShellApplication {
         # Phase 5: Build Essentia (not packaged in any distro)
         # =====================================================================
         echo ""
-        echo "==> [5/8] Building Essentia (audio analysis library)..."
+        echo "==> [5/9] Building Essentia (audio analysis library)..."
         if [[ -f "$DEPS_PREFIX/lib/libessentia.so" ]]; then
           echo "    Already built (cached)"
         else
@@ -301,6 +295,15 @@ pkgs.writeShellApplication {
           echo "    Essentia build complete!"
         fi
 
+        # =====================================================================
+        # Phase 6: Build the stem separation engine (stems.cpp)
+        # =====================================================================
+        echo ""
+        echo "==> [6/9] Building the stem separation engine..."
+        STEMS_DIR=/build/stems-cpp
+        /project/packaging/stems-cpp/build.sh linux /tmp/stems-cpp "$STEMS_DIR"
+        rm -rf /tmp/stems-cpp
+
         # Update library search paths
         export PKG_CONFIG_PATH="$DEPS_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
         export LD_LIBRARY_PATH="$DEPS_PREFIX/lib:$LD_LIBRARY_PATH"
@@ -308,10 +311,10 @@ pkgs.writeShellApplication {
         export CPLUS_INCLUDE_PATH="$DEPS_PREFIX/include:/usr/include/eigen3:$CPLUS_INCLUDE_PATH"
 
         # =====================================================================
-        # Phase 6: Build Rust applications
+        # Phase 7: Build Rust applications
         # =====================================================================
         echo ""
-        echo "==> [6/8] Building Rust applications..."
+        echo "==> [7/9] Building Rust applications..."
 
         # Copy source to writable location (container mounts /project as read-only)
         # Exclude 'target' dir to avoid circular copy (target/deb-build is mounted as /build)
@@ -356,60 +359,40 @@ pkgs.writeShellApplication {
 
         echo ""
         echo "    Building mesh-cue..."
-        # GPU feature is passed from Nix via environment variable
         # Always use load-dynamic to avoid glibc version mismatch with ort's pre-built binaries
         # (pyke.io binaries are built against glibc 2.38+, Ubuntu 22.04 has 2.35)
-        #
-        # IMPORTANT: Clean mesh-cue and ort to prevent feature flag contamination
-        # If cuda build ran previously, incremental compilation would reuse cuda-enabled ort
-        echo "    Cleaning mesh-cue and ort (prevents cuda/non-cuda feature mixing)..."
-        cargo clean --release -p mesh-cue -p ort 2>/dev/null || true
         #
         # WORKAROUND: Build essentia first without load-dynamic feature
         # load-dynamic causes essentia-codegen to fail (cargo feature/build order issue)
         echo "    Building essentia first (without load-dynamic)..."
         cargo build --release -p essentia -p essentia-sys 2>/dev/null || true
 
-        if [[ "''${ENABLE_CUDA:-0}" == "1" ]]; then
-          echo "    (with CUDA 12 GPU acceleration + load-dynamic)"
-          cargo build --release -p mesh-cue --features cuda,load-dynamic
-        else
-          echo "    (with load-dynamic for ONNX Runtime)"
-          cargo build --release -p mesh-cue --features load-dynamic
-        fi
+        cargo build --release -p mesh-cue --features load-dynamic
         echo "    Rust builds complete!"
 
         # =====================================================================
-        # Phase 7: Prepare bundled libraries
+        # Phase 8: Prepare bundled libraries
         # =====================================================================
         echo ""
-        echo "==> [7/8] Bundling libraries for portability..."
+        echo "==> [8/9] Bundling libraries for portability..."
         mkdir -p "$CARGO_TARGET_DIR/release/bundled"
 
-        # Download ONNX Runtime from Microsoft (compatible with older glibc)
-        # Use GPU version for CUDA builds, CPU version otherwise
+        # ONNX Runtime for ML analysis, from Microsoft (compatible with older glibc)
         ORT_VERSION="1.23.2"
-        if [[ "''${ENABLE_CUDA:-0}" == "1" ]]; then
-          ORT_VARIANT="gpu"
-          ORT_CACHE="/build/onnxruntime-gpu-$ORT_VERSION"
-          ORT_TARBALL="onnxruntime-linux-x64-gpu-$ORT_VERSION"
-        else
-          ORT_VARIANT="cpu"
-          ORT_CACHE="/build/onnxruntime-cpu-$ORT_VERSION"
-          ORT_TARBALL="onnxruntime-linux-x64-$ORT_VERSION"
-        fi
+        ORT_CACHE="/build/onnxruntime-cpu-$ORT_VERSION"
+        ORT_TARBALL="onnxruntime-linux-x64-$ORT_VERSION"
 
         if [[ -f "$ORT_CACHE/libonnxruntime.so" ]]; then
-          echo "    ONNX Runtime ($ORT_VARIANT) already downloaded (cached)"
+          echo "    ONNX Runtime already downloaded (cached)"
         else
-          echo "    Downloading ONNX Runtime $ORT_VERSION ($ORT_VARIANT) from Microsoft..."
+          echo "    Downloading ONNX Runtime $ORT_VERSION from Microsoft..."
           mkdir -p "$ORT_CACHE"
           cd /tmp
           curl -sL "https://github.com/microsoft/onnxruntime/releases/download/v$ORT_VERSION/$ORT_TARBALL.tgz" | tar xz
           cp "$ORT_TARBALL/lib/libonnxruntime.so.$ORT_VERSION" "$ORT_CACHE/libonnxruntime.so"
           rm -rf "$ORT_TARBALL"
           cd /build/src
-          echo "    Downloaded ONNX Runtime $ORT_VERSION ($ORT_VARIANT)"
+          echo "    Downloaded ONNX Runtime $ORT_VERSION"
         fi
 
         echo "    Copying libraries to bundle..."
@@ -420,6 +403,10 @@ pkgs.writeShellApplication {
         cp -v "$DEPS_PREFIX/lib/libswresample.so.3" "$CARGO_TARGET_DIR/release/bundled/"
         cp -v "$DEPS_PREFIX/lib/libtag.so.2" "$CARGO_TARGET_DIR/release/bundled/"
         cp -v "$ORT_CACHE/libonnxruntime.so" "$CARGO_TARGET_DIR/release/bundled/"
+        # The separation engine's parts find each other in their own folder, so
+        # they are packaged as they are (not patched below)
+        rm -rf "$CARGO_TARGET_DIR/release/stems-cpp"
+        cp -r "$STEMS_DIR" "$CARGO_TARGET_DIR/release/stems-cpp"
 
         echo ""
         echo "    Patching rpath for portability..."
@@ -436,24 +423,22 @@ pkgs.writeShellApplication {
         ls -lh "$CARGO_TARGET_DIR/release/bundled/"
 
         # =====================================================================
-        # Phase 8: Create .deb packages
+        # Phase 9: Create .deb packages
         # =====================================================================
         echo ""
-        echo "==> [8/8] Creating .deb packages..."
+        echo "==> [9/9] Creating .deb packages..."
         echo "    Building mesh-player.deb..."
         cargo deb -p mesh-player --no-build --no-strip
 
         echo "    Building mesh-cue.deb..."
         cargo deb -p mesh-cue --no-build --no-strip
 
-        # Rename mesh-cue package for CUDA builds to avoid overwriting CPU build
-        if [[ -n "$GPU_SUFFIX" ]]; then
-          for deb in "$CARGO_TARGET_DIR/debian/"mesh-cue_*.deb; do
-            newname=$(echo "$deb" | sed "s/mesh-cue_/mesh-cue''${GPU_SUFFIX}_/")
-            mv "$deb" "$newname"
-            echo "    Renamed: $(basename "$deb") → $(basename "$newname")"
-          done
-        fi
+        # The package must hold the whole engine: a missing part would only
+        # show as a slow program or as an error on the user's computer
+        dpkg-deb -c "$CARGO_TARGET_DIR/debian/"mesh-cue_*.deb > /tmp/contents
+        for part in libstems.so libstems-ggml-vulkan.so libstems-ggml-cpu-haswell.so libonnxruntime.so; do
+          grep -q "/usr/lib/mesh/$part" /tmp/contents || { echo "ERROR: $part is not in the package"; exit 1; }
+        done
 
         # Copy to output
         cp "$CARGO_TARGET_DIR/debian/"*.deb /output/
@@ -476,11 +461,6 @@ CONTAINER_SCRIPT
     echo "║    - Ubuntu 22.04+                                                    ║"
     echo "║    - Debian 12+                                                       ║"
     echo "║    - Linux Mint 21+                                                   ║"
-    if [[ "$ENABLE_CUDA" == "1" ]]; then
-    echo "║                                                                       ║"
-    echo "║  GPU: NVIDIA CUDA 12 acceleration enabled                             ║"
-    echo "║       Requires: NVIDIA driver 525+ and CUDA 12 toolkit                ║"
-    fi
     echo "║                                                                       ║"
     echo "║  Install with: sudo dpkg -i mesh-*.deb                                ║"
     echo "║                sudo apt-get install -f  # fix dependencies            ║"

@@ -26,6 +26,8 @@ let
       # Vendored C++ library (crates/signalsmith-stretch)
       pkgs.lib.hasSuffix ".h" baseName ||
       pkgs.lib.hasSuffix ".cpp" baseName ||
+      # Model for the graphics card check (include_bytes! in mesh-cue)
+      pkgs.lib.hasSuffix ".gguf" baseName ||
       # Assets: fonts (.ttf) and images (.png) for compile-time include_bytes!()
       pkgs.lib.hasSuffix ".ttf" baseName ||
       pkgs.lib.hasSuffix ".png" baseName ||
@@ -79,6 +81,8 @@ in pkgs.rustPlatform.buildRustPackage {
   BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.glibc.dev}/include -isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/21/include";
   PKG_CONFIG_PATH = "${common.essentia}/lib/pkgconfig";
   USE_TENSORFLOW = "0";
+  # Where mesh-cue finds its separation engine, built into the program
+  MESH_STEMS_DIR = "${common.stemsCpp}/lib";
   CPLUS_INCLUDE_PATH = "${pkgs.eigen}/include/eigen3";
 
   # Recreate patched crates from crates.io sources.

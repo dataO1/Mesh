@@ -1,0 +1,33 @@
+diff --git a/ggml/src/CMakeLists.txt b/ggml/src/CMakeLists.txt
+index f065686..a362456 100644
+--- a/ggml/src/CMakeLists.txt
++++ b/ggml/src/CMakeLists.txt
+@@ -518,8 +518,9 @@ if (GGML_CPU_ALL_VARIANTS)
+             ggml_add_cpu_backend_variant(zen4           SSE42 AVX F16C FMA AVX2 BMI2 AVX512 AVX512_VBMI AVX512_VNNI AVX512_BF16)
+         endif()
+         ggml_add_cpu_backend_variant(alderlake          SSE42 AVX F16C FMA AVX2 BMI2 AVX_VNNI)
+-        if (NOT MSVC)
+-            # MSVC doesn't support AMX
++        if (NOT MSVC AND NOT MINGW)
++            # MSVC doesn't support AMX, and GCC 12 for Windows writes AMX instructions
++            # its own assembler rejects. Only server processors have it.
+             ggml_add_cpu_backend_variant(sapphirerapids SSE42 AVX F16C FMA AVX2 BMI2 AVX512 AVX512_VBMI AVX512_VNNI AVX512_BF16 AMX_TILE AMX_INT8)
+         endif()
+     elseif(GGML_SYSTEM_ARCH STREQUAL "ARM")
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index ab91264..0930a17 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -2732,6 +2732,12 @@ static bool ggml_thread_apply_priority(int32_t prio) {
+         // all our threads onto the first 4 cores which results in terrible performance with
+         // n_threads > 4
+         #if _WIN32_WINNT >= 0x0602
++        #if defined(__MINGW32__) && !defined(THREAD_POWER_THROTTLING_CURRENT_VERSION)
++        // Missing from the headers of older MinGW-w64 versions
++        typedef struct { ULONG Version, ControlMask, StateMask; } THREAD_POWER_THROTTLING_STATE;
++        #define THREAD_POWER_THROTTLING_CURRENT_VERSION 1
++        #define THREAD_POWER_THROTTLING_EXECUTION_SPEED 0x1
++        #endif
+         THREAD_POWER_THROTTLING_STATE t;
+         ZeroMemory(&t, sizeof(t));
+         t.Version     = THREAD_POWER_THROTTLING_CURRENT_VERSION;

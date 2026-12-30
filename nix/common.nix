@@ -130,6 +130,9 @@ let
     zlib
   ];
 
+  # Stem separation engine for mesh-cue
+  stemsCpp = import ./packages/stems-cpp.nix { inherit pkgs; };
+
 in {
-  inherit essentia runtimeInputs buildOnlyInputs buildInputs libraryPath essentiaDeps;
+  inherit essentia stemsCpp runtimeInputs buildOnlyInputs buildInputs libraryPath essentiaDeps;
 }

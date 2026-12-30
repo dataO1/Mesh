@@ -156,17 +156,8 @@
         };
 
         # Portable .deb build (container-based, Ubuntu 22.04 for glibc 2.35)
-        # CPU-only version (works everywhere)
-        buildDebApp = import ./nix/apps/build-deb.nix {
-          inherit pkgs;
-          enableCuda = false;
-        };
-
-        # CUDA-enabled .deb build (requires NVIDIA GPU + CUDA 12 on target)
-        buildDebCudaApp = import ./nix/apps/build-deb.nix {
-          inherit pkgs;
-          enableCuda = true;
-        };
+        # One build for every computer, with or without a graphics card
+        buildDebApp = import ./nix/apps/build-deb.nix { inherit pkgs; };
 
         # ONNX model conversion (Demucs PyTorch → ONNX)
         convertModelApp = import ./nix/apps/convert-model.nix {
@@ -225,12 +216,8 @@
         # Development Shell
         # =======================================================================
 
-        # CUDA runtime libs are unfree. A separate nixpkgs instance keeps
-        # allowUnfree out of every other build in this flake.
-        pkgsUnfree = import nixpkgs { inherit system; config.allowUnfree = true; };
-
         devShell = import ./nix/devshell.nix {
-          inherit pkgs common rustToolchain pkgsUnfree;
+          inherit pkgs common rustToolchain;
         };
 
         # ML/spike devshell — vLLM + transformers stack for spike/track-grading/.
@@ -249,6 +236,7 @@
           mesh-build = meshBuild;
           mesh-player = meshPlayer;
           nn-tilde = nnTilde;
+          stems-cpp = common.stemsCpp;
           default = meshBuild;
         };
 
@@ -279,7 +267,6 @@
         #
         # Manual builds (CI does these automatically on tag push):
         #   nix run .#build-deb          → dist/deb/mesh-{player,cue}_amd64.deb
-        #   nix run .#build-deb-cuda     → dist/deb/mesh-cue-cuda_amd64.deb
         #   nix run .#build-windows      → dist/windows/mesh-{player,cue}_win.zip
         #
         # Model conversion (CI syncs to 'models' release on tag push):
@@ -297,17 +284,12 @@
         #   nix run .#bpm-report         — BPM accuracy report vs Beatport
         # =================================================================
         apps = {
-          # Container build: Ubuntu 22.04, glibc 2.35, CPU-only
+          # Container build: Ubuntu 22.04, glibc 2.35
           build-deb = {
             type = "app";
             program = "${buildDebApp}/bin/build-deb";
           };
-          # Container build: Ubuntu 22.04, glibc 2.35, NVIDIA CUDA 12
-          build-deb-cuda = {
-            type = "app";
-            program = "${buildDebCudaApp}/bin/build-deb-cuda";
-          };
-          # Container build: MinGW-w64 cross-compilation, DirectML GPU
+          # Container build: MinGW-w64 cross-compilation
           build-windows = {
             type = "app";
             program = "${buildWindowsApp}/bin/build-windows";

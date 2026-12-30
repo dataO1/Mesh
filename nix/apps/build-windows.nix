@@ -11,11 +11,10 @@
 #   - Podman or Docker installed and running
 #   - NixOS: virtualisation.podman.enable = true (or docker)
 #
-# GPU Acceleration:
-#   - DirectML support enabled via runtime DLL loading (load-dynamic feature)
-#   - Pre-built ONNX Runtime DirectML DLLs downloaded from Microsoft NuGet
-#   - Works with any DirectX 12 GPU (AMD, NVIDIA, Intel integrated/discrete)
-#   - DLLs (onnxruntime.dll, DirectML.dll) bundled in mesh-cue_win.zip
+# Libraries next to mesh-cue.exe:
+#   - Stem separation engine (packaging/stems-cpp/build.sh): uses the graphics
+#     card through Vulkan (AMD, NVIDIA, Intel) and the processor if there is none
+#   - ONNX Runtime for ML analysis, prebuilt by Microsoft, loaded at runtime
 #
 # Why container? Pure Nix cross-compilation fails due to MinGW-w64 pthreads
 # __ImageBase linker errors in nixpkgs. Container has working toolchain.
@@ -150,8 +149,14 @@ pkgs.writeShellApplication {
     # - Mount separate target dir (persisted for incremental builds)
     # Note: We build BOTH Windows and Linux essentia inside the container to avoid
     # glibc/gcc compatibility issues with Nix-built libraries
+    # The shader compiler (glslc) and Vulkan headers for the separation engine
+    # come from Nix, in the same versions as for the .deb
     $CTR run --rm \
       -v "$PROJECT_ROOT:/project:ro" \
+      -v /nix/store:/nix/store:ro \
+      -e "GLSLC=${pkgs.lib.getBin pkgs.shaderc}/bin/glslc" \
+      -e "VULKAN_HEADERS=${pkgs.vulkan-headers}" \
+      -e "SPIRV_HEADERS=${pkgs.spirv-headers}" \
       -v "$TARGET_DIR:/project/target:rw" \
       -e "CONSOLE_FEATURE=$CONSOLE_FEATURE" \
       -w /project \
@@ -167,6 +172,7 @@ pkgs.writeShellApplication {
         apt-get install -y -qq \
           gcc-mingw-w64-x86-64 \
           g++-mingw-w64-x86-64 \
+          ninja-build \
           libclang-dev \
           perl \
           cmake \
@@ -528,6 +534,13 @@ TOOLCHAIN
         # Point cargo at the persistent target directory (cached between builds)
         export CARGO_TARGET_DIR=/project/target
 
+        # Stem separation engine for mesh-cue (stems.cpp)
+        echo ""
+        echo "==> Building the stem separation engine..."
+        STEMS_DIR=/project/target/stems-cpp
+        packaging/stems-cpp/build.sh windows /tmp/stems-cpp "$STEMS_DIR"
+        rm -rf /tmp/stems-cpp
+
         echo ""
         echo "==> Building mesh-player..."
         echo "    CONSOLE_FEATURE='$CONSOLE_FEATURE'"
@@ -721,52 +734,38 @@ PKGWRAPPER
         echo "    Building essentia first (without load-dynamic)..."
         cargo build --release --target x86_64-pc-windows-gnu -p essentia -p essentia-sys --no-default-features 2>/dev/null || true
 
-        # Now build mesh-cue with load-dynamic and directml (essentia is already cached)
+        # Now build mesh-cue with load-dynamic (essentia is already cached)
         # load-dynamic: enables runtime DLL loading for ONNX Runtime (avoids MinGW/MSVC ABI issues)
-        # directml: enables DirectML execution provider for GPU acceleration on Windows
         # CONSOLE_FEATURE adds ",console" when DEBUG_CONSOLE=1 to show stdout/stderr
         if [[ -n "$CONSOLE_FEATURE" ]]; then
-          MESH_CUE_FEATURES="load-dynamic,directml,console"
+          MESH_CUE_FEATURES="load-dynamic,console"
           echo "    Console mode: ENABLED - cleaning cached binary to force rebuild..."
           cargo clean -p mesh-cue --release --target x86_64-pc-windows-gnu 2>/dev/null || true
         else
-          MESH_CUE_FEATURES="load-dynamic,directml"
+          MESH_CUE_FEATURES="load-dynamic"
         fi
         echo "    Features: $MESH_CUE_FEATURES"
         cargo build --release --target x86_64-pc-windows-gnu -p mesh-cue --no-default-features --features "$MESH_CUE_FEATURES"
 
         # =====================================================================
-        # Phase 6: Download ONNX Runtime DirectML (pre-built from Microsoft)
+        # Phase 6: Download ONNX Runtime (pre-built from Microsoft)
         # =====================================================================
-        # Since we use load-dynamic feature, we need to bundle the DLLs.
-        # Download from Microsoft NuGet: Microsoft.ML.OnnxRuntime.DirectML
-        # This provides GPU acceleration for any DirectX 12 GPU (AMD/NVIDIA/Intel)
+        # Used for ML analysis, on the processor
         echo ""
-        echo "==> Downloading ONNX Runtime DirectML..."
-        # Note: DirectML package versioning lags behind main ORT releases
-        # Check available versions: curl -s https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/index.json
-        ORT_VERSION="1.23.0"
-        ORT_CACHE="/project/target/onnxruntime-directml-$ORT_VERSION"
-        mkdir -p "$ORT_CACHE"
-
+        ORT_VERSION="1.23.2"
+        ORT_CACHE="/project/target/onnxruntime-cpu-$ORT_VERSION"
         if [[ -f "$ORT_CACHE/onnxruntime.dll" ]]; then
-          echo "  ONNX Runtime already downloaded (cached)"
+          echo "==> ONNX Runtime already downloaded (cached)"
         else
-          echo "  Downloading Microsoft.ML.OnnxRuntime.DirectML $ORT_VERSION..."
+          echo "==> Downloading ONNX Runtime $ORT_VERSION..."
+          mkdir -p "$ORT_CACHE"
           cd /tmp
-          # NuGet packages are just ZIP files with .nupkg extension
-          # Use NuGet v3 flat container API (most reliable, lowercase package ID required)
-          ORT_PKG_ID="microsoft.ml.onnxruntime.directml"
-          ORT_URL="https://api.nuget.org/v3-flatcontainer/$ORT_PKG_ID/$ORT_VERSION/$ORT_PKG_ID.$ORT_VERSION.nupkg"
-          echo "  URL: $ORT_URL"
-          curl -fSL "$ORT_URL" -o ort.nupkg
-          unzip -q ort.nupkg -d ort-package
-          # DLLs are in runtimes/win-x64/native/
-          cp ort-package/runtimes/win-x64/native/onnxruntime.dll "$ORT_CACHE/"
-          cp ort-package/runtimes/win-x64/native/DirectML.dll "$ORT_CACHE/" 2>/dev/null || true
-          rm -rf ort.nupkg ort-package
+          curl -fSL --retry 5 --retry-all-errors -o ort.zip \
+            "https://github.com/microsoft/onnxruntime/releases/download/v$ORT_VERSION/onnxruntime-win-x64-$ORT_VERSION.zip"
+          unzip -q ort.zip
+          cp "onnxruntime-win-x64-$ORT_VERSION/lib/onnxruntime.dll" "$ORT_CACHE/"
+          rm -rf ort.zip "onnxruntime-win-x64-$ORT_VERSION"
           cd /project
-          echo "  Downloaded ONNX Runtime DirectML $ORT_VERSION"
         fi
 
         # =====================================================================
@@ -777,6 +776,7 @@ PKGWRAPPER
         # Reference: https://discussion.fedoraproject.org/t/location-of-mingw64-mingw32-system-libraries
         echo ""
         echo "==> Gathering runtime DLLs for distribution..."
+        rm -rf /project/target/dlls
         mkdir -p /project/target/dlls
 
         # Find MinGW runtime DLLs using the compiler
@@ -799,19 +799,17 @@ PKGWRAPPER
           echo "  Found: essentia.dll"
         fi
 
-        # Copy ONNX Runtime DirectML DLLs (needed for GPU-accelerated stem separation)
-        if [[ -f "$ORT_CACHE/onnxruntime.dll" ]]; then
-          cp "$ORT_CACHE/onnxruntime.dll" /project/target/dlls/
-          echo "  Found: onnxruntime.dll (DirectML)"
-        fi
-        if [[ -f "$ORT_CACHE/DirectML.dll" ]]; then
-          cp "$ORT_CACHE/DirectML.dll" /project/target/dlls/
-          echo "  Found: DirectML.dll"
-        fi
+        cp "$ORT_CACHE/onnxruntime.dll" /project/target/dlls/
+        echo "  Found: onnxruntime.dll"
+
+        # Stem separation engine, checked for completeness by its build script
+        mkdir -p /project/target/dlls/stems-cpp
+        cp "$STEMS_DIR"/*.dll "$STEMS_DIR"/LICENSE-stems-cpp.txt /project/target/dlls/stems-cpp/
+        echo "  Found: separation engine"
 
         echo ""
         echo "==> DLLs gathered in /project/target/dlls/"
-        ls -lh /project/target/dlls/
+        ls -lhR /project/target/dlls/
       '
 
     echo ""
@@ -872,15 +870,12 @@ PKGWRAPPER
         echo "  ✓ essentia.dll"
       fi
 
-      # Copy ONNX Runtime DirectML DLLs (GPU-accelerated stem separation)
-      if [[ -f "$DLL_DIR/onnxruntime.dll" ]]; then
-        cp "$DLL_DIR/onnxruntime.dll" "$CUE_DIR/"
-        echo "  ✓ onnxruntime.dll (DirectML)"
-      fi
-      if [[ -f "$DLL_DIR/DirectML.dll" ]]; then
-        cp "$DLL_DIR/DirectML.dll" "$CUE_DIR/"
-        echo "  ✓ DirectML.dll"
-      fi
+      # ONNX Runtime (ML analysis) and the stem separation engine. Without
+      # one of them the program would start but not work.
+      cp "$DLL_DIR/onnxruntime.dll" "$CUE_DIR/"
+      echo "  ✓ onnxruntime.dll"
+      cp "$DLL_DIR"/stems-cpp/* "$CUE_DIR/"
+      echo "  ✓ separation engine (stems.dll, stems-ggml*.dll)"
       echo "  ✓ mesh-cue.exe"
 
       # Create zip (remove old zip first to avoid update errors)
@@ -905,8 +900,8 @@ PKGWRAPPER
     echo "║    - mesh-player.exe + MinGW runtime DLLs                             ║"
     echo "║                                                                       ║"
     echo "║  mesh-cue_win.zip:                                                        ║"
-    echo "║    - mesh-cue.exe + essentia.dll + onnxruntime.dll + DirectML.dll    ║"
-    echo "║    - GPU acceleration via DirectML (AMD/NVIDIA/Intel DirectX 12)     ║"
+    echo "║    - mesh-cue.exe + essentia.dll + onnxruntime.dll                    ║"
+    echo "║    - separation engine, uses AMD/NVIDIA/Intel graphics cards          ║"
     echo "║                                                                       ║"
     echo "║  Just extract and run on Windows 10+ - no installation needed!        ║"
     echo "╚═══════════════════════════════════════════════════════════════════════╝"

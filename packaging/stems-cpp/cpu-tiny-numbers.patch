@@ -1,0 +1,29 @@
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index ab91264..745667d 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -3309,6 +3309,13 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     const struct ggml_cgraph * cgraph = tp->cgraph;
+     const struct ggml_cplan  * cplan  = tp->cplan;
+ 
++#if defined(__SSE2__)
++    // Count numbers below 1e-38 as zero (FTZ, DAZ). Attention scores are full of them, and
++    // x86 processors take about a hundred times longer to multiply them.
++    const unsigned int fp_mode = _mm_getcsr();
++    _mm_setcsr(fp_mode | 0x8040);
++#endif
++
+ #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
+     ggml_backend_cpu_riscv64_spacemit_set_numa_thread_affinity(state->ith);
+ #else
+@@ -3374,6 +3381,10 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     ggml_backend_cpu_riscv64_spacemit_clear_numa_thread_affinity_threaded(state->ith);
+ #endif
+ 
++#if defined(__SSE2__)
++    _mm_setcsr(fp_mode);
++#endif
++
+     return 0;
+ }
+ 
