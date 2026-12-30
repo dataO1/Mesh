@@ -422,7 +422,7 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
-            extra-substituters = https://datao1.github.io/Mesh/
+            extra-substituters = https://datao1.github.io/Mesh/?priority=50
             extra-trusted-public-keys = mesh-embedded:vLo1l3Abp0Uzcn21wR3oXvmZxZb1Z1rbk+ggTOIGmeQ=
 
       - name: Nix store cache
@@ -440,10 +440,13 @@ jobs:
           fi
           echo "Signing key loaded ($(wc -c < /tmp/cache-priv-key.pem) bytes)"
 
-      - name: Build mesh-player
+      # The whole system, not only mesh-player: a device must not have to
+      # compile anything itself, least of all its kernel
+      - name: Build the system
         run: |
-          echo "Building mesh-player for aarch64-linux..."
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
           nix build -L .#packages.aarch64-linux.mesh-player
+          nix build -L .#nixosConfigurations.mesh-embedded.config.system.build.toplevel -o system
 
       - name: Create binary cache
         run: |
@@ -452,21 +455,42 @@ jobs:
           mkdir -p "${CACHE_DIR}"
 
           echo "Copying store paths to binary cache..."
-          nix copy --to "${CACHE_STORE}" ./result
+          nix copy --to "${CACHE_STORE}?parallel-compression=true" ./system
+
+          # Devices get most of it from cache.nixos.org, keep only the rest
+          cat > drop-if-official.sh <<'EOF'
+          hash=$(basename "$1" .narinfo)
+          code=$(curl -s -o /dev/null -w '%{http_code}' --retry 5 -I "https://cache.nixos.org/$hash.narinfo")
+          if [ "$code" = 200 ]; then
+            rm "$(dirname "$1")/$(sed -n 's/^URL: //p' "$1")" "$1"
+          fi
+          EOF
+          find "${CACHE_DIR}" -name '*.narinfo' -print0 | xargs -0 -P 16 -n 1 bash drop-if-official.sh
+
+          # Asked after cache.nixos.org (40), also by devices of older versions
+          echo "Priority: 50" >> "${CACHE_DIR}/nix-cache-info"
 
           echo "Signing all paths in cache..."
           nix store sign \
             --store "${CACHE_STORE}" \
             --key-file /tmp/cache-priv-key.pem \
-            --all
+            $(sed -n 's/^StorePath: //p' "${CACHE_DIR}"/*.narinfo)
 
           echo ""
-          echo "Cache contents:"
-          ls -lh "${CACHE_DIR}"/
-          echo ""
+          sed -n 's/^StorePath: //p' "${CACHE_DIR}"/*.narinfo
           du -sh "${CACHE_DIR}"
-          echo ""
           echo "narinfo count: $(ls "${CACHE_DIR}"/*.narinfo 2>/dev/null | wc -l)"
+          # GitHub takes no files above 100 MB
+          [ -z "$(find "${CACHE_DIR}" -size +95M -print -quit)" ]
+
+      # Install into an empty store, like a device, with compiling forbidden
+      - name: A device gets everything from the caches
+        run: |
+          sudo $(which nix) build --store /tmp/device --max-jobs 0 --no-link \
+            --option substituters "https://cache.nixos.org/ file://$(pwd)/${{ env.CACHE_NAME }}" \
+            --option trusted-public-keys "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= mesh-embedded:vLo1l3Abp0Uzcn21wR3oXvmZxZb1Z1rbk+ggTOIGmeQ=" \
+            "git+file://$(pwd)#nixosConfigurations.mesh-embedded.config.system.build.toplevel"
+          sudo rm -rf /tmp/device
 
       - name: Verify cache signatures
         run: |

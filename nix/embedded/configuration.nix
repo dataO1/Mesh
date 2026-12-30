@@ -28,11 +28,12 @@
     experimental-features = [ "nix-command" "flakes" ];
     trusted-users = [ "mesh" ];
 
-    # Binary caches: custom mesh cache (GitHub Pages) + official NixOS cache
-    # The mesh cache hosts pre-built aarch64 packages (mesh-player, essentia, etc.)
-    # Standard NixOS packages come from cache.nixos.org
+    # Binary caches: the mesh cache (GitHub Pages) has what cache.nixos.org
+    # does not, such as mesh-player and the kernel. It is asked last (the
+    # official one has priority 40): GitHub blocks a device for a while that
+    # asks for every single package of the system.
     substituters = [
-      "https://datao1.github.io/Mesh/"
+      "https://datao1.github.io/Mesh/?priority=50"
       "https://cache.nixos.org/"
     ];
     trusted-public-keys = [
