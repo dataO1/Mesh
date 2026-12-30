@@ -321,6 +321,16 @@ All notable changes to Mesh are documented in this file.
 
 ### Fixed
 
+- **Collections from January and February 2026 open again** — Mesh ended at
+  once because their database lacks a newer column. It is now converted
+  from every earlier format, and all tracks stay.
+
+- **Windows: no more silent end** — When Mesh cannot start or crashes, a
+  window shows the reason.
+
+- **Orange Pi: updates of the whole system** — The device had to compile its
+  kernel for the new system, which failed. Everything now comes ready made.
+
 - **Debian packages ask for a library they need on X11** — On a minimal
   system without `libxkbcommon-x11-0`, Mesh stopped right at the start.
 

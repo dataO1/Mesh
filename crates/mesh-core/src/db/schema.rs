@@ -294,6 +294,12 @@ pub fn create_all_relations(db: &DbInstance) -> Result<(), DbError> {
         migrate_ml_analysis_if_needed(db)?;
     }
 
+    // Its first format had other names, and nothing filled it. It is built from
+    // the play history anyway.
+    if existing.contains("played_after") && !column_names(db, "played_after")?.iter().any(|c| c == "from_id") {
+        run_schema(db, "::remove played_after")?;
+    }
+
     // Ensure all relations exist. run_schema() treats "already exists" as success,
     // so this is safe to call unconditionally on databases from older versions
     // that may be missing relations added after initial export.
@@ -319,7 +325,8 @@ pub fn create_all_relations(db: &DbInstance) -> Result<(), DbError> {
     // index + relation and recreate at the new dim. Embeddings are
     // repopulated on next reanalysis. No rollback —
     // see documents/embedding-models-research.md::Phase 2.
-    if existing.contains("ml_embeddings") {
+    let mut new_embeddings = !existing.contains("ml_embeddings");
+    if !new_embeddings {
         let needs_migration = {
             let mut params = std::collections::BTreeMap::new();
             params.insert(
@@ -347,10 +354,11 @@ pub fn create_all_relations(db: &DbInstance) -> Result<(), DbError> {
             log::warn!("Migrating ml_embeddings to MuQ-MuLan 512-dim — rerun analysis to repopulate");
             let _ = db.run_script("::hnsw drop ml_embeddings:similarity_index", std::collections::BTreeMap::new(), cozo::ScriptMutability::Mutable);
             let _ = db.run_script("::remove ml_embeddings", std::collections::BTreeMap::new(), cozo::ScriptMutability::Mutable);
+            new_embeddings = true;
         }
     }
     create_ml_embeddings_relation(db)?;
-    if !existing.contains("ml_embeddings") {
+    if new_embeddings {
         log::debug!("Creating 'ml_embeddings' HNSW index");
         create_ml_embeddings_index(db)?;
     }
@@ -448,27 +456,7 @@ fn run_schema(db: &DbInstance, script: &str) -> Result<(), DbError> {
 }
 
 fn create_tracks_relation(db: &DbInstance) -> Result<(), DbError> {
-    run_schema(db, r#"
-        {:create tracks {
-            id: Int =>
-            path: String,
-            folder_path: String,
-            title: String,
-            original_name: String default '',
-            artist: String?,
-            bpm: Float?,
-            original_bpm: Float?,
-            key: String?,
-            duration_seconds: Float,
-            lufs: Float?,
-            integrated_lufs: Float?,
-            drop_marker: Int?,
-            first_beat_sample: Int default 0,
-            file_mtime: Int,
-            file_size: Int,
-            waveform_path: String?
-        }}
-    "#)
+    run_schema(db, &create_tracks_script("tracks"))
 }
 
 fn create_playlists_relation(db: &DbInstance) -> Result<(), DbError> {
@@ -631,7 +619,42 @@ fn migrate_ml_analysis_if_needed(db: &DbInstance) -> Result<(), DbError> {
     Ok(())
 }
 
-/// Migrate the tracks relation if it's missing columns added after initial release.
+/// The columns of `tracks` after its `id`: name, type, and what a track gets
+/// if its database is older than the column. Without that, the column has
+/// existed from the start.
+const TRACK_COLUMNS: &[(&str, &str, Option<&str>)] = &[
+    ("path", "String", None),
+    ("folder_path", "String", None),
+    ("title", "String", None), // was called "name"
+    ("original_name", "String default ''", Some("''")),
+    ("artist", "String?", None),
+    ("bpm", "Float?", None),
+    ("original_bpm", "Float?", None),
+    ("key", "String?", None),
+    ("duration_seconds", "Float", None),
+    ("lufs", "Float?", None),
+    ("integrated_lufs", "Float?", Some("null")),
+    ("drop_marker", "Int?", None),
+    ("first_beat_sample", "Int default 0", Some("0")),
+    ("file_mtime", "Int", None),
+    ("file_size", "Int", None),
+    ("waveform_path", "String?", None),
+];
+
+fn create_tracks_script(relation: &str) -> String {
+    let columns: Vec<String> = TRACK_COLUMNS.iter().map(|(name, kind, _)| format!("{name}: {kind}")).collect();
+    format!("{{:create {relation} {{ id: Int => {} }}}}", columns.join(", "))
+}
+
+/// The names of a relation's columns
+fn column_names(db: &DbInstance, relation: &str) -> Result<Vec<String>, DbError> {
+    let result = db
+        .run_script(&format!("::columns {relation}"), Default::default(), cozo::ScriptMutability::Immutable)
+        .map_err(|e| DbError::Schema(e.to_string()))?;
+    Ok(result.rows.iter().filter_map(|row| row.first()?.get_str().map(str::to_string)).collect())
+}
+
+/// Bring the tracks relation of any earlier version to the current columns.
 ///
 /// CozoDB doesn't support ALTER TABLE. We use `::rename` for an atomic swap:
 ///
@@ -646,187 +669,62 @@ fn migrate_ml_analysis_if_needed(db: &DbInstance) -> Result<(), DbError> {
 /// on next startup. Crash after step 4: `tracks` has new schema, `tracks_old`
 /// is cleaned up on next startup.
 fn migrate_tracks_if_needed(db: &DbInstance) -> Result<(), DbError> {
-    let result = db
-        .run_script("::columns tracks", Default::default(), cozo::ScriptMutability::Immutable)
-        .map_err(|e| DbError::Schema(e.to_string()))?;
+    let existing = column_names(db, "tracks")?;
+    let has = |name: &str| existing.iter().any(|column| column == name);
+    let missing: Vec<&str> = TRACK_COLUMNS.iter().map(|(name, ..)| *name).filter(|name| !has(name)).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
 
-    let has_column = |name: &str| -> bool {
-        result.rows.iter().any(|row| {
-            row.first().and_then(|v| v.get_str()) == Some(name)
-        })
+    // What to read from the old relation, and what the other columns are set to
+    let mut read = vec!["id"];
+    let mut set = Vec::new();
+    for (name, _, default) in TRACK_COLUMNS {
+        if has(name) {
+            read.push(name);
+        } else if *name == "title" && has("name") {
+            read.push("name");
+            set.push("title = name".to_string());
+        } else if let Some(default) = default {
+            set.push(format!("{name} = {default}"));
+        } else {
+            return Err(DbError::Schema(format!("The tracks in this database have no '{name}'")));
+        }
+    }
+
+    let old_count = count_relation(db, "tracks")?;
+    log::info!("Migrating 'tracks' schema: adding {missing:?} to {old_count} tracks");
+
+    let run = |step: &str, script: &str| {
+        db.run_script(script, Default::default(), cozo::ScriptMutability::Mutable)
+            .map_err(|e| DbError::Schema(format!("Failed to {step}: {e}")))
     };
 
-    if has_column("original_name") && has_column("title") {
-        return Ok(()); // Fully migrated (both original_name and name→title done)
-    }
-
-    if has_column("original_name") && !has_column("title") {
-        // Has original_name but still uses "name" — needs name→title rename
-        return migrate_tracks_name_to_title(db);
-    }
-
-    // Doesn't have original_name at all — oldest schema, add original_name AND rename name→title
-    log::info!("Migrating 'tracks' schema: adding 'original_name' + renaming 'name' → 'title'");
-
-    // Count rows in old relation for verification
-    let old_count = count_relation(db, "tracks")?;
-    log::info!("Migration: {} tracks to migrate", old_count);
-
-    // Step 1: Create staging relation with the final schema (title + original_name)
-    db.run_script(
-        r#"
-        {:create tracks_staging {
-            id: Int =>
-            path: String,
-            folder_path: String,
-            title: String,
-            original_name: String default '',
-            artist: String?,
-            bpm: Float?,
-            original_bpm: Float?,
-            key: String?,
-            duration_seconds: Float,
-            lufs: Float?,
-            integrated_lufs: Float?,
-            drop_marker: Int?,
-            first_beat_sample: Int default 0,
-            file_mtime: Int,
-            file_size: Int,
-            waveform_path: String?
-        }}
-        "#,
-        Default::default(),
-        cozo::ScriptMutability::Mutable,
-    ).map_err(|e| DbError::Schema(format!("Failed to create staging relation: {}", e)))?;
-
-    // Step 2: Copy all data from old tracks → staging, mapping name→title and defaulting original_name
+    run("create staging relation", &create_tracks_script("tracks_staging"))?;
     if old_count > 0 {
-        db.run_script(
-            r#"
-            ?[id, path, folder_path, title, original_name, artist, bpm, original_bpm, key,
-              duration_seconds, lufs, integrated_lufs, drop_marker, first_beat_sample,
-              file_mtime, file_size, waveform_path] :=
-                *tracks{id, path, folder_path, name, artist, bpm, original_bpm, key,
-                        duration_seconds, lufs, integrated_lufs, drop_marker, first_beat_sample,
-                        file_mtime, file_size, waveform_path},
-                title = name,
-                original_name = ''
-            :put tracks_staging {id => path, folder_path, title, original_name, artist, bpm, original_bpm, key,
-                              duration_seconds, lufs, integrated_lufs, drop_marker, first_beat_sample,
-                              file_mtime, file_size, waveform_path}
-            "#,
-            Default::default(),
-            cozo::ScriptMutability::Mutable,
-        ).map_err(|e| DbError::Schema(format!("Failed to copy tracks to staging: {}", e)))?;
+        let columns = TRACK_COLUMNS.iter().map(|(name, ..)| *name).collect::<Vec<_>>().join(", ");
+        run("copy tracks to staging", &format!(
+            "?[id, {columns}] := *tracks{{{}}}, {} :put tracks_staging {{id => {columns}}}",
+            read.join(", "), set.join(", "),
+        ))?;
     }
 
-    // Step 3: Verify staging has all rows before touching old data
+    // Verify staging has all rows before touching old data
     let staging_count = count_relation(db, "tracks_staging")?;
     if staging_count != old_count {
-        // Abort — drop staging, keep old tracks intact
-        let _ = db.run_script("::remove tracks_staging", Default::default(), cozo::ScriptMutability::Mutable);
+        let _ = run("remove staging relation", "::remove tracks_staging");
         return Err(DbError::Schema(format!(
             "Migration verification failed: expected {} tracks in staging, got {}. Old data preserved.",
             old_count, staging_count
         )));
     }
 
-    log::info!("Migration: staging verified ({} tracks), performing atomic swap", staging_count);
-
-    // Step 4: Atomic swap — tracks always exists with valid data
-    db.run_script(
-        "::rename tracks -> tracks_old, tracks_staging -> tracks",
-        Default::default(),
-        cozo::ScriptMutability::Mutable,
-    ).map_err(|e| DbError::Schema(format!("Atomic rename failed: {}", e)))?;
-
-    // Step 5: Drop old relation (safe — tracks already points to new data)
-    let _ = db.run_script("::remove tracks_old", Default::default(), cozo::ScriptMutability::Mutable);
+    // Atomic swap — tracks always exists with valid data
+    run("swap tracks", "::rename tracks -> tracks_old, tracks_staging -> tracks")?;
+    // Safe — tracks already points to new data
+    let _ = run("remove old tracks", "::remove tracks_old");
 
     log::info!("Tracks migration complete — {} tracks migrated successfully", staging_count);
-    Ok(())
-}
-
-/// Migrate tracks schema: rename 'name' column to 'title'
-///
-/// For databases that already have 'original_name' but still use the old 'name' column.
-/// The data is copied as-is (existing "Artist - Title" values stay unchanged for backward compat).
-fn migrate_tracks_name_to_title(db: &DbInstance) -> Result<(), DbError> {
-    log::info!("Migrating 'tracks' schema: renaming 'name' → 'title'");
-
-    let old_count = count_relation(db, "tracks")?;
-    log::info!("Migration: {} tracks to migrate", old_count);
-
-    // Step 1: Create staging relation with 'title' instead of 'name'
-    db.run_script(
-        r#"
-        {:create tracks_staging {
-            id: Int =>
-            path: String,
-            folder_path: String,
-            title: String,
-            original_name: String default '',
-            artist: String?,
-            bpm: Float?,
-            original_bpm: Float?,
-            key: String?,
-            duration_seconds: Float,
-            lufs: Float?,
-            integrated_lufs: Float?,
-            drop_marker: Int?,
-            first_beat_sample: Int default 0,
-            file_mtime: Int,
-            file_size: Int,
-            waveform_path: String?
-        }}
-        "#,
-        Default::default(),
-        cozo::ScriptMutability::Mutable,
-    ).map_err(|e| DbError::Schema(format!("Failed to create staging relation: {}", e)))?;
-
-    // Step 2: Copy data, mapping name → title
-    if old_count > 0 {
-        db.run_script(
-            r#"
-            ?[id, path, folder_path, title, original_name, artist, bpm, original_bpm, key,
-              duration_seconds, lufs, integrated_lufs, drop_marker, first_beat_sample,
-              file_mtime, file_size, waveform_path] :=
-                *tracks{id, path, folder_path, name, original_name, artist, bpm, original_bpm, key,
-                        duration_seconds, lufs, integrated_lufs, drop_marker, first_beat_sample,
-                        file_mtime, file_size, waveform_path},
-                title = name
-            :put tracks_staging {id => path, folder_path, title, original_name, artist, bpm, original_bpm, key,
-                              duration_seconds, lufs, integrated_lufs, drop_marker, first_beat_sample,
-                              file_mtime, file_size, waveform_path}
-            "#,
-            Default::default(),
-            cozo::ScriptMutability::Mutable,
-        ).map_err(|e| DbError::Schema(format!("Failed to copy tracks to staging: {}", e)))?;
-    }
-
-    // Step 3: Verify row count
-    let staging_count = count_relation(db, "tracks_staging")?;
-    if staging_count != old_count {
-        let _ = db.run_script("::remove tracks_staging", Default::default(), cozo::ScriptMutability::Mutable);
-        return Err(DbError::Schema(format!(
-            "Migration verification failed: expected {} tracks in staging, got {}. Old data preserved.",
-            old_count, staging_count
-        )));
-    }
-
-    log::info!("Migration: staging verified ({} tracks), performing atomic swap", staging_count);
-
-    // Step 4: Atomic swap
-    db.run_script(
-        "::rename tracks -> tracks_old, tracks_staging -> tracks",
-        Default::default(),
-        cozo::ScriptMutability::Mutable,
-    ).map_err(|e| DbError::Schema(format!("Atomic rename failed: {}", e)))?;
-
-    // Step 5: Drop old relation
-    let _ = db.run_script("::remove tracks_old", Default::default(), cozo::ScriptMutability::Mutable);
-
-    log::info!("Tracks name→title migration complete — {} tracks migrated", staging_count);
     Ok(())
 }
 
@@ -1043,6 +941,64 @@ fn create_ml_pca_embeddings_relation(db: &DbInstance) -> Result<(), DbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `tracks` in every format it ever had, oldest first
+    const OLD_TRACKS: [&str; 4] = [
+        // January 2026
+        "name: String, artist: String?, bpm: Float?, original_bpm: Float?, key: String?, duration_seconds: Float, \
+         lufs: Float?, drop_marker: Int?",
+        "name: String, artist: String?, bpm: Float?, original_bpm: Float?, key: String?, duration_seconds: Float, \
+         lufs: Float?, drop_marker: Int?, first_beat_sample: Int default 0",
+        // February 2026
+        "name: String, artist: String?, bpm: Float?, original_bpm: Float?, key: String?, duration_seconds: Float, \
+         lufs: Float?, integrated_lufs: Float?, drop_marker: Int?, first_beat_sample: Int default 0",
+        "name: String, original_name: String default '', artist: String?, bpm: Float?, original_bpm: Float?, \
+         key: String?, duration_seconds: Float, lufs: Float?, integrated_lufs: Float?, drop_marker: Int?, \
+         first_beat_sample: Int default 0",
+    ];
+
+    #[test]
+    fn databases_of_all_earlier_versions_open() {
+        for (version, columns) in OLD_TRACKS.iter().enumerate() {
+            let db = DbInstance::new("mem", "", "").unwrap();
+            let run = |script: &str| {
+                db.run_script(script, Default::default(), cozo::ScriptMutability::Mutable)
+                    .unwrap_or_else(|e| panic!("version {version}: {e}\n{script}"))
+            };
+            run(&format!(
+                "{{:create tracks {{ id: Int => path: String, folder_path: String, {columns}, \
+                 file_mtime: Int, file_size: Int, waveform_path: String? }}}}"
+            ));
+            run("{:create played_after { from_track: Int, to_track: Int => count: Int, avg_transition_quality: Float? }}");
+            run("{:create ml_embeddings { track_id: Int => vec: <F32; 1280> }}");
+            // This one had no default when it was new
+            let (lufs, null) = if columns.contains("integrated_lufs") { ("integrated_lufs, ", "null, ") } else { ("", "") };
+            run(&format!("?[id, path, folder_path, name, artist, bpm, original_bpm, key, duration_seconds, lufs, {lufs}drop_marker, \
+                 file_mtime, file_size, waveform_path] <- [\
+                 [7, '/a.flac', 'dnb', 'One', 'Me', 174.0, 174.0, '8A', 300.5, -9.0, {null}1234, 5, 6, null], \
+                 [8, '/b.flac', '', 'Two', null, null, null, null, 10.0, null, {null}null, 5, 6, null]] \
+                 :put tracks {{id => path, folder_path, name, artist, bpm, original_bpm, key, duration_seconds, lufs, {lufs}\
+                 drop_marker, file_mtime, file_size, waveform_path}}"));
+
+            // The second time finds everything in place
+            create_all_relations(&db).unwrap_or_else(|e| panic!("version {version}: {e}"));
+            create_all_relations(&db).unwrap();
+
+            let rows = run("?[id, title, original_name, artist, bpm, integrated_lufs, first_beat_sample, drop_marker] := \
+                            *tracks{id, title, original_name, artist, bpm, integrated_lufs, first_beat_sample, drop_marker}").rows;
+            assert_eq!(rows.len(), 2, "version {version}");
+            assert_eq!(rows[0][1].get_str(), Some("One"));
+            assert_eq!(rows[0][2].get_str(), Some(""));
+            assert_eq!(rows[0][4].get_float(), Some(174.0));
+            assert_eq!(rows[0][5], cozo::DataValue::Null);
+            assert_eq!(rows[0][6].get_int(), Some(0));
+            assert_eq!(rows[0][7].get_int(), Some(1234));
+            assert_eq!(rows[1][3], cozo::DataValue::Null);
+            run("?[from_id, to_id] := *played_after{from_id, to_id}");
+            assert!(run("::indices ml_embeddings").rows.iter().any(|r| r[0].get_str() == Some("similarity_index")));
+        }
+    }
+
 
     #[test]
     fn test_harmonic_match_type() {
