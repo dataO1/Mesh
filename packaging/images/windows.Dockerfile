@@ -114,6 +114,9 @@ LABEL org.opencontainers.image.title="Mesh build environment (Windows)" \
 COPY --from=essentia /opt/deps /opt/deps
 COPY --from=stems /opt/stems-cpp /opt/stems-cpp
 COPY --from=onnxruntime /opt/onnxruntime /opt/onnxruntime
+# For programs that run during the build. Down here, so that adding something
+# leaves the libraries as they are.
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libssl-dev && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo USE_TENSORFLOW=0 PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 COPY rust-toolchain.toml /tmp/rust-toolchain.toml
 RUN version=$(sed -n 's/^channel = "\(.*\)"/\1/p' /tmp/rust-toolchain.toml) && \
