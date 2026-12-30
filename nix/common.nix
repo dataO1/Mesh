@@ -78,7 +78,7 @@ let
     xorg.libXcursor
     xorg.libXrandr
     xorg.libXi
-    xorg.libxcb      # Required by baseview for CLAP plugin GUI hosting
+    xorg.libxcb
     vulkan-loader
     libGL
 
@@ -97,7 +97,7 @@ let
   # Build-time only dependencies
   buildOnlyInputs = with pkgs; [
     glibc.dev    # Headers for cc-rs crates
-    # X11 development files for baseview (CLAP plugin GUI hosting)
+    # X11 development files
     xorg.libX11.dev
     xorg.libxcb.dev
     # HID device support (hidapi needs libudev.h and libudev.pc)

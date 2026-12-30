@@ -56,6 +56,11 @@ pkgs.mkShell {
     # GitHub CLI
     gh
 
+    # The system's own programs can fail in this shell: LD_LIBRARY_PATH gives
+    # them libraries that need this nixpkgs' glibc
+    curl
+    git
+
     # Commented out: not needed for regular dev, adds minutes to shell build
     # Uncomment individually if needed:
     # cargo-edit       # `cargo add/rm` — handy but not essential
