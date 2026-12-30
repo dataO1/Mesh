@@ -17,14 +17,17 @@
       flake = false;
     };
 
-    # Orange Pi 5 / RK3588 board support for embedded NixOS
+    # Orange Pi 5 / RK3588 board support for embedded NixOS, with the NixOS
+    # version it runs on. Both stay fixed, `nix flake update` does not move
+    # them: a new kernel and graphics driver must first be tried on a board.
+    nixpkgs-embedded.url = "github:NixOS/nixpkgs/cad22e7d996aea55ecab064e84834289143e44a0";
     nixos-rk3588 = {
-      url = "github:gnull/nixos-rk3588";
-      inputs.nixpkgs.follows = "nixpkgs";
+      url = "github:gnull/nixos-rk3588/afd1e1db0933edbc6cdebda444f3c4a2ba91e32d";
+      inputs.nixpkgs.follows = "nixpkgs-embedded";
     };
   };
 
-  outputs = { self, nixpkgs, flake-utils, rust-overlay, nn-tilde, demucs-onnx, nixos-rk3588 }:
+  outputs = { self, nixpkgs, nixpkgs-embedded, flake-utils, rust-overlay, nn-tilde, demucs-onnx, nixos-rk3588 }:
     let
       # =====================================================================
       # Embedded NixOS configuration (Orange Pi 5)
@@ -38,8 +41,14 @@
       # Centralized version — read once, used by both per-system and embedded outputs
       meshVersion = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
 
+      # The Rust version in rust-toolchain.toml, which every build uses
+      rustToolchainFor = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+      rustPlatformFor = pkgs:
+        let toolchain = rustToolchainFor pkgs;
+        in pkgs.makeRustPlatform { cargo = toolchain; rustc = toolchain; };
+
       # Native aarch64 pkgs for the vendor kernel (used by nixos-rk3588 board module)
-      embeddedKernelPkgs = import nixpkgs {
+      embeddedKernelPkgs = import nixpkgs-embedded {
         system = "aarch64-linux";
       };
 
@@ -48,13 +57,13 @@
         # No buildPlatform override — defaults to the evaluating machine's arch:
         #   aarch64 CI runner → native build
         #   x86_64 dev machine → needs binfmt or --builders (not recommended, use CI)
-        nixosConfigurations.mesh-embedded = nixpkgs.lib.nixosSystem {
+        nixosConfigurations.mesh-embedded = nixpkgs-embedded.lib.nixosSystem {
           # The rk3588 board modules require these specialArgs:
           #   pkgsKernel — nixpkgs instance for building the vendor kernel
           #   nixpkgs    — path to nixpkgs source (for sd-image module import)
           specialArgs.rk3588 = {
             pkgsKernel = embeddedKernelPkgs;
-            inherit nixpkgs;
+            nixpkgs = nixpkgs-embedded;
           };
           modules = [
             # Board support: kernel, bootloader, device tree (split into core + sd-image)
@@ -89,6 +98,7 @@
               in {
                 services.mesh-embedded.package = import ./nix/packages/mesh-player.nix {
                   inherit pkgs common;
+                  rustPlatform = rustPlatformFor pkgs;
                   version = meshVersion;
                   src = self;
                 };
@@ -114,7 +124,7 @@
         # All Nix packages inherit it; no manual sync needed on version bumps.
 
         # Rust toolchain
-        rustToolchain = pkgs.rust-bin.stable.latest.default.override {
+        rustToolchain = (rustToolchainFor pkgs).override {
           extensions = [ "rust-src" "rust-analyzer" ];
         };
 
@@ -128,13 +138,18 @@
         # Native Rust build (Linux/NixOS) — full (mesh-player + mesh-cue)
         meshBuild = import ./nix/packages/mesh-build.nix {
           inherit pkgs common;
+          rustPlatform = rustPlatformFor pkgs;
           version = meshVersion;
           src = ./.;
         };
 
-        # mesh-player only (for embedded deployment, no mesh-cue/ONNX deps)
-        meshPlayer = import ./nix/packages/mesh-player.nix {
+        # mesh-player only (no mesh-cue/ONNX deps). On aarch64 it is the very
+        # package of the Orange Pi, which the release puts into the binary cache.
+        meshPlayer = if system == "aarch64-linux"
+          then self.nixosConfigurations.mesh-embedded.config.services.mesh-embedded.package
+          else import ./nix/packages/mesh-player.nix {
           inherit pkgs common;
+          rustPlatform = rustPlatformFor pkgs;
           version = meshVersion;
           src = ./.;
         };

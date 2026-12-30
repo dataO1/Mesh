@@ -105,8 +105,9 @@ pkgs.writeShellApplication {
 
     OUTPUT_DIR="$PROJECT_ROOT/dist/windows"
     TARGET_DIR="$PROJECT_ROOT/target/windows"
-    # Rust 1.88+ required for iced 0.14 and wgpu 27
-    IMAGE="docker.io/library/rust:1.88"
+    # The Rust version that every build uses
+    RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$PROJECT_ROOT/rust-toolchain.toml")
+    IMAGE="docker.io/library/rust:$RUST_VERSION-bookworm"
 
     # Linux essentia (from Nix) for host builds during cross-compilation
     ESSENTIA_LINUX="${essentiaLinux}"
@@ -752,7 +753,7 @@ PKGWRAPPER
         # =====================================================================
         # Used for ML analysis, on the processor
         echo ""
-        ORT_VERSION="1.23.2"
+        ORT_VERSION="1.32.0"
         ORT_CACHE="/project/target/onnxruntime-cpu-$ORT_VERSION"
         if [[ -f "$ORT_CACHE/onnxruntime.dll" ]]; then
           echo "==> ONNX Runtime already downloaded (cached)"

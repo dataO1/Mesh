@@ -8,7 +8,7 @@
 # Cross-compilation: When buildPlatform != hostPlatform (e.g. building
 # aarch64 from x86_64), Nix automatically configures a cross-compiler.
 # nativeBuildInputs run on the build machine, buildInputs are for the target.
-{ pkgs, common, version, src }:
+{ pkgs, common, rustPlatform, version, src }:
 
 let
   rustSrc = pkgs.lib.cleanSourceWith {
@@ -53,13 +53,13 @@ let
     hash = "sha256-KyEm7K9x1d1N1dALHif6hsQJdceaJHfqjFThN7JRi0Q=";
   };
 
-in pkgs.rustPlatform.buildRustPackage {
+in rustPlatform.buildRustPackage {
   pname = "mesh-player";
   inherit version;
   src = rustSrc;
 
   # Use lockfile directly — no manual hash updates needed on dep changes.
-  # allowBuiltinFetchGit handles git deps (clack, baseview, graph).
+  # allowBuiltinFetchGit handles git deps (clack).
   cargoLock = {
     lockFile = ./../../Cargo.lock;
     allowBuiltinFetchGit = true;
@@ -79,7 +79,7 @@ in pkgs.rustPlatform.buildRustPackage {
   buildInputs = meshBuildInputs;
 
   LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
-  BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.glibc.dev}/include -isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/21/include";
+  BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.glibc.dev}/include -isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/${pkgs.lib.versions.major pkgs.llvmPackages.libclang.version}/include";
   PKG_CONFIG_PATH = "${common.essentia}/lib/pkgconfig";
   USE_TENSORFLOW = "0";
   CPLUS_INCLUDE_PATH = "${pkgs.eigen}/include/eigen3";

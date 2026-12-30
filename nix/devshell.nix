@@ -18,12 +18,15 @@
 # in
 
 let
+  # Headers that come with Clang
+  clangInclude = "${pkgs.llvmPackages.libclang.lib}/lib/clang/${pkgs.lib.versions.major pkgs.llvmPackages.libclang.version}/include";
+
   # ONNX Runtime for ML analysis (x86_64 Linux). The same build the .deb
   # bundles (nix/apps/build-deb.nix). Stem separation has its own engine.
   ortEnabled = pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64;
   onnxruntime = pkgs.fetchzip {
-    url = "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz";
-    hash = "sha256-HTWckUyaMmJVqOzo8wIeIIE6PLucUHMUhw6JwMxqby0=";
+    url = "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz";
+    hash = "sha256-yRwTOOO3yqCz75IVczDQPUB7oHFhCeboAbQrDhFMrRY=";
   };
 in
 pkgs.mkShell {
@@ -114,12 +117,12 @@ pkgs.mkShell {
 
     # Clang needs to know where headers and libs are in nix
     # Use -idirafter for glibc so it comes AFTER C++ headers (for #include_next)
-    export CFLAGS="-idirafter ${pkgs.glibc.dev}/include -isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/21/include"
-    export CXXFLAGS="-isystem ${pkgs.gcc.cc}/include/c++/${pkgs.gcc.version} -isystem ${pkgs.gcc.cc}/include/c++/${pkgs.gcc.version}/x86_64-unknown-linux-gnu -idirafter ${pkgs.glibc.dev}/include -isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/21/include"
+    export CFLAGS="-idirafter ${pkgs.glibc.dev}/include -isystem ${clangInclude}"
+    export CXXFLAGS="-isystem ${pkgs.gcc.cc}/include/c++/${pkgs.gcc.version} -isystem ${pkgs.gcc.cc}/include/c++/${pkgs.gcc.version}/x86_64-unknown-linux-gnu -idirafter ${pkgs.glibc.dev}/include -isystem ${clangInclude}"
     export LDFLAGS="-L${pkgs.glibc}/lib -L${pkgs.gcc.cc.lib}/lib"
 
     # Bindgen needs to know where C headers are (glibc + clang builtins)
-    export BINDGEN_EXTRA_CLANG_ARGS="-isystem ${pkgs.glibc.dev}/include -isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/21/include"
+    export BINDGEN_EXTRA_CLANG_ARGS="-isystem ${pkgs.glibc.dev}/include -isystem ${clangInclude}"
 
     # JACK settings
     export JACK_NO_AUDIO_RESERVATION=1

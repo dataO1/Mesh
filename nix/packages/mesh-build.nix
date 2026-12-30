@@ -3,7 +3,7 @@
 #
 # Default features include jack-backend for Linux (JACK audio with port routing)
 # The jack dependency is Linux-only, so this works correctly on all platforms
-{ pkgs, common, version, src }:
+{ pkgs, common, rustPlatform, version, src }:
 
 let
   # Filtered source - only includes files needed for Rust compilation
@@ -54,13 +54,13 @@ let
     hash = "sha256-KyEm7K9x1d1N1dALHif6hsQJdceaJHfqjFThN7JRi0Q=";
   };
 
-in pkgs.rustPlatform.buildRustPackage {
+in rustPlatform.buildRustPackage {
   pname = "mesh";
   inherit version;
   src = rustSrc;
 
   # Use lockfile directly — no manual hash updates needed on dep changes.
-  # allowBuiltinFetchGit handles git deps (clack, baseview, graph).
+  # allowBuiltinFetchGit handles git deps (clack).
   cargoLock = {
     lockFile = ./../../Cargo.lock;
     allowBuiltinFetchGit = true;
@@ -78,7 +78,7 @@ in pkgs.rustPlatform.buildRustPackage {
 
   # Build environment
   LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
-  BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.glibc.dev}/include -isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/21/include";
+  BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.glibc.dev}/include -isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/${pkgs.lib.versions.major pkgs.llvmPackages.libclang.version}/include";
   PKG_CONFIG_PATH = "${common.essentia}/lib/pkgconfig";
   USE_TENSORFLOW = "0";
   # Where mesh-cue finds its separation engine, built into the program

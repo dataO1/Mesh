@@ -66,13 +66,6 @@ jobs:
       - name: Check the embedded build's code
         run: cargo check -p mesh-player --no-default-features --features embedded-rt,jack-backend
 
-      # The Windows build has an older Rust than the others
-      - name: Check with the oldest Rust version in use
-        run: |
-          version=$(sed -n 's|.*IMAGE="docker.io/library/rust:\(.*\)".*|\1|p' nix/apps/build-windows.nix)
-          rustup toolchain install "$version" --profile minimal
-          cargo "+$version" check -p mesh-player --no-default-features --target-dir target/oldest
-
   # Import, analysis and separation. Tests that need models or a GPU are
   # ignored by default.
   cue:

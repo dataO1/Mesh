@@ -170,12 +170,14 @@ pkgs.writeShellApplication {
 
         if [[ -f "$CARGO_HOME/bin/cargo" ]]; then
           echo "    Rust already installed (cached)"
-          echo "    Version: $($CARGO_HOME/bin/rustc --version)"
         else
           echo "    Installing Rust (will be cached for future builds)..."
-          curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
+          curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
         fi
         export PATH="$CARGO_HOME/bin:$PATH"
+        # The Rust version that every build uses
+        export RUSTUP_TOOLCHAIN=$(sed -n "s/^channel = \"\(.*\)\"/\1/p" /project/rust-toolchain.toml)
+        rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 
         if [[ -f "$CARGO_HOME/bin/cargo-deb" ]]; then
           echo "    cargo-deb already installed (cached)"
@@ -378,7 +380,7 @@ pkgs.writeShellApplication {
         mkdir -p "$CARGO_TARGET_DIR/release/bundled"
 
         # ONNX Runtime for ML analysis, from Microsoft (compatible with older glibc)
-        ORT_VERSION="1.23.2"
+        ORT_VERSION="1.32.0"
         ORT_CACHE="/build/onnxruntime-cpu-$ORT_VERSION"
         ORT_TARBALL="onnxruntime-linux-x64-$ORT_VERSION"
 
