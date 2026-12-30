@@ -42,7 +42,7 @@ assets = [
 ]
 # $auto detects library dependencies, then we add explicit audio/graphics deps
 # Uses ALSA via CPAL - works with PipeWire's ALSA compatibility layer
-depends = "$auto, libasound2, libvulkan1, libxkbcommon0, libwayland-client0, libfontconfig1"
+depends = "$auto, libasound2, libvulkan1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libfontconfig1"
 
 # === Fedora/RHEL packaging ===
 [package.metadata.generate-rpm]

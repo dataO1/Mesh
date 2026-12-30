@@ -284,6 +284,9 @@ All notable changes to Mesh are documented in this file.
 
 ### Fixed
 
+- **Debian packages ask for a library they need on X11** — On a minimal
+  system without `libxkbcommon-x11-0`, Mesh stopped right at the start.
+
 - **"Database is locked" during reanalysis** — A write failed when it met the
   end of a read. Reads and writes wait for each other now, also between
   mesh-player and mesh-cue on the same collection, where it could even crash.
