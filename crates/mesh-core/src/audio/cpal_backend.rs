@@ -91,13 +91,16 @@ impl CpalAudioHandle {
     }
 
     /// Pause the audio stream (stops the audio callback, frees CPU)
+    ///
+    /// Not every device can pause, and none before its first block. The
+    /// stream goes on then, which only costs some CPU.
     pub fn pause(&self) {
         if let Err(e) = self.master_stream.pause() {
-            log::warn!("Failed to pause master stream: {}", e);
+            log::debug!("Failed to pause master stream: {}", e);
         }
         if let Some(ref cue) = self.cue_stream {
             if let Err(e) = cue.pause() {
-                log::warn!("Failed to pause cue stream: {}", e);
+                log::debug!("Failed to pause cue stream: {}", e);
             }
         }
     }
