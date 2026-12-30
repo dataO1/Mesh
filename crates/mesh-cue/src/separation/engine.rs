@@ -458,6 +458,13 @@ impl Drop for Stems {
 /// Made by tools/separation-models/make_probe.py.
 const PROBE_MODEL: &[u8] = include_bytes!("gpu_probe.gguf");
 
+/// What a processor makes of `PROBE_MODEL` and `probe_audio`: every fifth
+/// sample as a 32-bit float. Calculating it takes a processor that is busy half
+/// a minute. Made by the test `write_the_expected_sound`.
+const PROBE_EXPECTED: &[u8] = include_bytes!("gpu_probe_expected.f32");
+const PROBE_EXPECTED_STEP: usize = 5;
+const PROBE_PASSES: Passes = Passes { shifts: 0, overlap: 0.5 };
+
 static GPU_PROBE: OnceLock<std::result::Result<String, String>> = OnceLock::new();
 
 /// Result of the GPU check, or None while it has not finished.
@@ -467,8 +474,8 @@ pub fn gpu_status() -> Option<std::result::Result<String, String>> {
 }
 
 /// Check for real whether separation works on the graphics card: run a tiny
-/// model on it and on the processor and compare the sound. The result is
-/// kept for the life of the process. Takes up to a few seconds.
+/// model on it and compare the sound with the one from a processor. The result
+/// is kept for the life of the process. Takes up to a few seconds.
 pub fn probe_gpu() -> std::result::Result<String, String> {
     GPU_PROBE
         .get_or_init(|| {
@@ -486,12 +493,12 @@ fn run_gpu_probe() -> std::result::Result<String, String> {
     // The engine opens models by path only
     let path = std::env::temp_dir().join(format!("mesh-gpu-probe-{}.gguf", std::process::id()));
     std::fs::write(&path, PROBE_MODEL).map_err(|e| format!("could not write {}: {}", path.display(), e))?;
-    let result = compare_devices(&path);
+    let result = check_device(&path);
     std::fs::remove_file(&path).ok();
     result
 }
 
-fn compare_devices(model: &Path) -> std::result::Result<String, String> {
+fn check_device(model: &Path) -> std::result::Result<String, String> {
     let reason = |e: SeparationError| match e {
         SeparationError::GpuUnavailable(m)
         | SeparationError::GpuOutOfMemory(m)
@@ -503,20 +510,21 @@ fn compare_devices(model: &Path) -> std::result::Result<String, String> {
     if !gpu.on_gpu() {
         return Err("none found. It needs a driver with Vulkan 1.2 or newer".to_string());
     }
-    let audio = probe_audio();
-    let passes = Passes { shifts: 0, overlap: 0.5 };
-    let actual = gpu.separate(&audio, passes, None, None).and_then(|s| s.mix(&["probe"])).map_err(reason)?;
-    let expected = Model::open(model, Device::Cpu)
-        .and_then(|mut cpu| cpu.separate(&audio, passes, None, None))
-        .and_then(|s| s.mix(&["probe"]))
-        .map_err(reason)?;
-    let distance = snr_db(&expected, &actual);
-    log::debug!("GPU check: {:.0} dB between processor and {}", distance, gpu.backend());
+    let actual = gpu.separate(&probe_audio(), PROBE_PASSES, None, None).and_then(|s| s.mix(&["probe"])).map_err(reason)?;
+    let distance = distance_to_expected(&actual);
+    log::debug!("GPU check: {:.0} dB between a processor and {}", distance, gpu.backend());
     // Rounding alone is far below this, wrong calculations are far above
     if distance < 40.0 {
         return Err(format!("{} calculates wrong values. A newer driver may help", gpu.backend()));
     }
     Ok(gpu.backend().to_string())
+}
+
+/// `snr_db` between the stored sound and this one
+fn distance_to_expected(actual: &[f32]) -> f64 {
+    let expected: Vec<f32> = PROBE_EXPECTED.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+    let actual: Vec<f32> = actual.iter().step_by(PROBE_EXPECTED_STEP).copied().collect();
+    snr_db(&expected, &actual)
 }
 
 /// Half a second of noise, the same every time
@@ -592,7 +600,7 @@ mod tests {
         let mut model = Model::open(&path, Device::Cpu).unwrap();
         assert!(!model.on_gpu());
         let audio = probe_audio();
-        let passes = Passes { shifts: 0, overlap: 0.5 };
+        let passes = PROBE_PASSES;
 
         let last = std::sync::Arc::new(std::sync::Mutex::new(0.0f32));
         let seen = last.clone();
@@ -610,6 +618,29 @@ mod tests {
         let cancelled = model.separate(&audio, passes, None, Some(&cancel));
         assert!(matches!(cancelled, Err(SeparationError::Cancelled)));
         std::fs::remove_file(&path).ok();
+    }
+
+    /// The check is only as good as the sound it compares with
+    #[test]
+    fn a_processor_makes_the_expected_sound() {
+        let Some(path) = probe_file("expected") else { return };
+        let mut model = Model::open(&path, Device::Cpu).unwrap();
+        let sound = model.separate(&probe_audio(), PROBE_PASSES, None, None).unwrap().mix(&["probe"]).unwrap();
+        std::fs::remove_file(&path).ok();
+        let distance = distance_to_expected(&sound);
+        assert!(distance > 60.0, "{distance} dB");
+    }
+
+    /// For a new version of the engine or of the model
+    #[test]
+    #[ignore = "writes a file"]
+    fn write_the_expected_sound() {
+        let path = probe_file("write").expect("needs the engine, set MESH_STEMS_DIR");
+        let mut model = Model::open(&path, Device::Cpu).unwrap();
+        let sound = model.separate(&probe_audio(), PROBE_PASSES, None, None).unwrap().mix(&["probe"]).unwrap();
+        std::fs::remove_file(&path).ok();
+        let bytes: Vec<u8> = sound.iter().step_by(PROBE_EXPECTED_STEP).flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/separation/gpu_probe_expected.f32"), bytes).unwrap();
     }
 
     #[test]

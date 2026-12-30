@@ -26,8 +26,10 @@ let
       # Vendored C++ library (crates/signalsmith-stretch)
       pkgs.lib.hasSuffix ".h" baseName ||
       pkgs.lib.hasSuffix ".cpp" baseName ||
-      # Model for the graphics card check (include_bytes! in mesh-cue)
+      # Model for the graphics card check (include_bytes! in mesh-cue) and what
+      # should come out of it
       pkgs.lib.hasSuffix ".gguf" baseName ||
+      pkgs.lib.hasSuffix ".f32" baseName ||
       # Assets: fonts (.ttf) and images (.png) for compile-time include_bytes!()
       pkgs.lib.hasSuffix ".ttf" baseName ||
       pkgs.lib.hasSuffix ".png" baseName ||
