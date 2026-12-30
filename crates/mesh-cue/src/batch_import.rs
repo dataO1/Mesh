@@ -300,7 +300,10 @@ pub enum ImportProgress {
     /// Separating a mixed audio file into stems
     Separating {
         base_name: String,
-        progress: f32,
+        /// "separating", or "downloading the model" before the first track
+        step: &'static str,
+        /// Whole percent. Sent only when it changes.
+        percent: u8,
     },
     /// Finished processing a track
     TrackCompleted(TrackImportResult),
@@ -1053,63 +1056,62 @@ pub fn auto_tag_from_ml(track_id: i64, ml: &MlAnalysisData, db: &DatabaseService
 ///
 /// The separated stems go straight into the shared import stage in memory,
 /// in float at the splitter's rate.
-fn process_mixed_track(
+///
+/// Returns the stems and their rate, or the result for a track that stops here.
+fn separate_mixed_track(
     file: &MixedAudioFile,
     service: &mut SeparationService,
     cancel_flag: &AtomicBool,
     config: &ImportConfig,
     progress_tx: &Sender<ImportProgress>,
-    ml_model_dir: Option<&Path>,
-    known_artists: &std::collections::HashSet<String>,
-) -> TrackImportResult {
+) -> Result<(StemBuffers, u32), TrackImportResult> {
     let base_name = file.base_name.clone();
-    log::info!("process_mixed_track: Separating '{}'", base_name);
+    log::info!("separate_mixed_track: Separating '{}'", base_name);
 
     // Check if this track already exists in the collection (skip duplicates)
     if track_exists(config, &base_name) {
         log::info!(
-            "process_mixed_track: '{}' already exists in collection, skipping duplicate import",
+            "separate_mixed_track: '{}' already exists in collection, skipping duplicate import",
             base_name
         );
-        return failed(&base_name, "Track already exists in collection".to_string());
+        return Err(failed(&base_name, "Track already exists in collection".to_string()));
     }
 
-    // Create progress callback that sends updates
-    let base_name_clone = base_name.clone();
-    let progress_tx_clone = progress_tx.clone();
-    let progress_cb = std::sync::Arc::new(move |progress: crate::separation::SeparationProgress| {
-        let _ = progress_tx_clone.send(ImportProgress::Separating {
-            base_name: base_name_clone.clone(),
-            progress: progress.progress,
-        });
-    });
+    // Tell the UI about every new percent. A download reports thousands of times.
+    let progress_cb = {
+        use crate::separation::SeparationStage;
+        let (base_name, progress_tx) = (base_name.clone(), progress_tx.clone());
+        let last = std::sync::Mutex::new(None);
+        std::sync::Arc::new(move |progress: crate::separation::SeparationProgress| {
+            let step = match progress.stage {
+                SeparationStage::DownloadingModel => "downloading the model",
+                SeparationStage::LoadingModel => "loading",
+                SeparationStage::Separating | SeparationStage::Complete => "separating",
+            };
+            let now = Some((step, (progress.progress * 100.0) as u8));
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            if *last != now {
+                *last = now;
+                let (step, percent) = now.unwrap_or_default();
+                let _ = progress_tx.send(ImportProgress::Separating { base_name: base_name.clone(), step, percent });
+            }
+        })
+    };
 
     // Run separation
     let stems = match service.separate(&file.path, Some(progress_cb), Some(cancel_flag)) {
         Ok(s) => s,
-        Err(e) => return failed(&base_name, format!("Separation failed: {}", e)),
+        Err(e) => return Err(failed(&base_name, format!("Separation failed: {}", e))),
     };
 
     log::info!(
-        "process_mixed_track: '{}' separated, {} samples per stem @ {} Hz",
+        "separate_mixed_track: '{}' separated, {} samples per stem @ {} Hz",
         base_name,
         stems.samples_per_channel(),
         stems.sample_rate
     );
 
-    let sample_rate = stems.sample_rate;
-    let buffers = stem_data_to_buffers(&stems);
-    drop(stems);
-
-    import_stems(
-        &base_name,
-        Some(&file.path),
-        buffers,
-        sample_rate,
-        config,
-        ml_model_dir,
-        known_artists,
-    )
+    Ok((stem_data_to_buffers(&stems), stems.sample_rate))
 }
 
 /// Interleaved stereo stems from a splitter → StemBuffers
@@ -1326,61 +1328,88 @@ pub fn run_batch_import_mixed(
         }
     };
 
-    // Process files sequentially (separation is memory-intensive)
-    // TODO: Consider parallel processing with memory limits
-    let mut results = Vec::with_capacity(total);
+    // One track after the other is separated in this thread, as a single one
+    // already uses the whole graphics card. The rest of its import runs in other
+    // threads, so the card goes on with the next track meanwhile. There are as
+    // many of them as fit into the memory. If all are busy, separation waits.
+    let workers = crate::analysis_workers();
+    log::info!("run_batch_import_mixed: Up to {} tracks are analysed while the next one is separated", workers);
+    let results = std::sync::Mutex::new(Vec::with_capacity(total));
+    let finish = |index: usize, result: TrackImportResult| {
+        let _ = progress_tx.send(ImportProgress::TrackCompleted(result.clone()));
+        results.lock().unwrap_or_else(|e| e.into_inner()).push((index, result));
+    };
+    let (hand_over, separated) = std::sync::mpsc::sync_channel::<(usize, &MixedAudioFile, StemBuffers, u32)>(0);
+    let separated = std::sync::Mutex::new(separated);
 
-    for (index, file) in files.iter().enumerate() {
-        // Check for cancellation
-        if cancel_flag.load(Ordering::Relaxed) {
-            results.push(TrackImportResult {
-                base_name: file.base_name.clone(),
-                success: false,
-                error: Some("Cancelled".to_string()),
-                output_path: None,
+    std::thread::scope(|scope| {
+        for _ in 0..workers.min(total) {
+            scope.spawn(|| loop {
+                // The lock is only held while waiting for a track
+                let next = separated.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                let Ok((index, file, buffers, sample_rate)) = next else { break };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    import_stems(
+                        &file.base_name,
+                        Some(&file.path),
+                        buffers,
+                        sample_rate,
+                        &config,
+                        ml_model_dir.as_deref(),
+                        &known_artists,
+                    )
+                }))
+                .unwrap_or_else(|_| failed(&file.base_name, "Import crashed, see the log".to_string()));
+
+                // Delete source file on success
+                if result.success {
+                    match fs::remove_file(&file.path) {
+                        Ok(()) => log::debug!("run_batch_import_mixed: Deleted source file {:?}", file.path),
+                        Err(e) => log::warn!(
+                            "run_batch_import_mixed: Failed to delete source file {:?}: {}",
+                            file.path, e
+                        ),
+                    }
+                }
+                finish(index, result);
             });
-            break;
         }
 
-        // Send track started notification
-        let _ = progress_tx.send(ImportProgress::TrackStarted {
-            base_name: file.base_name.clone(),
-            index,
-            total,
-        });
-
-        // Process the track (separation + import)
-        let result = process_mixed_track(
-            file,
-            &mut service,
-            &cancel_flag,
-            &config,
-            &progress_tx,
-            ml_model_dir.as_deref(),
-            &known_artists,
-        );
-
-        // Delete source file on success
-        if result.success {
-            if let Err(e) = fs::remove_file(&file.path) {
-                log::warn!(
-                    "run_batch_import_mixed: Failed to delete source file {:?}: {}",
-                    file.path,
-                    e
-                );
-            } else {
-                log::debug!(
-                    "run_batch_import_mixed: Deleted source file {:?}",
-                    file.path
-                );
+        // A track that is still being analysed is not in the collection yet
+        let mut handed_over = std::collections::HashSet::new();
+        for (index, file) in files.iter().enumerate() {
+            if cancel_flag.load(Ordering::Relaxed) {
+                finish(index, failed(&file.base_name, "Cancelled".to_string()));
+                break;
+            }
+            let _ = progress_tx.send(ImportProgress::TrackStarted {
+                base_name: file.base_name.clone(),
+                index,
+                total,
+            });
+            if handed_over.contains(&file.base_name) {
+                finish(index, failed(&file.base_name, "Track already exists in collection".to_string()));
+                continue;
+            }
+            match separate_mixed_track(file, &mut service, &cancel_flag, &config, &progress_tx) {
+                Ok((buffers, sample_rate)) => {
+                    handed_over.insert(file.base_name.clone());
+                    if hand_over.send((index, file, buffers, sample_rate)).is_err() {
+                        break;
+                    }
+                }
+                Err(result) => finish(index, result),
             }
         }
+        // The model is not needed any more, its memory can go
+        drop(service);
+        // Lets the workers end once they have finished
+        drop(hand_over);
+    });
 
-        // Send track completed notification
-        let _ = progress_tx.send(ImportProgress::TrackCompleted(result.clone()));
-
-        results.push(result);
-    }
+    let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    results.sort_by_key(|(index, _)| *index);
+    let results: Vec<TrackImportResult> = results.into_iter().map(|(_, result)| result).collect();
 
     let duration = start_time.elapsed();
     let success_count = results.iter().filter(|r| r.success).count();

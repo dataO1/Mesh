@@ -196,13 +196,13 @@ impl MeshCueApp {
                     *current_track = base_name;
                 }
             }
-            ImportProgress::Separating { base_name, progress } => {
-                log::debug!("Separating {}: {:.0}%", base_name, progress * 100.0);
+            ImportProgress::Separating { base_name, step, percent } => {
+                log::debug!("{base_name}: {step} {percent}%");
                 // Update current track name to show separation progress
                 if let Some(ImportPhase::Processing { ref mut current_track, .. }) =
                     self.import_state.phase
                 {
-                    *current_track = format!("{} (separating {:.0}%)", base_name, progress * 100.0);
+                    *current_track = format!("{base_name} ({step} {percent}%)");
                 }
             }
             ImportProgress::TrackCompleted(result) => {
