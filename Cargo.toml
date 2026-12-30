@@ -12,7 +12,7 @@ members = [
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.9.13-rc.21"
+version = "0.9.13-rc.22"
 edition = "2021"
 authors = ["Mesh Team"]
 license = "AGPL-3.0-or-later"
