@@ -926,34 +926,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 
 [[package]]
-name = "charon-audio"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "143d94ae49d528418141205d1f19771f596fb3ad906ac261687c5473f0f7df14"
-dependencies = [
- "anyhow",
- "console_error_panic_hook",
- "cpal",
- "env_logger 0.11.8",
- "hound",
- "indicatif 0.17.11",
- "log",
- "ndarray 0.15.6",
- "num-traits",
- "ort",
- "rayon",
- "rubato 0.15.0",
- "serde",
- "serde-wasm-bindgen",
- "serde_json",
- "symphonia",
- "thiserror 1.0.69",
- "walkdir",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "chrono"
 version = "0.4.43"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1200,19 +1172,6 @@ dependencies = [
 
 [[package]]
 name = "console"
-version = "0.15.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "054ccb5b10f9f2cbf51eb355ca1d05c2d279ce1804688d0db74b4733a5aeafd8"
-dependencies = [
- "encode_unicode",
- "libc",
- "once_cell",
- "unicode-width 0.2.2",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "console"
 version = "0.16.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d64e8af5551369d19cf50138de61f1c42074ab970f74e99be916646777f8fc87"
@@ -1221,16 +1180,6 @@ dependencies = [
  "libc",
  "unicode-width 0.2.2",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "console_error_panic_hook"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
-dependencies = [
- "cfg-if",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -3436,24 +3385,11 @@ dependencies = [
 
 [[package]]
 name = "indicatif"
-version = "0.17.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "183b3088984b400f4cfac3620d5e076c84da5364016b4f49473de574b2586235"
-dependencies = [
- "console 0.15.11",
- "number_prefix",
- "portable-atomic",
- "unicode-width 0.2.2",
- "web-time",
-]
-
-[[package]]
-name = "indicatif"
 version = "0.18.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "25470f23803092da7d239834776d653104d551bc4d7eacaf31e6837854b8e9eb"
 dependencies = [
- "console 0.16.3",
+ "console",
  "portable-atomic",
  "unicode-width 0.2.2",
  "unit-prefix",
@@ -4156,7 +4092,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-core"
-version = "0.9.13-rc.18"
+version = "0.9.13-rc.19"
 dependencies = [
  "anyhow",
  "basedrop",
@@ -4182,7 +4118,7 @@ dependencies = [
  "pathdiff",
  "rayon",
  "rtrb",
- "rubato 0.16.2",
+ "rubato",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -4199,12 +4135,11 @@ dependencies = [
 
 [[package]]
 name = "mesh-cue"
-version = "0.9.13-rc.18"
+version = "0.9.13-rc.19"
 dependencies = [
  "anyhow",
  "basedrop",
  "bhtsne",
- "charon-audio",
  "dirs",
  "env_logger 0.11.8",
  "essentia",
@@ -4214,6 +4149,7 @@ dependencies = [
  "hdbscan",
  "hound",
  "iced",
+ "libloading 0.8.9",
  "lofty",
  "log",
  "mesh-core",
@@ -4239,7 +4175,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-files"
-version = "0.9.13-rc.18"
+version = "0.9.13-rc.19"
 dependencies = [
  "log",
  "tempfile",
@@ -4247,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-midi"
-version = "0.9.13-rc.18"
+version = "0.9.13-rc.19"
 dependencies = [
  "anyhow",
  "dirs",
@@ -4266,7 +4202,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-player"
-version = "0.9.13-rc.18"
+version = "0.9.13-rc.19"
 dependencies = [
  "anyhow",
  "basedrop",
@@ -4291,7 +4227,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-widgets"
-version = "0.9.13-rc.18"
+version = "0.9.13-rc.19"
 dependencies = [
  "basedrop",
  "bytemuck",
@@ -4613,7 +4549,6 @@ dependencies = [
  "num-integer",
  "num-traits",
  "rawpointer",
- "rayon",
  "serde",
 ]
 
@@ -4941,12 +4876,6 @@ dependencies = [
  "quote",
  "syn 2.0.112",
 ]
-
-[[package]]
-name = "number_prefix"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "830b246a0e5f20af87141b25c173cd1b609bd7779a4617d6ec582abaf90870f3"
 
 [[package]]
 name = "objc"
@@ -6287,18 +6216,6 @@ checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
 
 [[package]]
 name = "rubato"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5d18b486e7d29a408ef3f825bc1327d8f87af091c987ca2f5b734625940e234"
-dependencies = [
- "num-complex 0.4.6",
- "num-integer",
- "num-traits",
- "realfft",
-]
-
-[[package]]
-name = "rubato"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5258099699851cfd0082aeb645feb9c084d9a5e1f1b8d5372086b989fc5e56a1"
@@ -6548,17 +6465,6 @@ checksum = "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e"
 dependencies = [
  "serde_core",
  "serde_derive",
-]
-
-[[package]]
-name = "serde-wasm-bindgen"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8302e169f0eddcc139c70f139d19d6467353af16f9fce27e8c30158036a1e16b"
-dependencies = [
- "js-sys",
- "serde",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -7636,7 +7542,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edf38efe1c61db7d7d53fca13c9654a9fa902460d3501f7809dff029e977d54e"
 dependencies = [
  "dashmap 6.1.0",
- "indicatif 0.18.4",
+ "indicatif",
  "itertools 0.14.0",
  "ndarray 0.17.2",
  "rand 0.9.5",

@@ -25,7 +25,7 @@ pub enum SeparationError {
     #[error("Separation failed: {0}")]
     SeparationFailed(String),
 
-    #[error("Backend initialization failed: {0}")]
+    #[error("Separation could not start: {0}")]
     BackendInitFailed(String),
 
     #[error("The graphics card (GPU) could not be used: {0}. Try separation quality Normal in Settings.")]

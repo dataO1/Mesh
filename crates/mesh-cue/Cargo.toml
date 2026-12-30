@@ -62,12 +62,18 @@ assets = [
     ["target/release/bundled/libtag.so.2", "usr/lib/mesh/", "644"],
     # ONNX Runtime (bundled to avoid glibc version mismatch with distro packages)
     ["target/release/bundled/libonnxruntime.so", "usr/lib/mesh/", "644"],
+    # Stem separation engine (packaging/stems-cpp/build.sh): one part per processor
+    # generation and one for graphics cards, picked when the program runs
+    ["target/release/stems-cpp/libstems*.so*", "usr/lib/mesh/", "644"],
+    ["target/release/stems-cpp/LICENSE-stems-cpp.txt", "usr/share/doc/mesh-cue/", "644"],
     # User should add icon: ["../../packaging/icons/mesh-cue.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
 ]
 # Dependencies: essentia's other deps + audio/graphics
 # Note: libessentia, FFmpeg 4.x, TagLib 2.x, and ONNX Runtime are bundled in /usr/lib/mesh/
 # Uses ALSA via CPAL - works with PipeWire's ALSA compatibility layer
 depends = "$auto, libasound2, libvulkan1, libxkbcommon0, libwayland-client0, libfontconfig1, libfftw3-single3, libchromaprint1, libsamplerate0, libyaml-0-2"
+# Drivers for graphics cards that come with Mesa (AMD, Intel). NVIDIA brings its own.
+recommends = "mesa-vulkan-drivers"
 
 # === Fedora/RHEL packaging ===
 [package.metadata.generate-rpm]
@@ -116,9 +122,8 @@ rayon.workspace = true
 procspawn = "1.0"
 serde_json = "1.0"
 
-# Audio stem separation
-ort = { version = "2.0.0-rc.11", features = ["ndarray"] }  # ONNX Runtime for model inference
-charon-audio = { version = "0.1.0", optional = true }  # Alternative separation backend (pure Rust)
+ort = { version = "2.0.0-rc.11", features = ["ndarray"] }  # ONNX Runtime for ML analysis
+libloading = "0.8"  # Loads the stem separation engine (stems.cpp)
 ndarray = "0.17"  # Array operations for audio processing (ort requires 0.17.x)
 ureq = "2.9"  # HTTP client for model downloads
 sha2 = "0.10"  # SHA-256 check of downloaded models
@@ -127,7 +132,7 @@ flacenc = "0.5"  # FLAC encoding for collection export
 symphonia = { version = "0.5", features = ["all"] }  # Audio decoding
 lofty = "0.22"  # Audio tag reading (ID3v2, Vorbis, MP4, FLAC, WAV RIFF)
 regex = "1"     # Filename pattern matching
-realfft = "3.4"  # FFT for STFT preprocessing (Demucs requires spectrogram input)
+realfft = "3.4"  # FFT for STFT preprocessing (drums' high frequencies, mel spectra)
 faer = "0.19"   # Pure-Rust SVD for PCA similarity index build
 bhtsne = "0.5.4"
 hdbscan = "0.12.0"
@@ -144,22 +149,11 @@ default = ["jack-backend", "pd-effects"]
 jack-backend = ["mesh-core/jack-backend"]
 # Pure Data effect hosting (requires libffi — disable for Windows cross-compilation)
 pd-effects = ["mesh-core/pd-effects"]
-# Enable charon-audio separation backend (pure Rust alternative to ORT)
-charon-backend = ["dep:charon-audio"]
 
-# GPU acceleration for stem separation (ONNX Runtime execution providers)
-# These are compile-time features - enable the one matching your hardware
-#
-# Linux: Use 'cuda' for NVIDIA GPUs (requires CUDA 12+ toolkit installed)
-# Windows: Use 'directml' for any DirectX 12 GPU (AMD, NVIDIA, Intel)
-# CPU fallback is always available when GPU is unavailable at runtime
-cuda = ["ort/cuda"]       # NVIDIA CUDA 12+ (Linux/Windows)
-directml = ["ort/directml"]  # DirectX 12 ML (Windows - AMD/NVIDIA/Intel)
-
-# Runtime loading of ONNX Runtime DLLs (for Windows cross-compilation)
-# This avoids link-time dependency on MSVC-compiled onnxruntime.dll
-# The DLL is loaded at runtime via LoadLibrary(), enabling MinGW builds
-# to use pre-built DirectML binaries from Microsoft
+# Load ONNX Runtime (ML analysis) at runtime instead of linking it. The Debian
+# and Windows packages ship Microsoft's library, which runs on older systems
+# and works with a MinGW build. Stem separation does not use it: its engine is
+# always loaded at runtime (src/separation/engine.rs).
 load-dynamic = ["ort/load-dynamic"]
 
 # Show console window on Windows (for debugging - shows stdout/stderr)

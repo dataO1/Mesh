@@ -1,7 +1,7 @@
 //! Settings modal state
 
 use crate::audio::StereoPair;
-use crate::config::{BackendType, BpmSource, Config};
+use crate::config::{BpmSource, Config};
 use mesh_core::engine::InterpolationMethod;
 use mesh_widgets::{AppFont, FontSize};
 
@@ -31,12 +31,8 @@ pub struct SettingsState {
     /// Status message for save feedback
     pub status: String,
     // ── Separation Settings ──────────────────────────────────────────────────
-    /// Draft separation backend type
-    pub draft_separation_backend: BackendType,
     /// Draft splitter id (separation quality)
     pub draft_separation_splitter: String,
-    /// Draft GPU acceleration flag
-    pub draft_separation_use_gpu: bool,
     /// Draft shift augmentation value (1-5)
     pub draft_separation_shifts: u8,
     // ── Theme Settings ────────────────────────────────────────────────────
@@ -66,9 +62,7 @@ impl SettingsState {
             draft_scratch_interpolation: config.audio.scratch_interpolation,
             status: String::new(),
             // Separation settings
-            draft_separation_backend: config.analysis.separation.backend,
             draft_separation_splitter: config.analysis.separation.splitter.clone(),
-            draft_separation_use_gpu: config.analysis.separation.use_gpu,
             draft_separation_shifts: config.analysis.separation.shifts,
             // Theme
             draft_theme: config.display.theme.clone(),

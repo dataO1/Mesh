@@ -7,16 +7,13 @@ use super::splitter::{splitter, DEFAULT_SPLITTER};
 /// Configuration for audio stem separation
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeparationConfig {
-    /// Which backend to use for separation
-    pub backend: BackendType,
-
     /// Id of the splitter to use (see `splitter::splitters`). Old configs
     /// stored `model: demucs4-stems` or `demucs4-stems-ft`, which load as
     /// Normal. Unknown values also load as Normal, with a warning.
     #[serde(alias = "model", default = "default_splitter", deserialize_with = "deserialize_splitter")]
     pub splitter: String,
 
-    /// Whether to attempt GPU acceleration
+    /// Use the graphics card for splitters that also run without one
     pub use_gpu: bool,
 
     /// Segment length in seconds for processing (affects memory usage)
@@ -58,7 +55,6 @@ fn deserialize_splitter<'de, D: Deserializer<'de>>(deserializer: D) -> Result<St
 impl Default for SeparationConfig {
     fn default() -> Self {
         Self {
-            backend: BackendType::OnnxRuntime, // ORT is currently the only working backend
             splitter: default_splitter(),
             use_gpu: true, // Try GPU, fall back to CPU
             segment_length_secs: 10.0,
@@ -101,62 +97,11 @@ impl SeparationConfig {
     }
 }
 
-/// Available separation backends
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum BackendType {
-    /// charon-audio crate - pure Rust implementation
-    /// Available when compiled with --features charon-backend
-    Charon,
-
-    /// Direct ONNX Runtime via ort crate (recommended)
-    #[default]
-    OnnxRuntime,
-}
-
-impl BackendType {
-    /// Display name for UI
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            Self::Charon => "Charon (not ready)",
-            Self::OnnxRuntime => "ONNX Runtime",
-        }
-    }
-
-    /// Description for UI
-    pub fn description(&self) -> &'static str {
-        match self {
-            // charon-audio v0.1.0 has placeholder inference - not usable
-            Self::Charon => "charon-audio v0.1.0 inference not implemented yet",
-            Self::OnnxRuntime => "Direct ONNX Runtime inference - recommended",
-        }
-    }
-
-    /// Check if this backend is currently available
-    pub fn is_available(&self) -> bool {
-        match self {
-            // charon-audio v0.1.0 has placeholder inference (returns input copies)
-            // Real inference not implemented yet - use OrtBackend instead
-            Self::Charon => false,
-            Self::OnnxRuntime => true,
-        }
-    }
-
-    /// All backend types (for UI enumeration)
-    pub fn all() -> &'static [Self] {
-        &[Self::OnnxRuntime, Self::Charon]
-    }
-
-    /// Only available backends (for UI selection)
-    pub fn available() -> Vec<Self> {
-        Self::all().iter().copied().filter(|b| b.is_available()).collect()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The way configs were written before (`backend` has been removed since)
     fn load(model_line: &str) -> SeparationConfig {
         let yaml = format!(
             "backend: onnxruntime\n{}\nuse_gpu: true\nsegment_length_secs: 10.0\nshifts: 1\n",

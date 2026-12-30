@@ -1,11 +1,12 @@
-//! Stem separation end-to-end tests. These need model downloads or a GPU, so
+//! Stem separation end-to-end tests. These need the separation engine (the
+//! development shell has it, MESH_STEMS_DIR) and model downloads or a GPU, so
 //! they are ignored by default:
 //!
 //! ```text
 //! cargo test -p mesh-cue --test separation -- --ignored
-//! # High quality against the reference clip (GPU build, e.g. --features cuda):
+//! # High quality against the reference clip (needs a graphics card):
 //! MESH_SW_REFERENCE_DIR=/path/to/sw-reference-audio cargo test -p mesh-cue \
-//!     --features cuda --test separation high_quality -- --ignored
+//!     --test separation high_quality -- --ignored
 //! ```
 
 mod common;
@@ -32,9 +33,9 @@ fn read_wav(path: &std::path::Path) -> Vec<f32> {
 }
 
 /// High quality (BS-Roformer SW) against the reference clip made with the
-/// same ONNX file and UVR 6's chunk loop. About 40 dB or more is correct.
+/// original ONNX file and UVR 6's chunk loop. About 40 dB or more is correct.
 #[test]
-#[ignore = "needs a GPU build, the High quality model and MESH_SW_REFERENCE_DIR"]
+#[ignore = "needs a graphics card, the High quality model and MESH_SW_REFERENCE_DIR"]
 fn high_quality_matches_reference() {
     let dir = std::path::PathBuf::from(
         std::env::var("MESH_SW_REFERENCE_DIR").expect("set MESH_SW_REFERENCE_DIR"),

@@ -279,6 +279,7 @@ impl MlAnalyzer {
             ));
         }
 
+        super::onnx_runtime::init();
         let session = Session::builder()
             .and_then(|b| b.with_intra_threads(1))
             .and_then(|b| b.commit_from_file(&onnx_path))

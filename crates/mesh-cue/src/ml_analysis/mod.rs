@@ -20,6 +20,7 @@
 pub mod preprocessing;
 pub mod models;
 pub mod inference;
+mod onnx_runtime;
 pub mod aggression_axis;
 
 // Re-export key types

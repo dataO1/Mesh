@@ -1,8 +1,8 @@
 //! Separation service: the shared stage around every splitter
 //!
 //! For each track it downloads the splitter's model files if needed, decodes
-//! the file to stereo at the splitter's rate, runs the splitter with a
-//! session that stays open for the whole batch, and checks the result.
+//! the file to stereo at the splitter's rate, runs the splitter with models
+//! that stay open for the whole batch, and checks the result.
 //! Create one service per batch.
 
 use std::path::Path;
@@ -11,10 +11,10 @@ use std::sync::Arc;
 
 use super::config::SeparationConfig;
 use super::decode::load_stereo;
+use super::engine::probe_gpu;
 use super::error::{Result, SeparationError};
 use super::model::ModelManager;
-use super::session::probe_gpu;
-use super::splitter::{splitter, SessionCache, SplitContext, Splitter};
+use super::splitter::{splitter, ModelCache, SplitContext, Splitter};
 use super::stems::StemData;
 
 /// Progress stage during separation
@@ -58,8 +58,8 @@ pub type ServiceProgressCallback = Arc<dyn Fn(SeparationProgress) + Send + Sync>
 pub struct SeparationService {
     model_manager: ModelManager,
     config: SeparationConfig,
-    /// Sessions stay open between tracks of a batch
-    sessions: SessionCache,
+    /// Models stay open between tracks of a batch
+    models: ModelCache,
 }
 
 impl SeparationService {
@@ -74,7 +74,7 @@ impl SeparationService {
         Ok(Self {
             model_manager: ModelManager::new()?,
             config,
-            sessions: SessionCache::new(),
+            models: ModelCache::new(),
         })
     }
 
@@ -176,7 +176,8 @@ impl SeparationService {
             shifts: if info.supports_shifts { self.config.shifts } else { 1 },
             progress: split_progress.as_ref().map(|f| f as &super::splitter::ProgressFn),
             cancel,
-            sessions: &mut self.sessions,
+            use_gpu: self.config.use_gpu,
+            models: &mut self.models,
         };
         log::info!("Separating {:?} with {} ({})", input_path, info.display_name, info.id);
         let stems = splitter.split(&audio, &mut ctx)?;

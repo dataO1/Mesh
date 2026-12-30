@@ -105,15 +105,6 @@ impl MeshCueApp {
         Task::none()
     }
 
-    /// Handle UpdateSettingsSeparationBackend message
-    pub fn handle_update_settings_separation_backend(
-        &mut self,
-        backend: crate::config::BackendType,
-    ) -> Task<Message> {
-        self.settings.draft_separation_backend = backend;
-        Task::none()
-    }
-
     /// Handle UpdateSettingsSeparationSplitter message
     pub fn handle_update_settings_separation_splitter(&mut self, id: String) -> Task<Message> {
         self.settings.draft_separation_splitter = crate::separation::resolve_splitter_id(&id);
@@ -169,8 +160,7 @@ impl MeshCueApp {
             // Update scratch interpolation
             config.audio.scratch_interpolation = self.settings.draft_scratch_interpolation;
 
-            // Update separation backend, model, and shifts
-            config.analysis.separation.backend = self.settings.draft_separation_backend;
+            // Update separation quality and shifts
             config.analysis.separation.splitter = self.settings.draft_separation_splitter.clone();
             config.analysis.separation.shifts = self.settings.draft_separation_shifts;
 

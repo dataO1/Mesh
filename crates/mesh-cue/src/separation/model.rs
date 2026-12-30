@@ -64,6 +64,7 @@ impl ModelManager {
 
         if missing.is_empty() {
             log::debug!("Model files present: {:?}", paths);
+            self.remove_replaced(files);
             if let Some(cb) = &progress {
                 cb(1.0);
             }
@@ -94,11 +95,25 @@ impl ModelManager {
             self.download_file(file, path, file_progress)?;
             done += weight;
         }
+        self.remove_replaced(files);
 
         if let Some(cb) = &progress {
             cb(1.0);
         }
         Ok(paths)
+    }
+
+    /// Delete the files of earlier versions that `files` take the place of
+    fn remove_replaced(&self, files: &[ModelFile]) {
+        for name in files.iter().flat_map(|f| f.replaces) {
+            let path = self.cache_dir.join(name);
+            if path.is_file() {
+                match fs::remove_file(&path) {
+                    Ok(()) => log::info!("Deleted {:?}, a newer model file is in use", path),
+                    Err(e) => log::warn!("Could not delete the old model file {:?}: {}", path, e),
+                }
+            }
+        }
     }
 
     /// Download one file to the cache, checking size and hash
@@ -178,22 +193,43 @@ mod tests {
     use std::env::temp_dir;
 
     const FILE: ModelFile = ModelFile {
-        name: "htdemucs.onnx",
-        url: "https://example.invalid/htdemucs.onnx",
+        name: "model.gguf",
+        url: "https://example.invalid/model.gguf",
         size: None,
         sha256: None,
+        replaces: &["model.onnx"],
     };
 
     #[test]
     fn test_model_path() {
         let cache_dir = temp_dir().join("mesh-test-models");
         let manager = ModelManager::with_cache_dir(cache_dir.clone());
-        assert_eq!(manager.path(&FILE), cache_dir.join("htdemucs.onnx"));
+        assert_eq!(manager.path(&FILE), cache_dir.join("model.gguf"));
     }
 
     #[test]
     fn test_is_available_false() {
         let manager = ModelManager::with_cache_dir(temp_dir().join("mesh-test-models-nonexistent"));
         assert!(!manager.is_available(&[FILE]));
+    }
+
+    #[test]
+    fn old_files_go_only_when_the_new_one_is_there() {
+        let dir = temp_dir().join(format!("mesh-test-models-replace-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("model.onnx");
+        let other = dir.join("something-else.onnx");
+        fs::write(&old, b"old").unwrap();
+        fs::write(&other, b"other").unwrap();
+        let manager = ModelManager::with_cache_dir(dir.clone());
+
+        assert!(manager.ensure(&[FILE], None).is_err(), "nothing to download from");
+        assert!(old.exists());
+
+        fs::write(manager.path(&FILE), b"new").unwrap();
+        assert_eq!(manager.ensure(&[FILE], None).unwrap(), vec![dir.join("model.gguf")]);
+        assert!(!old.exists());
+        assert!(other.exists());
+        fs::remove_dir_all(&dir).ok();
     }
 }

@@ -1,10 +1,10 @@
 //! Splitter interface and registry
 //!
 //! A splitter turns stereo audio into Mesh's four stems. Shared code
-//! (decoding, rate conversion, model download, sessions, progress, result
-//! checks) lives in the service. Everything specific to one model (chunking,
-//! spectra, tensor layout, stem order, model-specific fixes) lives in its
-//! splitter file.
+//! (decoding, rate conversion, model download, open models, progress, result
+//! checks) lives in the service, the calculation in the engine (engine.rs).
+//! Everything specific to one model (overlap, stem mapping, fixes) lives in
+//! its splitter file.
 //!
 //! Adding a splitter: one new file implementing [`Splitter`], plus one entry
 //! in [`splitters`].
@@ -13,11 +13,18 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ort::session::Session;
-
+use super::engine::{probe_gpu, Device, Model, Passes, Stems};
 use super::error::{Result, SeparationError};
-use super::session::{open_session, GpuPolicy};
 use super::stems::StemData;
+
+/// How a splitter uses the graphics card
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuPolicy {
+    /// The graphics card if one works, otherwise the processor
+    Prefer,
+    /// Graphics card only, never a silent fallback
+    Require,
+}
 
 /// A model file a splitter needs, downloaded on first use
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +37,9 @@ pub struct ModelFile {
     pub size: Option<u64>,
     /// SHA-256 (lowercase hex), checked after download when given
     pub sha256: Option<&'static str>,
+    /// Files of earlier versions that this one takes the place of. They are
+    /// deleted from the model cache once it is there.
+    pub replaces: &'static [&'static str],
 }
 
 /// Static description of a splitter
@@ -47,7 +57,7 @@ pub struct SplitterInfo {
     pub requires_gpu: bool,
     /// Uses the Shift Augmentation setting
     pub supports_shifts: bool,
-    /// Model files, in the order `SplitContext::session` indexes them
+    /// Model files, in the order `SplitContext::separate` indexes them
     pub model_files: &'static [ModelFile],
 }
 
@@ -81,8 +91,8 @@ pub trait Splitter: Send + Sync {
     fn split(&self, audio: &StereoAudio, ctx: &mut SplitContext) -> Result<StemData>;
 }
 
-/// ONNX sessions kept open for a whole batch, keyed by model path
-pub type SessionCache = HashMap<PathBuf, (Session, &'static str)>;
+/// Models kept open for a whole batch, by file
+pub(crate) type ModelCache = HashMap<PathBuf, Model>;
 
 /// Progress callback (0.0 to 1.0)
 pub type ProgressFn = dyn Fn(f32) + Send + Sync;
@@ -97,23 +107,58 @@ pub struct SplitContext<'a> {
     pub progress: Option<&'a ProgressFn>,
     /// Set when the user cancels the import
     pub cancel: Option<&'a AtomicBool>,
-    pub(crate) sessions: &'a mut SessionCache,
+    /// Whether the settings allow the graphics card
+    pub use_gpu: bool,
+    pub(crate) models: &'a mut ModelCache,
 }
 
 impl<'a> SplitContext<'a> {
-    /// The session for model file `index`, opened on first use and kept open
-    /// for the rest of the batch
-    pub fn session(&mut self, index: usize, policy: GpuPolicy) -> Result<&mut Session> {
-        let path = self.model_paths.get(index).ok_or_else(|| {
-            SeparationError::ModelNotFound(format!("model file #{} is not configured", index))
-        })?;
-        if !self.sessions.contains_key(path) {
-            let opened = open_session(path, policy)?;
-            self.sessions.insert(path.clone(), opened);
+    /// Run model file `index` over a track. The model is opened on first use
+    /// and stays open for the rest of the batch.
+    ///
+    /// With `GpuPolicy::Prefer`, a graphics card that fails or runs out of
+    /// memory is not used again in this batch, the processor takes over.
+    pub fn separate(&mut self, index: usize, policy: GpuPolicy, passes: Passes, audio: &StereoAudio) -> Result<Stems> {
+        let paths = self.model_paths;
+        let path = paths
+            .get(index)
+            .ok_or_else(|| SeparationError::ModelNotFound(format!("model file #{index} is not configured")))?;
+
+        let mut device = match policy {
+            GpuPolicy::Require => {
+                probe_gpu().map_err(SeparationError::GpuUnavailable)?;
+                Device::Best
+            }
+            GpuPolicy::Prefer if self.use_gpu && probe_gpu().is_ok() => Device::Best,
+            GpuPolicy::Prefer => Device::Cpu,
+        };
+        loop {
+            let result = self.run_on(device, path, passes, audio);
+            match result {
+                Err(e @ (SeparationError::GpuUnavailable(_) | SeparationError::GpuOutOfMemory(_)))
+                    if policy == GpuPolicy::Prefer && device == Device::Best =>
+                {
+                    log::warn!("{e} Using the processor instead.");
+                    device = Device::Cpu;
+                }
+                other => return other,
+            }
         }
-        let (session, provider) = self.sessions.get_mut(path).expect("inserted above");
-        log::debug!("Using {} session for {:?}", provider, path);
-        Ok(session)
+    }
+
+    fn run_on(&mut self, device: Device, path: &PathBuf, passes: Passes, audio: &StereoAudio) -> Result<Stems> {
+        // After a fallback the open model runs on the processor and is kept
+        if !self.models.contains_key(path) {
+            let model = Model::open(path, device)?;
+            self.models.insert(path.clone(), model);
+        }
+        let model = self.models.get_mut(path).expect("inserted above");
+        let result = model.separate(audio, passes, self.progress, self.cancel);
+        // An engine error can leave the device unusable, so open it again next time
+        if !matches!(result, Ok(_) | Err(SeparationError::Cancelled)) {
+            self.models.remove(path);
+        }
+        result
     }
 
     /// Report progress (0.0 to 1.0)
