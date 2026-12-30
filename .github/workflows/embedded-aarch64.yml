@@ -88,12 +88,6 @@ jobs:
             extra-substituters = https://datao1.github.io/Mesh/
             extra-trusted-public-keys = mesh-embedded:vLo1l3Abp0Uzcn21wR3oXvmZxZb1Z1rbk+ggTOIGmeQ=
 
-      - name: Nix store cache
-        if: steps.version.outputs.skip != 'true'
-        uses: DeterminateSystems/magic-nix-cache-action@v8
-        with:
-          use-flakehub: false
-
       # Compute the Nix derivation hash — captures ALL inputs to the image.
       # The hash changes if and only if something affecting the image changed.
       - name: Compute derivation hash
@@ -152,7 +146,8 @@ jobs:
           filename=$(basename "$image")
 
           gh release create "$tag" \
-            --title "SD Image — ${version}" \
+            --title "Orange Pi 5: SD card image (Mesh ${version})" \
+            --latest=false \
             --notes "$(cat <<EOF
           NixOS SD card image for Orange Pi 5 (aarch64).
           Includes embedded U-Boot bootloader — boots on a fresh board with no SPI flash setup.

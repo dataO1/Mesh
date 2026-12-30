@@ -1,0 +1,61 @@
+name: Build images
+
+# The compilers and C++ libraries that Mesh's packages need (packaging/images),
+# as images in GitHub's container registry. They are made once and used until
+# something in them changes, so usually this only looks if they are there.
+#
+# They are for building Mesh, not for its users.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    name: Image (${{ matrix.system }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        system: [linux, windows]
+    # Somebody else's pull request may not store images. If it changes one, the
+    # tests build it themselves.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Look for the image
+        id: image
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image=$(packaging/container.sh ${{ matrix.system }} --name)
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+          if docker manifest inspect "$image" > /dev/null 2>&1; then
+            echo "$image is there"
+          else
+            echo "$image is missing"
+            echo "missing=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Free disk space
+        if: steps.image.outputs.missing
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+
+      - name: Set up Buildx
+        if: steps.image.outputs.missing
+        uses: docker/setup-buildx-action@v3
+
+      # Every library is a step of its own, so only the changed ones are compiled
+      - name: Build and store the image
+        if: steps.image.outputs.missing
+        run: |
+          image="${{ steps.image.outputs.name }}"
+          docker buildx build . -f packaging/images/${{ matrix.system }}.Dockerfile \
+            --cache-from "type=registry,ref=${image%:*}:cache" \
+            --cache-to "type=registry,ref=${image%:*}:cache,mode=max" \
+            --provenance=false --progress=plain -t "$image" --push

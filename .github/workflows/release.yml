@@ -18,8 +18,7 @@ on:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
+  packages: write
 
 # Only one release workflow per tag at a time — re-pushing a tag cancels the
 # previous run so stale builds don't race with the new one.
@@ -29,7 +28,15 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CACHE_NAME: mesh-cache
+
+# The tests run at the same time as the builds. Nothing is published or offered
+# to devices before they have passed.
+#
+#   images ─┬─ test ──────────┬─────────────────────┐
+#           ├─ build-deb ─────│─────────────────────┤
+#           ├─ build-windows ─│── start-windows ────┼─ publish-release
+#           │  build-aarch64 ─┴── update-devices ───┤
+#           │  build-models ────────────────────────┘
 
 jobs:
   # ===========================================================================
@@ -162,141 +169,63 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # ===========================================================================
-  # Tests: nothing is built or offered to devices unless they pass.
-  # With "only", they are skipped here, together with the other builds. They
-  # have already run for the push.
-  # ===========================================================================
+  # The compilers and C++ libraries for the builds, usually ready
+  images:
+    name: Images
+    needs: create-release
+    uses: ./.github/workflows/images.yml
+
+  # Skipped with "only": they have already run for the push
   test:
     name: Tests
-    needs: create-release
+    needs: [create-release, images]
     if: inputs.only != 'windows'
     uses: ./.github/workflows/tests.yml
 
-  # ===========================================================================
-  # Job 2: Build Linux .deb packages
-  # ===========================================================================
   build-deb:
     name: Build .deb
-    needs: [create-release, test]
-    runs-on: ubuntu-latest
+    needs: [create-release, images]
+    if: inputs.only != 'windows'
+    uses: ./.github/workflows/build.yml
+    with:
+      system: linux
+      packages: deb
 
-    steps:
-      - name: Free disk space
-        run: |
-          echo "Before cleanup:"
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
-          sudo rm -rf /usr/local/graalvm /usr/local/share/chromium /usr/local/.ghcup
-          echo "After cleanup:"
-          df -h /
-
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Nix
-        uses: cachix/install-nix-action@v31
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-
-      - name: Nix store cache
-        uses: DeterminateSystems/magic-nix-cache-action@v8
-        with:
-          use-flakehub: false
-
-      - name: Restore native deps cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            target/deb-build/deps
-            target/deb-build/onnxruntime-cpu-*
-            target/deb-build/stems-cpp
-          key: deb-native-deps-${{ hashFiles('nix/apps/build-deb.nix', 'packaging/stems-cpp/*') }}
-
-      - name: Restore Rust build cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            target/deb-build/rustup
-            target/deb-build/cargo
-            target/deb-build/target
-          key: deb-rust-${{ hashFiles('Cargo.lock') }}
-          restore-keys: deb-rust-
-
-      - name: Build .deb packages
-        run: nix run .#build-deb
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: deb
-          path: dist/deb/*.deb
-          if-no-files-found: error
-          retention-days: 5
-
-  # ===========================================================================
-  # Job 3: Build Windows packages
-  # ===========================================================================
   build-windows:
     name: Build Windows
-    needs: [create-release, test]
-    if: >-
-      !cancelled() && needs.create-release.result == 'success' &&
-      (needs.test.result == 'success' || inputs.only == 'windows')
-    runs-on: ubuntu-latest
+    needs: [create-release, images]
+    uses: ./.github/workflows/build.yml
+    with:
+      system: windows
+      packages: windows
+
+  # The programs come from Linux and nobody has seen them on Windows yet
+  start-windows:
+    name: Start on Windows
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 15
 
     steps:
-      - name: Free disk space
-        run: |
-          echo "Before cleanup:"
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
-          sudo rm -rf /usr/local/graalvm /usr/local/share/chromium /usr/local/.ghcup
-          echo "After cleanup:"
-          df -h /
-
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Nix
-        uses: cachix/install-nix-action@v31
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-
-      - name: Nix store cache
-        uses: DeterminateSystems/magic-nix-cache-action@v8
-        with:
-          use-flakehub: false
-
-      - name: Restore native deps cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            target/windows/essentia-win
-            target/windows/essentia-host
-            target/windows/essentia-src
-            target/windows/onnxruntime-cpu-*
-            target/windows/stems-cpp
-          key: win-native-deps-${{ hashFiles('nix/apps/build-windows.nix', 'packaging/stems-cpp/*') }}
-
-      - name: Restore Rust build cache
-        uses: actions/cache@v4
-        with:
-          path: target/windows/x86_64-pc-windows-gnu
-          key: win-rust-${{ hashFiles('Cargo.lock') }}
-          restore-keys: win-rust-
-
-      - name: Build Windows packages
-        run: nix run .#build-windows
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+      - name: Download packages
+        uses: actions/download-artifact@v4
         with:
           name: windows
-          path: dist/windows/*.zip
-          if-no-files-found: error
+          path: packages
+
+      - name: Start both programs
+        shell: pwsh
+        run: packaging/windows-start-test/test.ps1 packages
+
+      - name: Keep what was on the screen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-start-test
+          path: start-test
           retention-days: 5
 
   # ===========================================================================
@@ -304,7 +233,8 @@ jobs:
   # ===========================================================================
   build-models:
     name: Sync Models
-    needs: [create-release, test]
+    needs: create-release
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
 
     steps:
@@ -341,23 +271,19 @@ jobs:
           tools/separation-models/build.sh separation-models
           gh release upload models separation-models/*.gguf --clobber
 
-      - name: Install Nix
-        uses: cachix/install-nix-action@v31
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-
-      - name: Nix store cache
-        uses: DeterminateSystems/magic-nix-cache-action@v8
-        with:
-          use-flakehub: false
-
       - name: Restore model cache
         id: model-cache
         uses: actions/cache@v4
         with:
           path: models/
           key: models-${{ hashFiles('nix/apps/convert-beat-model.nix', 'nix/apps/convert-model.nix') }}
+
+      - name: Install Nix
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
 
       - name: Convert Beat This! model
         if: steps.model-cache.outputs.cache-hit != 'true'
@@ -382,24 +308,19 @@ jobs:
       # once locally to produce the LoRA-v2 tuned encoder; mesh-cue auto-installs
       # the ONNX into ~/.cache/mesh-cue/ml-models/ on first launch.
 
-      - name: Upload models to permanent release
+      # Not a version of Mesh: mesh-cue downloads its models from there
+      - name: Upload models
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "Models to upload:"
-          ls -lh models/*.onnx* 2>/dev/null || true
-
-          # Ensure the 'models' release exists
-          if ! gh release view models &>/dev/null; then
-            gh release create models \
-              --title "ML Models" \
-              --notes "Pre-built ONNX models for stem separation, beat detection, and audio classification. Downloaded automatically by mesh-cue on first use."
+          title="Internal: model files (mesh-cue downloads them itself)"
+          notes="Nothing to install here. mesh-cue downloads the models that it needs from this page on first use. The programs are in the releases named \"Mesh v…\"."
+          if gh release view models > /dev/null 2>&1; then
+            gh release edit models --title "$title" --notes "$notes" --latest=false
+          else
+            gh release create models --title "$title" --notes "$notes" --latest=false
           fi
-
-          # Upload all model files (--clobber overwrites existing)
           gh release upload models models/*.onnx* --clobber
-
-          echo "Models synced to 'models' release."
 
   # ===========================================================================
   # Job 5: Build aarch64 mesh-player and publish Nix binary cache
@@ -409,8 +330,9 @@ jobs:
   # https://datao1.github.io/Mesh/ — the Orange Pi fetches pre-built packages
   # from here instead of compiling from source.
   build-aarch64:
-    name: Build aarch64 + Cache
-    needs: [create-release, test]
+    name: Build for Orange Pi
+    needs: create-release
+    if: inputs.only != 'windows'
     runs-on: ubuntu-24.04-arm  # Native aarch64 runner (free for public repos)
 
     steps:
@@ -424,11 +346,6 @@ jobs:
             experimental-features = nix-command flakes
             extra-substituters = https://datao1.github.io/Mesh/?priority=50
             extra-trusted-public-keys = mesh-embedded:vLo1l3Abp0Uzcn21wR3oXvmZxZb1Z1rbk+ggTOIGmeQ=
-
-      - name: Nix store cache
-        uses: DeterminateSystems/magic-nix-cache-action@v8
-        with:
-          use-flakehub: false
 
       - name: Set up signing key
         run: |
@@ -450,7 +367,7 @@ jobs:
 
       - name: Create binary cache
         run: |
-          CACHE_DIR="$(pwd)/${{ env.CACHE_NAME }}"
+          CACHE_DIR="$(pwd)/mesh-cache"
           CACHE_STORE="file://${CACHE_DIR}"
           mkdir -p "${CACHE_DIR}"
 
@@ -492,14 +409,14 @@ jobs:
           sudo env -i HOME=$(mktemp -d) PATH=/nonexistent NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
             "$NIX" --extra-experimental-features "nix-command flakes" build \
             --store /tmp/device --max-jobs 0 --no-link \
-            --option substituters "https://cache.nixos.org/ file://$(pwd)/${{ env.CACHE_NAME }}" \
+            --option substituters "https://cache.nixos.org/ file://$(pwd)/mesh-cache" \
             --option trusted-public-keys "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= mesh-embedded:vLo1l3Abp0Uzcn21wR3oXvmZxZb1Z1rbk+ggTOIGmeQ=" \
             "path:/tmp/source#nixosConfigurations.mesh-embedded.config.system.build.toplevel"
           sudo rm -rf /tmp/device
 
       - name: Verify cache signatures
         run: |
-          CACHE_DIR="$(pwd)/${{ env.CACHE_NAME }}"
+          CACHE_DIR="$(pwd)/mesh-cache"
           # Extract the store path hash (base32, first component after /nix/store/)
           STORE_PATH=$(readlink ./result)
           STORE_HASH=$(basename "$STORE_PATH" | cut -d'-' -f1)
@@ -523,9 +440,53 @@ jobs:
             exit 1
           fi
 
+      - name: Hand over the cache
+        uses: actions/upload-artifact@v4
+        with:
+          name: orange-pi
+          path: mesh-cache
+          retention-days: 5
+
+      - name: Clean up signing key
+        if: always()
+        run: rm -f /tmp/cache-priv-key.pem
+
+  # ===========================================================================
+  # Job 6: Offer the version to devices, once the tests have passed
+  # ===========================================================================
+  # versions.json is what the updater on the device reads: every version whose
+  # system is in the cache, independent of whether the GitHub release is
+  # published or still a draft.
+  update-devices:
+    name: Offer to Orange Pi
+    needs: [create-release, test, build-aarch64]
+    runs-on: ubuntu-latest
+    # Two releases at once would each lose the other's files
+    concurrency:
+      group: orange-pi-cache
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout the cache's website
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: site
+
+      - name: Download the new version
+        uses: actions/download-artifact@v4
+        with:
+          name: orange-pi
+          path: mesh-cache
+
+      - name: Add it, and take out old versions
+        run: packaging/pages-cache.py site mesh-cache "${{ needs.create-release.outputs.version }}" "${{ github.sha }}"
+
       - name: Generate index.html
         run: |
-          cd ./${{ env.CACHE_NAME }}
+          cd site
           VERSION="${{ needs.create-release.outputs.version }}"
           NARINFO_COUNT=$(ls *.narinfo 2>/dev/null | wc -l)
           CACHE_SIZE=$(du -sh . | cut -f1)
@@ -607,61 +568,27 @@ jobs:
           </html>
           EOF
 
-      # versions.json is the embedded updater's source of truth: it lists every
-      # version whose aarch64 closure is in this cache, independent of whether
-      # the GitHub release is published or still a draft (drafts are invisible
-      # to the player's unauthenticated releases query — see v0.9.13-rc.9/rc.11
-      # OTA incident). Field names mirror the GitHub releases API so the player
-      # can parse both with one shape.
-      - name: Update versions manifest
-        run: |
-          cd ./${{ env.CACHE_NAME }}
-          VERSION="${{ needs.create-release.outputs.version }}"
-          case "$VERSION" in
-            *-*) PRERELEASE=true ;;
-            *)   PRERELEASE=false ;;
-          esac
-
-          # Start from the manifest already on gh-pages so history accumulates
-          curl -fsSL "https://datao1.github.io/Mesh/versions.json" -o versions.json \
-            || echo '{"versions":[]}' > versions.json
-
-          jq --arg v "$VERSION" \
-             --arg sha "${{ github.sha }}" \
-             --argjson pre "$PRERELEASE" \
-             --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-             '.versions = ([{tag_name: $v, prerelease: $pre, commit: $sha, published_at: $date}]
-                           + ((.versions // []) | map(select(.tag_name != $v))))' \
-             versions.json > versions.json.tmp && mv versions.json.tmp versions.json
-
-          echo "Manifest:"
-          cat versions.json
-
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./${{ env.CACHE_NAME }}
-          keep_files: true
+          publish_dir: ./site
           commit_message: "cache: ${{ needs.create-release.outputs.version }} aarch64-linux"
 
-      - name: Clean up signing key
-        if: always()
-        run: rm -f /tmp/cache-priv-key.pem
-
   # ===========================================================================
-  # Job 6: Collect artifacts and publish release
+  # Job 7: Collect artifacts and publish release
   # ===========================================================================
   publish-release:
     name: Publish Release
-    needs: [create-release, build-deb, build-windows, build-models, build-aarch64]
+    needs: [create-release, test, build-deb, build-windows, start-windows, build-models, update-devices]
     runs-on: ubuntu-latest
     if: always() && needs.create-release.result == 'success'
 
     steps:
-      - name: Download all artifacts
+      - name: Download the packages
         uses: actions/download-artifact@v4
         with:
+          pattern: '{deb,windows}'
           path: artifacts/
           merge-multiple: true
 
@@ -695,7 +622,9 @@ jobs:
 
           DEB_OK="${{ needs.build-deb.result }}"
           WIN_OK="${{ needs.build-windows.result }}"
-          AARCH64_OK="${{ needs.build-aarch64.result }}"
+          AARCH64_OK="${{ needs.update-devices.result }}"
+          START_OK="${{ needs.start-windows.result }}"
+          TEST_OK="${{ needs.test.result }}"
           # mesh-cue downloads its separation models on first use
           MODELS_OK=success
           MODELS=$(gh release view models --json assets --jq '.assets[].name' --repo "${{ github.repository }}")
@@ -703,11 +632,10 @@ jobs:
             grep -qxF "$name" <<< "$MODELS" || MODELS_OK=missing
           done
 
-          # All platform builds and the models gate publishing. Embedded devices
-          # are NOT blocked by a draft: the updater reads versions.json from the
-          # gh-pages cache, which build-aarch64 updates regardless of this gate.
           if [ "${{ inputs.only }}" = "windows" ]; then
-            # The other builds come from an earlier run: check what it left
+            # The other builds come from an earlier run: check what it left.
+            # Devices only get tested versions.
+            TEST_OK=success
             ASSETS=$(gh release view "$VERSION" --json assets --jq '.assets[].name' --repo "${{ github.repository }}")
             has() { grep -q "$1" <<< "$ASSETS" && echo success || echo missing; }
             DEB_OK=$(has '^mesh-cue_.*\.deb$')
@@ -716,16 +644,22 @@ jobs:
               | jq -r --arg v "$VERSION" 'if any(.versions[]; .tag_name == $v) then "success" else "missing" end')
           fi
 
-          if [ "$DEB_OK" = "success" ] && [ "$WIN_OK" = "success" ] && [ "$AARCH64_OK" = "success" ] && [ "$MODELS_OK" = "success" ]; then
-            echo "All app builds succeeded — publishing release"
-            gh release edit "$VERSION" --draft=false --repo "${{ github.repository }}"
+          if [ "$DEB_OK" = "success" ] && [ "$WIN_OK" = "success" ] && [ "$AARCH64_OK" = "success" ] && [ "$MODELS_OK" = "success" ] \
+              && [ "$TEST_OK" = "success" ] && [ "$START_OK" = "success" ]; then
+            echo "Everything succeeded — publishing release"
+            # "Latest" on GitHub's page is for finished versions
+            LATEST=true
+            [[ "$VERSION" == *-* ]] && LATEST=false
+            gh release edit "$VERSION" --draft=false --latest=$LATEST --repo "${{ github.repository }}"
             echo "PUBLISHED=yes" >> "$GITHUB_ENV"
           else
-            echo "::warning::Some builds failed — leaving release as draft"
-            echo "  build-deb:      $DEB_OK"
-            echo "  build-windows:  $WIN_OK"
-            echo "  build-aarch64:  $AARCH64_OK"
-            echo "  models:         $MODELS_OK"
+            echo "::warning::Something failed — leaving release as draft"
+            echo "  tests:             $TEST_OK"
+            echo "  build-deb:         $DEB_OK"
+            echo "  build-windows:     $WIN_OK"
+            echo "  start on Windows:  $START_OK"
+            echo "  Orange Pi:         $AARCH64_OK"
+            echo "  models:            $MODELS_OK"
           fi
 
       - name: Summary
@@ -737,14 +671,16 @@ jobs:
           echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
           echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
           echo "| Create Release | ${{ needs.create-release.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Tests | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Build .deb | ${{ needs.build-deb.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Build Windows | ${{ needs.build-windows.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Build aarch64 + Cache | ${{ needs.build-aarch64.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Start on Windows | ${{ needs.start-windows.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Orange Pi | ${{ needs.update-devices.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Sync Models | ${{ needs.build-models.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
 
           if [ "$PUBLISHED" = "yes" ]; then
             echo "**Release published.**" >> $GITHUB_STEP_SUMMARY
           else
-            echo "**Release left as draft** — some builds failed." >> $GITHUB_STEP_SUMMARY
+            echo "**Release left as draft** — something failed." >> $GITHUB_STEP_SUMMARY
           fi
