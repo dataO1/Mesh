@@ -74,11 +74,11 @@ let
     # GUI (iced dependencies)
     wayland
     libxkbcommon
-    xorg.libX11
-    xorg.libXcursor
-    xorg.libXrandr
-    xorg.libXi
-    xorg.libxcb
+    libx11
+    libxcursor
+    libxrandr
+    libxi
+    libxcb
     vulkan-loader
     libGL
 
@@ -98,8 +98,8 @@ let
   buildOnlyInputs = with pkgs; [
     glibc.dev    # Headers for cc-rs crates
     # X11 development files
-    xorg.libX11.dev
-    xorg.libxcb.dev
+    libx11.dev
+    libxcb.dev
     # HID device support (hidapi needs libudev.h and libudev.pc)
     systemdLibs.dev
     pkg-config
@@ -130,9 +130,17 @@ let
     zlib
   ];
 
+  # Clang library that reads C headers for bindgen. libpd-sys has an older
+  # bindgen, which cannot read unions with Clang 22 and newer.
+  bindgenClang = pkgs.llvmPackages_21.libclang;
+  bindgenEnv = {
+    LIBCLANG_PATH = "${bindgenClang.lib}/lib";
+    BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.glibc.dev}/include -isystem ${bindgenClang.lib}/lib/clang/${pkgs.lib.versions.major bindgenClang.version}/include";
+  };
+
   # Stem separation engine for mesh-cue
   stemsCpp = import ./packages/stems-cpp.nix { inherit pkgs; };
 
 in {
-  inherit essentia stemsCpp runtimeInputs buildOnlyInputs buildInputs libraryPath essentiaDeps;
+  inherit essentia stemsCpp bindgenEnv runtimeInputs buildOnlyInputs buildInputs libraryPath essentiaDeps;
 }

@@ -46,7 +46,6 @@ pkgs.mkShell {
     # C/C++ build tools (bindgen, essentia, libpd)
     cmake
     clang
-    llvmPackages.libclang
     gcc.cc
     gnumake
     autoconf
@@ -118,7 +117,7 @@ pkgs.mkShell {
     export CXX="${pkgs.clang}/bin/clang++"
 
     # Clang/LLVM for bindgen (only for Rust FFI generation)
-    export LIBCLANG_PATH="${pkgs.llvmPackages.libclang.lib}/lib"
+    export LIBCLANG_PATH="${common.bindgenEnv.LIBCLANG_PATH}"
 
     # Clang needs to know where headers and libs are in nix
     # Use -idirafter for glibc so it comes AFTER C++ headers (for #include_next)
@@ -127,7 +126,7 @@ pkgs.mkShell {
     export LDFLAGS="-L${pkgs.glibc}/lib -L${pkgs.gcc.cc.lib}/lib"
 
     # Bindgen needs to know where C headers are (glibc + clang builtins)
-    export BINDGEN_EXTRA_CLANG_ARGS="-isystem ${pkgs.glibc.dev}/include -isystem ${clangInclude}"
+    export BINDGEN_EXTRA_CLANG_ARGS="${common.bindgenEnv.BINDGEN_EXTRA_CLANG_ARGS}"
 
     # JACK settings
     export JACK_NO_AUDIO_RESERVATION=1
@@ -167,9 +166,9 @@ pkgs.mkShell {
 
     # Commented out: libtorch for nn~ Pure Data external (nix run .#build-nn-tilde)
     # nn~ is not built by CI — uncomment if you need to build it locally
-    # export LIBTORCH="${pkgs.libtorch-bin}"
-    # export LIBTORCH_LIB="${pkgs.libtorch-bin}/lib"
-    # export LIBTORCH_INCLUDE="${pkgs.libtorch-bin}/include"
+    # export LIBTORCH="''${pkgs.libtorch-bin}"
+    # export LIBTORCH_LIB="''${pkgs.libtorch-bin}/lib"
+    # export LIBTORCH_INCLUDE="''${pkgs.libtorch-bin}/include"
     # export PD_EXTERNALS="./effects/pd/externals"
 
     # Essentia library (built from source for mesh-cue)

@@ -70,15 +70,13 @@ in rustPlatform.buildRustPackage {
     pkg-config
     cmake
     clang
-    llvmPackages.libclang
     gnumake
   ];
 
   buildInputs = meshBuildInputs;
 
   # Build environment
-  LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
-  BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.glibc.dev}/include -isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/${pkgs.lib.versions.major pkgs.llvmPackages.libclang.version}/include";
+  inherit (common.bindgenEnv) LIBCLANG_PATH BINDGEN_EXTRA_CLANG_ARGS;
   PKG_CONFIG_PATH = "${common.essentia}/lib/pkgconfig";
   USE_TENSORFLOW = "0";
   # Where mesh-cue finds its separation engine, built into the program
