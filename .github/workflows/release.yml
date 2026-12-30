@@ -317,7 +317,9 @@ jobs:
           title="Internal: model files (mesh-cue downloads them itself)"
           notes="Nothing to install here. mesh-cue downloads the models that it needs from this page on first use. The programs are in the releases named \"Mesh v…\"."
           if gh release view models > /dev/null 2>&1; then
-            gh release edit models --title "$title" --notes "$notes" --latest=false
+            # Only the name: no reason to stop when GitHub has a bad moment
+            gh release edit models --title "$title" --notes "$notes" --latest=false \
+              || echo "::warning::The models page keeps its old name"
           else
             gh release create models --title "$title" --notes "$notes" --latest=false
           fi
@@ -588,11 +590,13 @@ jobs:
           EOF
 
       - name: Deploy to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./site
-          commit_message: "cache: ${{ needs.create-release.outputs.version }} aarch64-linux"
+        run: |
+          cd site
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -q -m "cache: ${{ needs.create-release.outputs.version }} aarch64-linux"
+          git push origin HEAD:gh-pages
 
   # ===========================================================================
   # Job 7: Collect artifacts and publish release
