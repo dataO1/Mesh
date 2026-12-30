@@ -79,6 +79,19 @@ jobs:
           fi
           echo "Version check passed."
 
+      # A version that devices may already have must not change afterwards
+      - name: Check that the version is not taken
+        if: inputs.only != 'windows'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.version.outputs.version }}"
+          TAGGED=$(gh api "repos/${{ github.repository }}/commits/$TAG" --jq .sha 2>/dev/null || true)
+          if [[ "$TAGGED" =~ ^[0-9a-f]{40}$ ]] && [ "$TAGGED" != "${{ github.sha }}" ]; then
+            echo "::error::$TAG is already the version of commit ${TAGGED:0:7}. Raise the version in Cargo.toml."
+            exit 1
+          fi
+
       - name: Extract changelog for this version
         id: changelog
         run: |
@@ -504,6 +517,22 @@ jobs:
 
       - name: Add it, and take out old versions
         run: packaging/pages-cache.py site mesh-cache "${{ needs.create-release.outputs.version }}" "${{ github.sha }}"
+
+      # Devices fetch the version by its tag. Without this, GitHub would make the
+      # tag only when the release is published, after the Linux and Windows
+      # builds, and put it on whatever is newest on main by then.
+      - name: Tag the commit that was built
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ needs.create-release.outputs.version }}"
+          TAGGED=$(gh api "repos/${{ github.repository }}/commits/$TAG" --jq .sha 2>/dev/null || true)
+          if ! [[ "$TAGGED" =~ ^[0-9a-f]{40}$ ]]; then
+            gh api "repos/${{ github.repository }}/git/refs" -f "ref=refs/tags/$TAG" -f "sha=${{ github.sha }}" --silent
+          elif [ "$TAGGED" != "${{ github.sha }}" ]; then
+            echo "::error::$TAG is on commit ${TAGGED:0:7}, not on ${{ github.sha }}"
+            exit 1
+          fi
 
       - name: Generate index.html
         run: |
