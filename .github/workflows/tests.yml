@@ -10,9 +10,17 @@ on:
 
 permissions:
   contents: read
+  packages: write
+
+concurrency:
+  # A newer push to a branch replaces the older one's tests
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   # Engine, player, MIDI and widgets
@@ -35,27 +43,23 @@ jobs:
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-icccm4-dev \
             libxcb-ewmh-dev libxcb-keysyms1-dev libxcb-cursor-dev libxcb-randr0-dev
 
-      # [patch.crates-io] in Cargo.toml needs these, see nix/devshell.nix
       - name: Prepare patched crates
-        run: |
-          mkdir -p patches
-          for crate in libpd-sys:0.3.4 libpd-rs:0.2.0; do
-            name=${crate%:*} version=${crate#*:}
-            curl -sfL --retry 5 --retry-all-errors "https://static.crates.io/crates/$name/$name-$version.crate" | tar xz -C patches
-            mv "patches/$name-$version" "patches/$name"
-          done
-          sed -i 's/const PD_FLOATSIZE: &str = "64"/const PD_FLOATSIZE: \&str = "32"/' patches/libpd-sys/build.rs
-          sed -i 's/\*const i8/\*const os::raw::c_char/g' patches/libpd-rs/src/functions/receive.rs
+        run: packaging/patched-crates.sh
+
+      - name: Name of the build cache
+        id: cache
+        run: echo "key=tests-player-$(packaging/dependencies-hash.sh)" >> "$GITHUB_OUTPUT"
 
       - name: Restore build cache
-        uses: actions/cache@v4
+        id: restore
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: tests-${{ hashFiles('Cargo.lock') }}
-          restore-keys: tests-
+          key: ${{ steps.cache.outputs.key }}
+          restore-keys: tests-player-
 
       - name: Test engine
         run: cargo test -p mesh-core -p mesh-files --no-default-features --lib
@@ -66,53 +70,72 @@ jobs:
       - name: Check the embedded build's code
         run: cargo check -p mesh-player --no-default-features --features embedded-rt,jack-backend
 
-  # Import, analysis and separation. Tests that need models or a GPU are
-  # ignored by default.
-  cue:
-    name: Mesh-cue
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
+      # Only main's caches can be read everywhere, others would push them out
+      - name: Trim build cache
+        if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+        run: packaging/trim-cache.sh target ~/.cargo
 
-    steps:
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
-
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Nix
-        uses: cachix/install-nix-action@v31
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-
-      - name: Nix store cache
-        uses: DeterminateSystems/magic-nix-cache-action@v8
-        with:
-          use-flakehub: false
-
-      # Only the downloads. The build folder must not be kept: CMake writes the
-      # temporary path of this run's Nix shell into it, so the next run fails.
-      - name: Restore downloaded crates
-        uses: actions/cache@v4
+      - name: Save build cache
+        if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: tests-cue-crates-${{ hashFiles('Cargo.lock') }}
-          restore-keys: tests-cue-crates-
+            target
+          key: ${{ steps.cache.outputs.key }}
+
+  images:
+    name: Images
+    uses: ./.github/workflows/images.yml
+
+  # Import, analysis and separation, with the same libraries as in the Linux
+  # package. Tests that need models or a GPU are ignored by default.
+  cue:
+    name: Mesh-cue
+    needs: images
+    if: ${{ !cancelled() && needs.images.result != 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+
+      - name: Name of the build cache
+        id: cache
+        run: |
+          image=$(packaging/container.sh linux --name)
+          echo "key=tests-cue-${image##*:}-$(packaging/dependencies-hash.sh)" >> "$GITHUB_OUTPUT"
+          echo "older=tests-cue-${image##*:}-" >> "$GITHUB_OUTPUT"
+
+      - name: Restore build cache
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/linux-build/cargo
+            target/linux-build/target
+          key: ${{ steps.cache.outputs.key }}
+          restore-keys: ${{ steps.cache.outputs.older }}
 
       - name: Test mesh-cue
-        run: nix develop -c cargo test -p mesh-cue
-
-      # GitHub's machines have no graphics card. Mesa's software Vulkan device
-      # runs the same shaders, only slower.
-      - name: Test separation on a Vulkan device
         run: |
-          mesa=$(nix build --no-link --print-out-paths --inputs-from . 'nixpkgs#mesa^out')
-          export VK_DRIVER_FILES=$(ls "$mesa"/share/vulkan/icd.d/lvp_icd.*.json)
-          export GGML_VK_VISIBLE_DEVICES=0 MESH_TEST_GPU=1
-          # Mesa's software device calculates wrong with matrix instructions,
-          # which it has since 26.3. The app's own check notices it.
-          export GGML_VK_DISABLE_COOPMAT=1
-          nix develop -c cargo test -p mesh-cue --lib separation::engine -- --nocapture
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          packaging/container.sh linux packaging/test-cue.sh
+
+      - name: Trim build cache
+        if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+        run: packaging/trim-cache.sh target/linux-build/target target/linux-build/cargo
+
+      - name: Save build cache
+        if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/linux-build/cargo
+            target/linux-build/target
+          key: ${{ steps.cache.outputs.key }}

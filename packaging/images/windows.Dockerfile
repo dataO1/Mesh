@@ -13,10 +13,10 @@ RUN nix --extra-experimental-features 'nix-command flakes' build -o /glslc \
       'github:NixOS/nixpkgs/0a961f2ba865a8881a7689536f72d7a37a9b0c9b#vulkan-headers' \
       'github:NixOS/nixpkgs/0a961f2ba865a8881a7689536f72d7a37a9b0c9b#spirv-headers' && \
     mkdir -p /out/nix/store /out/opt && \
-    cp -a $(nix-store -qR /glslc*) /out/nix/store/ && \
+    cp -a $(nix-store -qR /glslc* /headers /headers-1 | sort -u) /out/nix/store/ && \
     ln -s "$(readlink -f /glslc*)/bin/glslc" /out/opt/glslc && \
-    cp -rL /headers /out/opt/vulkan-headers && \
-    cp -rL /headers-1 /out/opt/spirv-headers
+    ln -s "$(readlink -f /headers)" /out/opt/vulkan-headers && \
+    ln -s "$(readlink -f /headers-1)" /out/opt/spirv-headers
 
 FROM docker.io/library/debian:bookworm AS base
 ENV DEBIAN_FRONTEND=noninteractive

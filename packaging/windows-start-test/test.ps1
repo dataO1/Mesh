@@ -39,12 +39,14 @@ function Test-Start($program, $case) {
     }
     if (-not $process.HasExited) { Start-Sleep 15 }
     $process.Refresh()
+    $responding = $process.Responding
     Save-Screen (Join-Path $out "$name.png")
 
     $problem = $null
     if ($process.HasExited) { $problem = "ended by itself with code $($process.ExitCode)" }
     # The window that reports an error is called "Mesh Cue" or "Mesh Player"
     elseif ($process.MainWindowTitle -ne 'Mesh') { $problem = "shows the window '$($process.MainWindowTitle)' instead of 'Mesh'" }
+    elseif (-not $responding) { $problem = 'does not respond' }
     elseif (Select-String -Path $log -Pattern 'panicked at' -Quiet) { $problem = 'has an error in its log' }
     elseif ($case -eq 'old-database' -and -not (Select-String -Path $log -Pattern 'Opening database' -Quiet)) { $problem = 'did not open the database' }
 

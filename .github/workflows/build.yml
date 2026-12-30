@@ -1,0 +1,83 @@
+name: Build packages
+
+# Linux (.deb) or Windows (.zip) packages, in the image from images.yml
+
+on:
+  workflow_call:
+    inputs:
+      system:
+        description: linux or windows
+        type: string
+        required: true
+      packages:
+        description: Folder in dist/, also the artifact's name
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          df -h /
+
+      - name: Name of the build cache
+        id: cache
+        run: |
+          image=$(packaging/container.sh ${{ inputs.system }} --name)
+          echo "older=release-${{ inputs.system }}-${image##*:}-" >> "$GITHUB_OUTPUT"
+          echo "key=release-${{ inputs.system }}-${image##*:}-$(packaging/dependencies-hash.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore build cache
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/${{ inputs.system }}-build/cargo
+            target/${{ inputs.system }}-build/target
+          key: ${{ steps.cache.outputs.key }}
+          restore-keys: ${{ steps.cache.outputs.older }}
+
+      - name: Build packages
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          packaging/container.sh ${{ inputs.system }} packaging/build-${{ inputs.system }}.sh
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.packages }}
+          path: |
+            dist/${{ inputs.packages }}/*.deb
+            dist/${{ inputs.packages }}/*.zip
+          if-no-files-found: error
+          retention-days: 5
+
+      # Only main's caches can be read everywhere, others would push them out
+      - name: Trim build cache
+        if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+        run: packaging/trim-cache.sh target/${{ inputs.system }}-build/target target/${{ inputs.system }}-build/cargo
+
+      - name: Save build cache
+        if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/${{ inputs.system }}-build/cargo
+            target/${{ inputs.system }}-build/target
+          key: ${{ steps.cache.outputs.key }}
