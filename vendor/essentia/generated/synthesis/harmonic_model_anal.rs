@@ -1,0 +1,222 @@
+/// This algorithm computes the harmonic model analysis.
+///
+/// This algorithm uses SineModelAnal and keeps only the harmonic partials. It
+/// receives an external pitch value as input. You can use PitchYinFft algorithm to
+/// compute the pitch per frame.
+///
+/// References:
+///   https://github.com/MTG/sms-tools
+///   http://mtg.upf.edu/technologies/sms
+#[allow(dead_code)]
+pub struct HarmonicModelAnal<'a, State = crate::Initialized> {
+    algorithm: crate::algorithm::dynamic::Algorithm<'a, State>,
+}
+impl<'a> HarmonicModelAnal<'a, crate::Initialized> {
+    /// Sets the `harmDevSlope` parameter.
+    ///
+    /// slope increase of minimum frequency deviation
+    pub fn harm_dev_slope(
+        mut self,
+        value: impl crate::data::TryIntoDataContainer<crate::phantom::Float>,
+    ) -> Result<Self, crate::algorithm::ParameterError> {
+        self.algorithm.set_parameter("harmDevSlope", value)?;
+        Ok(self)
+    }
+    /// Sets the `hopSize` parameter.
+    ///
+    /// the hop size between frames
+    pub fn hop_size(
+        mut self,
+        value: impl crate::data::TryIntoDataContainer<crate::phantom::Int>,
+    ) -> Result<Self, crate::algorithm::ParameterError> {
+        self.algorithm.set_parameter("hopSize", value)?;
+        Ok(self)
+    }
+    /// Sets the `maxFrequency` parameter.
+    ///
+    /// the maximum frequency of the F0 [Hz]
+    pub fn max_frequency(
+        mut self,
+        value: impl crate::data::TryIntoDataContainer<crate::phantom::Float>,
+    ) -> Result<Self, crate::algorithm::ParameterError> {
+        self.algorithm.set_parameter("maxFrequency", value)?;
+        Ok(self)
+    }
+    /// Sets the `maxnSines` parameter.
+    ///
+    /// maximum number of sines per frame
+    pub fn maxn_sines(
+        mut self,
+        value: impl crate::data::TryIntoDataContainer<crate::phantom::Int>,
+    ) -> Result<Self, crate::algorithm::ParameterError> {
+        self.algorithm.set_parameter("maxnSines", value)?;
+        Ok(self)
+    }
+    /// Sets the `orderBy` parameter.
+    ///
+    /// the ordering type of the outputted peaks (ascending by frequency or descending
+    /// by magnitude)
+    pub fn order_by(
+        mut self,
+        value: impl crate::data::TryIntoDataContainer<crate::phantom::String>,
+    ) -> Result<Self, crate::algorithm::ParameterError> {
+        self.algorithm.set_parameter("orderBy", value)?;
+        Ok(self)
+    }
+    /// Sets the `magnitudeThreshold` parameter.
+    ///
+    /// peaks below this given threshold are not outputted
+    pub fn magnitude_threshold(
+        mut self,
+        value: impl crate::data::TryIntoDataContainer<crate::phantom::Float>,
+    ) -> Result<Self, crate::algorithm::ParameterError> {
+        self.algorithm.set_parameter("magnitudeThreshold", value)?;
+        Ok(self)
+    }
+    /// Sets the `freqDevOffset` parameter.
+    ///
+    /// minimum frequency deviation at 0Hz
+    pub fn freq_dev_offset(
+        mut self,
+        value: impl crate::data::TryIntoDataContainer<crate::phantom::Float>,
+    ) -> Result<Self, crate::algorithm::ParameterError> {
+        self.algorithm.set_parameter("freqDevOffset", value)?;
+        Ok(self)
+    }
+    /// Sets the `freqDevSlope` parameter.
+    ///
+    /// slope increase of minimum frequency deviation
+    pub fn freq_dev_slope(
+        mut self,
+        value: impl crate::data::TryIntoDataContainer<crate::phantom::Float>,
+    ) -> Result<Self, crate::algorithm::ParameterError> {
+        self.algorithm.set_parameter("freqDevSlope", value)?;
+        Ok(self)
+    }
+    /// Sets the `maxPeaks` parameter.
+    ///
+    /// the maximum number of returned peaks
+    pub fn max_peaks(
+        mut self,
+        value: impl crate::data::TryIntoDataContainer<crate::phantom::Int>,
+    ) -> Result<Self, crate::algorithm::ParameterError> {
+        self.algorithm.set_parameter("maxPeaks", value)?;
+        Ok(self)
+    }
+    /// Sets the `sampleRate` parameter.
+    ///
+    /// the sampling rate of the audio signal [Hz]
+    pub fn sample_rate(
+        mut self,
+        value: impl crate::data::TryIntoDataContainer<crate::phantom::Float>,
+    ) -> Result<Self, crate::algorithm::ParameterError> {
+        self.algorithm.set_parameter("sampleRate", value)?;
+        Ok(self)
+    }
+    /// Sets the `minFrequency` parameter.
+    ///
+    /// the minimum frequency of the F0 [Hz]
+    pub fn min_frequency(
+        mut self,
+        value: impl crate::data::TryIntoDataContainer<crate::phantom::Float>,
+    ) -> Result<Self, crate::algorithm::ParameterError> {
+        self.algorithm.set_parameter("minFrequency", value)?;
+        Ok(self)
+    }
+    /// Sets the `nHarmonics` parameter.
+    ///
+    /// maximum number of harmonics per frame
+    pub fn n_harmonics(
+        mut self,
+        value: impl crate::data::TryIntoDataContainer<crate::phantom::Int>,
+    ) -> Result<Self, crate::algorithm::ParameterError> {
+        self.algorithm.set_parameter("nHarmonics", value)?;
+        Ok(self)
+    }
+    /// Configure the algorithm with the set parameters
+    ///
+    /// Returns a configured algorithm ready for computation.
+    pub fn configure(
+        self,
+    ) -> Result<
+        HarmonicModelAnal<'a, crate::Configured>,
+        crate::algorithm::ConfigurationError,
+    > {
+        Ok(HarmonicModelAnal {
+            algorithm: self.algorithm.configure()?,
+        })
+    }
+}
+impl<'a> HarmonicModelAnal<'a, crate::Configured> {
+    /// Computes the algorithm with the given inputs.
+    ///
+    /// # Inputs
+    /// * `fft`: the input fft
+    /// * `pitch`: external pitch input [Hz].
+    pub fn compute(
+        &mut self,
+        fft: impl crate::data::TryIntoDataContainer<crate::phantom::VectorComplex>,
+        pitch: impl crate::data::TryIntoDataContainer<crate::phantom::Float>,
+    ) -> Result<HarmonicModelAnalResult<'a, '_>, crate::algorithm::ComputeError> {
+        self.algorithm.set_input("fft", fft)?;
+        self.algorithm.set_input("pitch", pitch)?;
+        Ok(HarmonicModelAnalResult {
+            compute_result: self.algorithm.compute()?,
+        })
+    }
+}
+impl<'a> crate::algorithm::CreateAlgorithm<'a>
+for HarmonicModelAnal<'a, crate::Initialized> {
+    type Output = HarmonicModelAnal<'a, crate::Initialized>;
+    fn create(essentia: &'a crate::Essentia) -> Self::Output {
+        let algorithm = essentia
+            .create_from_name("HarmonicModelAnal")
+            .expect("Algorithm should be available");
+        Self::Output { algorithm }
+    }
+}
+#[allow(dead_code)]
+pub struct HarmonicModelAnalResult<'algorithm, 'result> {
+    compute_result: crate::algorithm::dynamic::ComputeResult<'algorithm, 'result>,
+}
+impl<'algorithm, 'result> HarmonicModelAnalResult<'algorithm, 'result> {
+    /// Get the `frequencies` output from the computation result.
+    ///
+    /// # Description
+    ///
+    /// the frequencies of the sinusoidal peaks [Hz]
+    pub fn frequencies(
+        &self,
+    ) -> Result<
+        crate::DataContainer<'result, crate::phantom::VectorFloat>,
+        crate::algorithm::OutputError,
+    > {
+        Ok(self.compute_result.output("frequencies")?)
+    }
+    /// Get the `phases` output from the computation result.
+    ///
+    /// # Description
+    ///
+    /// the phases of the sinusoidal peaks
+    pub fn phases(
+        &self,
+    ) -> Result<
+        crate::DataContainer<'result, crate::phantom::VectorFloat>,
+        crate::algorithm::OutputError,
+    > {
+        Ok(self.compute_result.output("phases")?)
+    }
+    /// Get the `magnitudes` output from the computation result.
+    ///
+    /// # Description
+    ///
+    /// the magnitudes of the sinusoidal peaks
+    pub fn magnitudes(
+        &self,
+    ) -> Result<
+        crate::DataContainer<'result, crate::phantom::VectorFloat>,
+        crate::algorithm::OutputError,
+    > {
+        Ok(self.compute_result.output("magnitudes")?)
+    }
+}

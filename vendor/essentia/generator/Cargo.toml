@@ -1,0 +1,11 @@
+# Writes ../generated, see ../generate.sh
+[package]
+name = "essentia-generator"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+essentia-codegen = "=0.1.5"
+
+[workspace]

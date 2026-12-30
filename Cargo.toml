@@ -9,6 +9,7 @@ members = [
     "crates/mesh-player",
     "crates/mesh-cue",
 ]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.9.13-rc.21"
@@ -64,3 +65,5 @@ codegen-units = 1      # Better optimization, slower compile
 libpd-sys = { path = "patches/libpd-sys" }
 # Fix c_char signedness on aarch64: libpd-rs hardcodes *const i8 but c_char is u8 on ARM
 libpd-rs = { path = "patches/libpd-rs" }
+# With the code for the algorithms in the repository, see vendor/essentia/Cargo.toml
+essentia = { path = "vendor/essentia" }

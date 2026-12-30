@@ -1,0 +1,24 @@
+# The crate essentia 0.1.5 with one change: the code for Essentia's algorithms
+# is in `generated` and not written during every build. For that, the original
+# has to run Essentia on the computer that builds, so a Windows build on Linux
+# needed a second Essentia just for this.
+#
+# When Essentia's version changes (nix/common.nix, packaging/images), run
+# generate.sh.
+[package]
+name = "essentia"
+version = "0.1.5"
+authors = ["Tim-Luca Lagmöller <mail@lagmoellertim.de>"]
+edition = "2024"
+license = "MIT"
+description = "Idiomatic Rust wrapper for the Essentia audio analysis library"
+repository = "https://github.com/lagmoellertim/essentia-rs"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+cxx = "1.0.160"
+essentia-core = "=0.1.5"
+thiserror = "2.0.12"
