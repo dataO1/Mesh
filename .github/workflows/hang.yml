@@ -1,0 +1,13 @@
+name: Windows hang (temporary)
+on: { push: { branches: [windows-check] } }
+permissions: { contents: read, actions: read }
+jobs:
+  start-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: packages, run-id: 52834518239, github-token: "${{ github.token }}" }
+      - shell: pwsh
+        run: packaging/windows-start-test/test.ps1 packages
