@@ -95,9 +95,8 @@ Mesh prioritizes **depth of stem control and audio intelligence** over breadth o
 
 | Package | Platform | Description |
 |---------|----------|-------------|
-| `mesh-cue_amd64.deb` | Linux (Ubuntu 22.04+) | Full suite with stem separation (CPU) |
-| `mesh-cue-cuda_amd64.deb` | Linux (Ubuntu 22.04+) | Full suite with NVIDIA CUDA GPU acceleration |
-| `mesh-cue_win.zip` | Windows 10/11 | Full suite with DirectML GPU acceleration |
+| `mesh-cue_amd64.deb` | Linux (Ubuntu 22.04+) | Full suite with stem separation |
+| `mesh-cue_win.zip` | Windows 10/11 | Full suite with stem separation |
 | `mesh-player_amd64.deb` | Linux (Ubuntu 22.04+) | Lightweight performance player |
 | `mesh-player_win.zip` | Windows 10/11 | Lightweight performance player |
 
@@ -106,21 +105,22 @@ Download from [GitHub Releases](https://github.com/dataO1/Mesh/releases).
 ### Linux
 
 ```bash
-# Full suite (CPU stem separation)
+# Full suite
 sudo dpkg -i mesh-cue_amd64.deb
-
-# Or with NVIDIA GPU acceleration
-sudo dpkg -i mesh-cue-cuda_amd64.deb
 
 # Performance player only
 sudo dpkg -i mesh-player_amd64.deb
 ```
 
-**Requirements:** PipeWire or JACK audio server. For CUDA: NVIDIA driver 525+ with CUDA 12.
+**Requirements:** PipeWire or JACK audio server.
 
 ### Windows
 
-Extract the ZIP and run `mesh-cue.exe` or `mesh-player.exe`. A DirectX 12 capable GPU is recommended for faster stem separation but not required — it falls back to CPU automatically.
+Extract the ZIP and run `mesh-cue.exe` or `mesh-player.exe`.
+
+### Graphics cards
+
+Stem separation uses AMD, NVIDIA and Intel graphics cards on both systems. It needs a normal, current driver with Vulkan 1.2 or newer and nothing else, no CUDA. Without a graphics card, Normal quality runs on the processor. High quality needs a card with about 4 GB of free memory.
 
 ---
 
@@ -180,7 +180,7 @@ Launch **mesh-player**, browse your collection, and load tracks onto the 4 decks
 
 <br>
 
-- **AI stem separation** — Import regular audio files and automatically separate into Vocals, Drums, Bass, and Other with Normal (Demucs, any computer, 1-5 processing shifts) or High quality (BS-Roformer SW, GPU only). GPU acceleration via CUDA (Linux) or DirectML (Windows)
+- **AI stem separation** — Import regular audio files and automatically separate into Vocals, Drums, Bass, and Other with Normal (Demucs, any computer, 1-5 processing shifts) or High quality (BS-Roformer SW, GPU only). Runs on AMD, NVIDIA and Intel graphics cards
 - **BPM detection** — Two backends: Simple (Essentia RhythmExtractor) for speed, or Advanced ([Beat This!](https://github.com/CPJKU/beat_this) ONNX model) for accuracy. Advanced mode includes downbeat detection and eliminates half-tempo errors on DnB and fast tempos
 - **Key detection** — Automatic musical key identification via Essentia
 - **Beat grid editing** — Nudge grid in ~2.5ms increments, align to playhead position, adjust BPM. Grid updates instantly on the waveform
@@ -410,13 +410,14 @@ Mesh is not accepting code contributions at this time. If you find a bug or have
 
 AGPL-3.0 — see [LICENSE](LICENSE).
 
-Uses [Essentia](https://essentia.upf.edu/) (AGPL-3.0) for audio analysis and [Demucs](https://github.com/facebookresearch/demucs) (MIT) for stem separation. The High quality separation model (BS-Roformer SW, `bs_roformer_sw_6stem_13s_fp16.onnx`) comes from the [DotCharter](https://github.com/SomeeName/DotCharter) releases. Its trainer is unknown and its weights have no stated licence. No DotCharter code is used. Genre and mood classification models from the [Essentia model hub](https://essentia.upf.edu/models.html) (CC BY-NC-SA 4.0). Beat detection model from [Beat This!](https://github.com/CPJKU/beat_this) (MIT).
+Uses [Essentia](https://essentia.upf.edu/) (AGPL-3.0) for audio analysis and [Demucs](https://github.com/facebookresearch/demucs) (MIT) for stem separation. The High quality separation model (BS-Roformer SW) comes from the [DotCharter](https://github.com/SomeeName/DotCharter) releases. Its trainer is unknown and its weights have no stated licence. No DotCharter code is used. Separation runs on [stems.cpp](https://github.com/betweentwomidnights/stems.cpp) and [ggml](https://github.com/ggml-org/ggml) (both MIT). Genre and mood classification models from the [Essentia model hub](https://essentia.upf.edu/models.html) (CC BY-NC-SA 4.0). Beat detection model from [Beat This!](https://github.com/CPJKU/beat_this) (MIT).
 
 ---
 
 ## Acknowledgments
 
 - [Demucs](https://github.com/facebookresearch/demucs) — Neural stem separation (Meta AI)
+- [stems.cpp](https://github.com/betweentwomidnights/stems.cpp) and [ggml](https://github.com/ggml-org/ggml) — Stem separation engine
 - [signalsmith-stretch](https://signalsmith-audio.co.uk/code/stretch/) — Time stretching
 - [Essentia](https://essentia.upf.edu/) — Audio analysis (key, LUFS, BPM)
 - [Beat This!](https://github.com/CPJKU/beat_this) — ML beat tracking (CPJKU, ISMIR 2024)

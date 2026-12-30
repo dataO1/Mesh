@@ -11,12 +11,21 @@ All notable changes to Mesh are documented in this file.
 - **High quality stem separation** — Settings > Import > Separation
   Quality offers **Normal** (htdemucs, unchanged) and **High quality**
   (BS-Roformer SW, run the way UVR 6 runs it, guitar and piano go into
-  Other). High quality needs a graphics card with about 6 GB of free
+  Other). High quality needs a graphics card with about 4 GB of free
   memory and never falls back to the CPU: it is greyed out when no GPU
   works, and a GPU failure fails that track with a message suggesting
-  Normal while the rest of the batch continues. The model (358 MB) is
+  Normal while the rest of the batch continues. The model (350 MB) is
   downloaded on first use and checked by size and SHA-256. Both options
   have tooltips, and Shift Augmentation only shows for Normal.
+
+- **Stem separation on AMD, NVIDIA and Intel graphics cards, on Linux and
+  Windows** — Separation has a new engine (stems.cpp, built on ggml) that
+  runs through Vulkan, which every current graphics driver has. Nothing
+  else needs installing, no CUDA and no DirectX packages. Without a usable
+  graphics card, Normal runs on the processor. The models are the same as
+  before in a new file format, so the stems sound the same. They are
+  downloaded once more (168 MB for Normal, 350 MB for High quality) and
+  the old files are deleted.
 
 - **Configurable suggestion slots** — Three suggestion slots, each set to
   Key, Energy, Style or Off in Settings > Suggestions (default: Key,
@@ -168,6 +177,18 @@ All notable changes to Mesh are documented in this file.
   snapshot.
 
 ### Changed
+
+- **One mesh-cue package for Linux** — `mesh-cue-cuda` is gone. The normal
+  `mesh-cue` package uses the graphics card if there is one. Installing it
+  replaces either of the old packages.
+
+- **Graphics card check tests the result** — Before High quality is offered,
+  Mesh runs a tiny model on the graphics card and compares its sound with
+  the processor's. A driver that calculates wrong is not used. If a card
+  fails or runs out of memory during Normal, the processor takes over for
+  the rest of the import.
+
+- **Separation Backend setting removed** — There was only one choice.
 
 - **Libraries with known security holes updated** where a compatible version
   exists (OpenSSL, rustls, tokio, zbus and others).

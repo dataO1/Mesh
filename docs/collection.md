@@ -48,10 +48,9 @@ Import happens in mesh-cue. Place your audio files in the `import/` folder, then
 | Hardware | Time per track (3 min) |
 |----------|:----------------------:|
 | CPU only | 2-5 minutes |
-| NVIDIA GPU (CUDA) | 15-30 seconds |
-| DirectML GPU (Windows) | 15-30 seconds |
+| Graphics card (AMD, NVIDIA, Intel) | Depends on the card, usually well under a minute |
 
-Choose the **Separation Quality** in Settings > Import: **Normal** (htdemucs, fast, works on any computer) or **High quality** (BS-Roformer SW, best separation, needs a GPU with about 6 GB of free memory). Shift Augmentation (1-5 passes) applies to Normal only. The High quality model (358 MB) is downloaded on first use.
+Choose the **Separation Quality** in Settings > Import: **Normal** (htdemucs, fast, works on any computer) or **High quality** (BS-Roformer SW, best separation, needs a graphics card with about 4 GB of free memory). Shift Augmentation (1-5 passes) applies to Normal only. The High quality model (350 MB) is downloaded on first use.
 
 **Stems mode** is for tracks you have already separated outside of mesh. Files must follow this naming convention:
 
@@ -252,7 +251,7 @@ If you are using USB sticks formatted as FAT32, be aware of the 4 GB file size l
 | Collection path | `~/Music/mesh-collection/` | `~\Music\mesh-collection\` | No local collection |
 | USB detection | sysinfo + udisks2 (mount/unmount) | sysinfo | sysinfo |
 | Audio backend | JACK / PipeWire | WASAPI | JACK (direct I2S) |
-| GPU stem separation | CUDA (NVIDIA) | DirectML | Not available (CPU only) |
+| GPU stem separation | Vulkan (AMD, NVIDIA, Intel) | Vulkan (AMD, NVIDIA, Intel) | No stem separation |
 | Track source | Local or USB | Local or USB | USB only |
 
 On the embedded Orange Pi, there is no local collection. All tracks are loaded from USB sticks. This is by design -- the device boots directly into mesh-player and expects you to bring your prepared library on a USB drive.
