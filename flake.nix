@@ -17,13 +17,14 @@
       flake = false;
     };
 
-    # Orange Pi 5 / RK3588 board support for embedded NixOS, with the NixOS
-    # version it runs on. Both stay fixed, `nix flake update` does not move
-    # them: a new kernel and graphics driver must first be tried on a board.
+    # Orange Pi 5 / RK3588 board support for embedded NixOS, and the nixpkgs
+    # that builds its kernel. Both stay fixed, `nix flake update` does not move
+    # them: newer versions of the board support have another vendor kernel,
+    # without the Panthor driver that Mesa needs for the graphics chip.
     nixpkgs-embedded.url = "github:NixOS/nixpkgs/cad22e7d996aea55ecab064e84834289143e44a0";
     nixos-rk3588 = {
       url = "github:gnull/nixos-rk3588/afd1e1db0933edbc6cdebda444f3c4a2ba91e32d";
-      inputs.nixpkgs.follows = "nixpkgs-embedded";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
@@ -57,13 +58,13 @@
         # No buildPlatform override — defaults to the evaluating machine's arch:
         #   aarch64 CI runner → native build
         #   x86_64 dev machine → needs binfmt or --builders (not recommended, use CI)
-        nixosConfigurations.mesh-embedded = nixpkgs-embedded.lib.nixosSystem {
+        nixosConfigurations.mesh-embedded = nixpkgs.lib.nixosSystem {
           # The rk3588 board modules require these specialArgs:
           #   pkgsKernel — nixpkgs instance for building the vendor kernel
           #   nixpkgs    — path to nixpkgs source (for sd-image module import)
           specialArgs.rk3588 = {
             pkgsKernel = embeddedKernelPkgs;
-            nixpkgs = nixpkgs-embedded;
+            inherit nixpkgs;
           };
           modules = [
             # Board support: kernel, bootloader, device tree (split into core + sd-image)

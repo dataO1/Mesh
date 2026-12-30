@@ -116,7 +116,7 @@
         "flake-utils": "flake-utils_2",
         "nixos-generators": "nixos-generators",
         "nixpkgs": [
-          "nixpkgs-embedded"
+          "nixpkgs"
         ],
         "pre-commit-hooks": "pre-commit-hooks"
       },

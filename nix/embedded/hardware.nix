@@ -10,6 +10,7 @@
   # Filter restricts overlay application to just the Orange Pi 5 DTB
   # (without this, NixOS applies overlays to ALL kernel DTBs and fails on
   # boards that don't have the i2s3_2ch node)
+  hardware.deviceTree.enable = true;  # NixOS cannot tell from the vendor kernel
   hardware.deviceTree.filter = "rk3588s-orangepi-5*.dtb";
   hardware.deviceTree.overlays = [
     { name = "pcm5102a-i2s3"; dtsFile = ./pcm5102a-i2s3.dts; }
@@ -21,16 +22,17 @@
   # Performance: pin big cores to max frequency for real-time audio
   powerManagement.cpuFreqGovernor = "performance";
 
+  # The vendor kernel's image. NixOS cannot tell this either.
+  system.boot.loader.kernelFile = "Image";
+
   # Fast boot: skip unnecessary delays
   boot.loader.timeout = 0;
-  boot.initrd.systemd.enable = true;
   boot.initrd.systemd.emergencyAccess = true;
 
   # Silent boot — black screen from power-on until cage/mesh-player starts
   # console=tty2 redirects ALL output off the display; cage runs on tty1
   # Debug: switch to tty2 (Ctrl+Alt+F2) or use journalctl -b
   boot.consoleLogLevel = 0;
-  boot.initrd.verbose = false;
   boot.kernel.sysctl = {
     "kernel.printk" = "0 0 0 0";
     "vm.swappiness" = 1;                          # Keep audio buffers in RAM (was 10)

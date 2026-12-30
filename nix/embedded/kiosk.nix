@@ -189,10 +189,10 @@ in
     systemd.services."getty@tty2".wantedBy = [ "multi-user.target" ];
 
     # Persistent journal (survives reboots — critical for diagnosing crash loops)
-    services.journald.extraConfig = ''
-      Storage=persistent
-      SystemMaxUse=50M
-    '';
+    services.journald.settings.Journal = {
+      Storage = "persistent";
+      SystemMaxUse = "50M";
+    };
 
     # SSH backdoor (always available, even if cage crashes)
     services.openssh = {

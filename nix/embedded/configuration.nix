@@ -16,6 +16,10 @@
   networking.hostName = "mesh-embedded";
   time.timeZone = "UTC";
 
+  # Stay with this implementation: NixOS refuses to change it on a running
+  # system, and the update in the app works on the running system
+  services.dbus.implementation = "dbus";
+
   # WiFi (built-in on OPi 5)
   networking.networkmanager.enable = true;
 
