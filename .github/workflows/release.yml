@@ -378,11 +378,13 @@ jobs:
           cat > drop-if-official.sh <<'EOF'
           hash=$(basename "$1" .narinfo)
           code=$(curl -s -o /dev/null -w '%{http_code}' --retry 5 -I "https://cache.nixos.org/$hash.narinfo")
-          if [ "$code" = 200 ]; then
-            rm "$(dirname "$1")/$(sed -n 's/^URL: //p' "$1")" "$1"
-          fi
+          if [ "$code" = 200 ]; then rm "$1"; fi
           EOF
           find "${CACHE_DIR}" -name '*.narinfo' -print0 | xargs -0 -P 16 -n 1 bash drop-if-official.sh
+          # Packages with the same contents share a file, so a file goes only
+          # when no package needs it any more
+          sed -n 's/^URL: nar\///p' "${CACHE_DIR}"/*.narinfo | sort -u > needed
+          ls "${CACHE_DIR}/nar" | sort | comm -23 - needed | (cd "${CACHE_DIR}/nar" && xargs -r rm)
 
           # Asked after cache.nixos.org (40), also by devices of older versions
           echo "Priority: 50" >> "${CACHE_DIR}/nix-cache-info"
