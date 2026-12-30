@@ -90,7 +90,7 @@ use std::sync::{Arc, Mutex};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use clack_host::bundle::PluginBundle;
+use clack_host::entry::PluginEntry;
 
 /// Handle for CLAP plugin GUI operations
 ///
@@ -295,7 +295,7 @@ pub struct ClapManager {
     /// Plugin discovery instance
     discovery: ClapDiscovery,
     /// Cache of loaded plugin bundles (path -> Arc for sharing)
-    bundle_cache: HashMap<PathBuf, Arc<PluginBundle>>,
+    bundle_cache: HashMap<PathBuf, Arc<PluginEntry>>,
 }
 
 impl ClapManager {
@@ -429,7 +429,7 @@ impl ClapManager {
     }
 
     /// Load a plugin bundle from path, caching for reuse
-    fn get_or_load_bundle(&mut self, path: &PathBuf) -> ClapResult<Arc<PluginBundle>> {
+    fn get_or_load_bundle(&mut self, path: &PathBuf) -> ClapResult<Arc<PluginEntry>> {
         // Check cache first
         if let Some(bundle) = self.bundle_cache.get(path) {
             return Ok(Arc::clone(bundle));
@@ -437,7 +437,7 @@ impl ClapManager {
 
         // Load the bundle
         let bundle = unsafe {
-            PluginBundle::load(path).map_err(|e| ClapError::BundleLoadFailed {
+            PluginEntry::load(path).map_err(|e| ClapError::BundleLoadFailed {
                 path: path.clone(),
                 reason: format!("{:?}", e),
             })?

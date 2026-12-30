@@ -10,4 +10,4 @@ description = "Settings files that survive a power cut"
 log = "0.4"
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = "3.27"

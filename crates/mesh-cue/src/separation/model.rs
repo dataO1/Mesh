@@ -127,13 +127,11 @@ impl ModelManager {
             .call()
             .map_err(|e| SeparationError::ModelDownloadFailed(format!("{}: {}", file.name, e)))?;
 
-        let content_length: Option<u64> = response
-            .header("Content-Length")
-            .and_then(|s| s.parse().ok());
+        let content_length = response.body().content_length();
         let expected_len = file.size.or(content_length);
 
         let mut out = fs::File::create(&temp_path).map_err(SeparationError::Io)?;
-        let mut reader = response.into_reader();
+        let mut reader = response.into_body().into_reader();
         let mut hasher = Sha256::new();
         let mut buffer = vec![0u8; 64 * 1024];
         let mut downloaded: u64 = 0;
@@ -170,7 +168,7 @@ impl ModelManager {
             }
         }
         if let Some(expected) = file.sha256 {
-            let actual = format!("{:x}", hasher.finalize());
+            let actual: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
             if !actual.eq_ignore_ascii_case(expected) {
                 return fail(format!("SHA-256 mismatch: expected {}, got {}", expected, actual));
             }

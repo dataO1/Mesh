@@ -11,11 +11,10 @@ embedded-rt = ["dep:libc"]
 [dependencies]
 mesh-files.workspace = true
 # MIDI I/O and parsing
-midir = "0.10"
-midly = "0.5"
+midir = "0.11"
 
 # Async-capable channel for callback → app bridge
-flume = "0.11"
+flume = "0.12"
 
 # Serialization for config
 serde.workspace = true
@@ -29,11 +28,10 @@ log = "0.4"
 
 # HID device I/O — platform-specific backend selection
 [target.'cfg(target_os = "linux")'.dependencies]
-hidapi = { version = "2.6", default-features = false, features = ["linux-static-hidraw"] }
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-static-hidraw"] }
 libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-hidapi = { version = "2.6" }
+hidapi = { version = "2.6.7" }
 
 [dev-dependencies]
-env_logger = "0.11"

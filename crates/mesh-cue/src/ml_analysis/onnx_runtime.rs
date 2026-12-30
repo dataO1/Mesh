@@ -1,16 +1,23 @@
-//! Finds the ONNX Runtime library in builds that load it at runtime
+//! Starts ONNX Runtime, and finds its library in builds that load it at runtime
 //!
 //! The Windows and Debian packages are built with the `load-dynamic` feature
 //! and ship Microsoft's library, because the one `ort` would link needs a
 //! newer system. `ort` reads its path from `ORT_DYLIB_PATH`.
 
-/// Make sure ONNX Runtime can be found. Call this before the first `ort` call.
-pub fn init() {
-    #[cfg(feature = "load-dynamic")]
-    {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(set_library_path);
-    }
+use ort::environment::Environment;
+
+/// The ONNX Runtime environment of this process. `ort` allows only one, even
+/// after it was dropped, so it is kept until the program ends.
+pub fn environment() -> Result<&'static Environment, String> {
+    static ENVIRONMENT: std::sync::OnceLock<Result<Environment, String>> = std::sync::OnceLock::new();
+    ENVIRONMENT
+        .get_or_init(|| {
+            #[cfg(feature = "load-dynamic")]
+            set_library_path();
+            ort::init().with_name("mesh").with_telemetry(false).build().map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| format!("ONNX Runtime does not start: {e}"))
 }
 
 #[cfg(feature = "load-dynamic")]

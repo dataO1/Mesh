@@ -85,12 +85,12 @@ fn get_device_model(device_name: &str) -> Option<String> {
 /// Returns a list of mounted removable storage devices.
 /// Only includes devices that are currently mounted and accessible.
 pub fn enumerate_devices() -> Result<Vec<UsbDevice>, Box<dyn std::error::Error + Send + Sync>> {
-    let disks = Disks::new_with_refreshed_list();
+    let disks = Disks::new_with_refreshed_list()?;
     let mut devices = Vec::new();
 
-    log::debug!("Enumerating disks: {} total from sysinfo", disks.list().len());
+    log::debug!("Enumerating disks: {} total from sysinfo", disks.len());
 
-    for disk in disks.list() {
+    for disk in &disks {
         let mount = disk.mount_point();
         let fs_str = disk.file_system().to_string_lossy();
         let removable = disk.is_removable();
@@ -322,8 +322,8 @@ mod tests {
     #[test]
     fn test_get_mount_info() {
         // Test that we can get disk info without panicking
-        let disks = Disks::new_with_refreshed_list();
-        for disk in disks.list() {
+        let disks = Disks::new_with_refreshed_list().unwrap();
+        for disk in &disks {
             println!(
                 "Disk: {:?}, removable: {}, fs: {:?}",
                 disk.name(),

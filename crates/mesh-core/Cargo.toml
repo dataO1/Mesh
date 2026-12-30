@@ -27,18 +27,18 @@ serde_json = "1.0"  # For PD effect metadata parsing
 serde.workspace = true
 serde_yaml.workspace = true
 anyhow.workspace = true
-dirs = "5"
+dirs = "7"
 rayon.workspace = true
-bhtsne = "0.5.4"
+bhtsne = "0.7"
 hdbscan = "0.12.0"
 umap-rs = "0.4.5"
 ndarray = "0.17"  # Required by umap-rs
 basedrop = "0.1"  # RT-safe deferred deallocation for audio
 hound = "3.5"           # WAV file writing for set recording
 chrono = { version = "0.4", default-features = false, features = ["clock"] }  # Local timestamps for recording filenames
-bytemuck = { version = "1.21", features = ["derive"] }
-rubato = "0.16"   # High-quality sample rate conversion
-symphonia = { version = "0.5", features = ["flac"] }  # FLAC audio decoding
+bytemuck = { version = "1.25", features = ["derive"] }
+rubato = "5.2"   # High-quality sample rate conversion
+symphonia = { version = "0.6", features = ["flac"] }  # FLAC audio decoding
 log = "0.4"
 thiserror.workspace = true
 
@@ -56,16 +56,15 @@ notify = { workspace = true }
 tokio = { workspace = true }  # For oneshot channels in services
 
 # USB device support (cross-platform)
-pathdiff = "0.2"    # Relative path computation for symlinks
-sysinfo = "0.33"    # Cross-platform disk detection (replaces udev/sysfs/blkid)
-walkdir = "2"       # Cross-platform recursive directory traversal
+sysinfo = "0.40"    # Cross-platform disk detection (replaces udev/sysfs/blkid)
+walkdir = "3"       # Cross-platform recursive directory traversal
 symlink = "0.1"     # Cross-platform symlink creation
-tempfile = "3.15"   # Temp directories for USB export staging DB
+tempfile = "3.27"   # Temp directories for USB export staging DB
 
 # Native JACK backend for Linux (optional, pro-audio port routing)
 # This dependency is Linux-only - on other platforms, jack-backend feature is a no-op
 [target.'cfg(target_os = "linux")'.dependencies]
-jack = { version = "0.11", optional = true }
+jack = { version = "0.13.5", optional = true }  # The version cpal uses, both link the same library
 libc = "0.2"        # posix_fadvise for sequential read hints on USB export
 
 [[bin]]

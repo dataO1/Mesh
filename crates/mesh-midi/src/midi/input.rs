@@ -1,6 +1,6 @@
 //! MIDI input handling
 //!
-//! Receives raw MIDI bytes from midir callback, parses them with midly,
+//! Receives raw MIDI bytes from midir callback, parses them,
 //! and sends processed messages to the iced app via flume channel.
 
 use crate::config::MidiControlConfig;

@@ -272,13 +272,13 @@ pub mod backend {
                 .map_err(|e| format!("NetworkManager connection failed: {}", e))?;
 
             // Trigger a fresh scan
-            nm.scan_networks()
+            nm.scan_networks(None)
                 .await
                 .map_err(|e| format!("WiFi scan failed: {}", e))?;
 
             // List discovered networks
             let raw_networks = nm
-                .list_networks()
+                .list_networks(None)
                 .await
                 .map_err(|e| format!("Failed to list networks: {}", e))?;
 
@@ -327,7 +327,7 @@ pub mod backend {
                 None => nmrs::WifiSecurity::Open,
             };
 
-            nm.connect(&ssid, security)
+            nm.connect(&ssid, None, security)
                 .await
                 .map_err(|e| format!("Connection failed: {}", e))
         })?
@@ -340,7 +340,7 @@ pub mod backend {
                 .await
                 .map_err(|e| format!("NetworkManager connection failed: {}", e))?;
 
-            nm.disconnect()
+            nm.disconnect(None)
                 .await
                 .map_err(|e| format!("Disconnect failed: {}", e))
         })?

@@ -310,11 +310,9 @@ impl MlModelManager {
             .call()
             .map_err(|e| format!("HTTP GET {}: {}", url, e))?;
 
-        let total: Option<u64> = response
-            .header("Content-Length")
-            .and_then(|v| v.parse().ok());
+        let total = response.body().content_length();
 
-        let mut reader = response.into_reader();
+        let mut reader = response.into_body().into_reader();
         let mut file = fs::File::create(dest)
             .map_err(|e| format!("create {:?}: {}", dest, e))?;
         let mut buf = [0u8; 65536];

@@ -110,7 +110,7 @@ impl ClapEffect {
     /// Create and activate a CLAP effect from a discovered plugin
     pub fn from_plugin(
         plugin_info: &DiscoveredClapPlugin,
-        bundle: Arc<clack_host::bundle::PluginBundle>,
+        bundle: Arc<clack_host::entry::PluginEntry>,
     ) -> ClapResult<Self> {
         let (mut wrapper, receiver) = ClapPluginWrapper::new(plugin_info, bundle)?;
         wrapper.activate(CLAP_SAMPLE_RATE, CLAP_BUFFER_SIZE)?;
@@ -123,7 +123,7 @@ impl ClapEffect {
     /// instead of staying in the effect. The effect gets a dummy receiver.
     pub fn from_plugin_with_separate_receiver(
         plugin_info: &DiscoveredClapPlugin,
-        bundle: Arc<clack_host::bundle::PluginBundle>,
+        bundle: Arc<clack_host::entry::PluginEntry>,
     ) -> ClapResult<(Self, ParamChangeReceiver)> {
         let (mut wrapper, receiver) = ClapPluginWrapper::new(plugin_info, bundle)?;
         wrapper.activate(CLAP_SAMPLE_RATE, CLAP_BUFFER_SIZE)?;

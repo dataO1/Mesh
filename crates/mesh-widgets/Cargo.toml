@@ -13,8 +13,7 @@ mesh-core = { workspace = true, default-features = false }
 serde.workspace = true
 serde_yaml.workspace = true
 tokio.workspace = true
-basedrop = "0.1"
 log = "0.4"
 wgpu = "27"
-bytemuck = { version = "1.14", features = ["derive"] }
-rand = { version = "0.8", features = ["small_rng"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+rand = "0.10"

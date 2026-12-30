@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use rand::rngs::SmallRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 // ════════════════════════════════════════════════════════════════════════════
 // Settings
@@ -137,8 +137,8 @@ pub fn build_initial_layout_with_settings(
     let positions: Vec<(i64, f32, f32)> = node_ids
         .iter()
         .map(|&id| {
-            let x: f32 = rng.gen_range(-1.0..1.0);
-            let y: f32 = rng.gen_range(-1.0..1.0);
+            let x: f32 = rng.random_range(-1.0..1.0);
+            let y: f32 = rng.random_range(-1.0..1.0);
             (id, x, y)
         })
         .collect();

@@ -18,7 +18,8 @@ use std::path::PathBuf;
 
 /// System resource readings, updated by [`ResourceMonitor::refresh`].
 pub struct ResourceMonitor {
-    sys: sysinfo::System,
+    /// None on a system `sysinfo` cannot read. All values stay 0 then.
+    sys: Option<sysinfo::System>,
     gpu_path: Option<GpuSource>,
     /// Overall CPU usage percentage (0.0–100.0). Needs two refresh cycles to stabilize.
     pub cpu_percent: f32,
@@ -48,37 +49,35 @@ impl ResourceMonitor {
     /// The first `cpu_percent` reading will be 0 — call [`refresh`] after
     /// >=200ms to get an accurate delta.
     pub fn new() -> Self {
-        let mut sys = sysinfo::System::new();
-        // Prime the CPU delta (first call records baseline, second gives real %)
-        sys.refresh_cpu_usage();
-
-        let gpu_path = probe_gpu();
-
-        // Read initial RAM (available immediately, no delta needed)
-        sys.refresh_memory();
-        let ram_total_gb = (sys.total_memory() as f64 / BYTES_PER_GIB) as f32;
-        let ram_used_gb = (sys.used_memory() as f64 / BYTES_PER_GIB) as f32;
-
-        Self {
-            sys,
-            gpu_path,
+        let mut monitor = Self {
+            sys: sysinfo::System::new()
+                .inspect_err(|e| log::warn!("No CPU and memory display: {e}"))
+                .ok(),
+            gpu_path: probe_gpu(),
             cpu_percent: 0.0,
-            ram_used_gb,
-            ram_total_gb,
+            ram_used_gb: 0.0,
+            ram_total_gb: 0.0,
             gpu_percent: None,
-        }
+        };
+        // Memory is available immediately, the first CPU reading is the baseline
+        monitor.refresh();
+        monitor.cpu_percent = 0.0;
+        monitor.gpu_percent = None;
+        monitor
     }
 
     /// Poll all sensors. Call every ~500ms for smooth updates.
     pub fn refresh(&mut self) {
-        // CPU (delta-based — needs >=200ms since last refresh)
-        self.sys.refresh_cpu_usage();
-        self.cpu_percent = self.sys.global_cpu_usage();
+        if let Some(sys) = &mut self.sys {
+            // CPU (delta-based — needs >=200ms since last refresh)
+            sys.refresh_cpu_usage();
+            self.cpu_percent = sys.global_cpu_usage();
 
-        // RAM
-        self.sys.refresh_memory();
-        self.ram_used_gb = (self.sys.used_memory() as f64 / BYTES_PER_GIB) as f32;
-        self.ram_total_gb = (self.sys.total_memory() as f64 / BYTES_PER_GIB) as f32;
+            // RAM
+            sys.refresh_memory();
+            self.ram_used_gb = (sys.used_memory() as f64 / BYTES_PER_GIB) as f32;
+            self.ram_total_gb = (sys.total_memory() as f64 / BYTES_PER_GIB) as f32;
+        }
 
         // GPU
         self.gpu_percent = self.gpu_path.as_ref().and_then(read_gpu);

@@ -12,5 +12,5 @@ publish = false
 doctest = false
 
 [build-dependencies]
-bindgen = "0.70"
+bindgen = "0.73"
 cc = "1"

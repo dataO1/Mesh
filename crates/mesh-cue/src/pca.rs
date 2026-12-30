@@ -152,9 +152,9 @@ pub fn compute_pca_projection(
     });
 
     // Step 3: SVD — the V matrix contains right singular vectors (principal components)
-    let svd = mat.svd();
-    let v = svd.v(); // [dim × min(N, dim)]
-    let s = svd.s_diagonal(); // singular values (descending)
+    let svd = mat.thin_svd().map_err(|e| format!("PCA did not converge: {e:?}"))?;
+    let v = svd.V(); // [dim × min(N, dim)]
+    let s = svd.S().column_vector(); // singular values (descending)
 
     // Step 4: Determine number of components
     let max_k = v.ncols().min(dim).min(n);
@@ -164,7 +164,7 @@ pub fn compute_pca_projection(
             // Auto-detect: keep components until 95% of total variance is explained.
             // Variance per component = singular_value² / (n - 1).
             // We only need ratios, so singular_value² suffices.
-            let total_var: f64 = (0..s.nrows()).map(|i| s.read(i).powi(2)).sum();
+            let total_var: f64 = (0..s.nrows()).map(|i| s[i].powi(2)).sum();
             if total_var < 1e-10 {
                 max_k // degenerate case: keep all
             } else {
@@ -172,7 +172,7 @@ pub fn compute_pca_projection(
                 let mut cum_var = 0.0;
                 let mut auto_k = max_k;
                 for i in 0..max_k {
-                    cum_var += s.read(i).powi(2);
+                    cum_var += s[i].powi(2);
                     if cum_var / total_var >= threshold {
                         auto_k = (i + 1).max(20); // floor at 20 dims
                         break;
@@ -187,13 +187,13 @@ pub fn compute_pca_projection(
     let mut components = vec![0.0f32; k * dim];
     for ki in 0..k {
         for d in 0..dim {
-            components[ki * dim + d] = v.read(d, ki) as f32;
+            components[ki * dim + d] = v[(d, ki)] as f32;
         }
     }
 
     // Log explained variance breakdown
-    let total_var: f64 = (0..s.nrows()).map(|i| s.read(i).powi(2)).sum();
-    let kept_var: f64 = (0..k).map(|i| s.read(i).powi(2)).sum();
+    let total_var: f64 = (0..s.nrows()).map(|i| s[i].powi(2)).sum();
+    let kept_var: f64 = (0..k).map(|i| s[i].powi(2)).sum();
     let explained_pct = if total_var > 0.0 { kept_var / total_var * 100.0 } else { 0.0 };
     log::info!(
         "[PCA] Projection built: n={}, dim={} → k={} components ({:.1}% variance explained)",

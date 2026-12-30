@@ -59,84 +59,64 @@ pub fn convert_rate(audio: StereoAudio, target_rate: u32) -> Result<StereoAudio>
     Ok(StereoAudio { sample_rate: target_rate, samples })
 }
 
-/// Decode an audio file to f32 samples using Symphonia
+/// Decode an audio file to interleaved f32 samples, with its rate and channel count
 fn decode_audio(path: &Path) -> Result<(Vec<f32>, u32, u16)> {
-
-    use std::fs::File;
-    use symphonia::core::audio::SampleBuffer;
-    use symphonia::core::codecs::DecoderOptions;
-    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::errors::Error;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
     use symphonia::core::io::MediaSourceStream;
     use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
 
-    let file = File::open(path).map_err(|e| SeparationError::AudioReadError {
+    let unsupported = |reason: String| SeparationError::UnsupportedFormat(reason);
+
+    let file = std::fs::File::open(path).map_err(|e| SeparationError::AudioReadError {
         path: path.to_path_buf(),
         source: e,
     })?;
-
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
-    // Create a hint with the file extension
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
+    let mut reader = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| unsupported(e.to_string()))?;
 
-    // Probe the media source
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-        .map_err(|e| SeparationError::UnsupportedFormat(e.to_string()))?;
-
-    let mut format = probed.format;
-
-    // Find the first audio track
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL)
-        .ok_or_else(|| SeparationError::UnsupportedFormat("No audio track found".to_string()))?;
-
+    let track = reader
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| unsupported("No audio track found".to_string()))?;
     let track_id = track.id;
-
-    let sample_rate = track
+    let params = track
         .codec_params
-        .sample_rate
-        .ok_or_else(|| SeparationError::UnsupportedFormat("Unknown sample rate".to_string()))?;
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or_else(|| unsupported("Unknown audio codec".to_string()))?;
 
-    let channels = track
-        .codec_params
-        .channels
-        .map(|c| c.count() as u16)
-        .unwrap_or(2);
-
-    // Create decoder
+    // Keep the silence that MP3 and AAC encoders add at the start. Tracks
+    // imported so far contain it, and a new import has to line up with them.
+    let options = AudioDecoderOptions::default().gapless(false);
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|e| SeparationError::UnsupportedFormat(e.to_string()))?;
+        .make_audio_decoder(params, &options)
+        .map_err(|e| unsupported(e.to_string()))?;
 
     let mut samples: Vec<f32> = Vec::new();
-    let mut sample_buf: Option<SampleBuffer<f32>> = None;
+    let mut spec: Option<(u32, u16)> = None;
 
-    // Decode all packets
     loop {
-        let packet = match format.next_packet() {
-            Ok(packet) => packet,
-            Err(symphonia::core::errors::Error::IoError(e))
-                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                break;
-            }
+        let packet = match reader.next_packet() {
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
+            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(e) => {
                 log::warn!("Error reading packet: {}", e);
                 break;
             }
         };
-
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
-
         let decoded = match decoder.decode(&packet) {
             Ok(decoded) => decoded,
             Err(e) => {
@@ -144,19 +124,16 @@ fn decode_audio(path: &Path) -> Result<(Vec<f32>, u32, u16)> {
                 continue;
             }
         };
-
-        // Initialize sample buffer on first decode
-        if sample_buf.is_none() {
-            let spec = *decoded.spec();
-            let duration = decoded.capacity() as u64;
-            sample_buf = Some(SampleBuffer::new(duration, spec));
+        // What was decoded counts, a header can be wrong or leave it out
+        let decoded_spec = (decoded.spec().rate(), decoded.spec().channels().count() as u16);
+        if *spec.get_or_insert(decoded_spec) != decoded_spec {
+            return Err(unsupported("The sample rate or channel count changes within the file".to_string()));
         }
-
-        if let Some(ref mut buf) = sample_buf {
-            buf.copy_interleaved_ref(decoded);
-            samples.extend_from_slice(buf.samples());
-        }
+        let start = samples.len();
+        samples.resize(start + decoded.samples_interleaved(), 0.0);
+        decoded.copy_to_slice_interleaved(&mut samples[start..]);
     }
 
+    let (sample_rate, channels) = spec.ok_or_else(|| unsupported("No audio could be decoded".to_string()))?;
     Ok((samples, sample_rate, channels))
 }

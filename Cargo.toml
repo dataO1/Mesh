@@ -18,12 +18,13 @@ license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
 mesh-files = { path = "crates/mesh-files" }
-rtrb = "0.3"
+rtrb = "0.4"
 libpd-rs = "0.2.0"
 signalsmith-stretch = { path = "crates/signalsmith-stretch" }
 # CPAL for cross-platform audio (ALSA/JACK on Linux, WASAPI on Windows, CoreAudio on macOS)
 # The "jack" feature enables JACK backend on Linux for pro-audio routing
-cpal = { version = "0.15", features = ["jack"] }
+# "realtime" gives the audio thread a high priority, which cpal does not do by itself
+cpal = { version = "0.18", features = ["jack", "realtime"] }
 iced = { version = "0.14.0", features = ["canvas", "tokio", "advanced", "image"] }
 tokio = { version = "1.0", features = ["sync", "rt-multi-thread", "time"] }
 mesh-core = { path = "crates/mesh-core", default-features = false }
@@ -32,13 +33,13 @@ mesh-widgets = { path = "crates/mesh-widgets" }
 # Database and messaging
 cozo = { version = "0.7.6", features = ["storage-sqlite", "graph-algo"] }
 crossbeam = "0.8"
-notify = "6"
-rayon = "1.10"  # Using patched graph_builder for rayon 1.10+ compatibility
+notify = "9"
+rayon = "1.10"
 anyhow = "1.0"
 thiserror = { version = "2.0", default-features = false, features = ["std"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_yaml = "0.9"
-dirs = "5.0"
+dirs = "7"
 
 # Enable basic optimizations for mesh-core in debug builds
 # This speeds up audio loading from 6.8s to ~1s without affecting compile times much
@@ -57,12 +58,7 @@ lto = true             # Full LTO for maximum cross-crate optimization
 panic = "abort"        # Smaller binary, no unwinding overhead
 codegen-units = 1      # Better optimization, slower compile
 
-# Patch graph crates to use PR #139 fix for rayon 1.10+ compatibility
-# See: https://github.com/neo4j-labs/graph/pull/139
-# Using thief-sty's fork which has the fix (adds .as_ref() before into_par_iter())
 [patch.crates-io]
-graph = { git = "https://github.com/thief-sty/graph", branch = "main" }
-graph_builder = { git = "https://github.com/thief-sty/graph", branch = "main" }
 # Use 32-bit floats for libpd to be compatible with standard PD externals (like nn~)
 # libpd-sys defaults to 64-bit floats which breaks most externals
 libpd-sys = { path = "patches/libpd-sys" }

@@ -17,10 +17,11 @@ use sysinfo::Disks;
 /// Updates mount status, available space, and mesh-collection presence.
 /// This is cross-platform and works on Linux, macOS, and Windows.
 pub fn refresh_device_info(device: &UsbDevice) -> UsbDevice {
-    let disks = Disks::new_with_refreshed_list();
+    let disks = Disks::new_with_refreshed_list()
+        .inspect_err(|e| log::warn!("Could not list the disks: {e}"));
 
     // Find the disk by mount point
-    for disk in disks.list() {
+    for disk in disks.iter().flatten() {
         let mount_point = disk.mount_point().to_path_buf();
 
         // Match by mount point (our primary identifier in cross-platform mode)
@@ -48,9 +49,10 @@ pub fn refresh_device_info(device: &UsbDevice) -> UsbDevice {
 
 /// Check if a device is currently mounted
 pub fn is_mounted(device: &UsbDevice) -> bool {
-    let disks = Disks::new_with_refreshed_list();
+    let disks = Disks::new_with_refreshed_list()
+        .inspect_err(|e| log::warn!("Could not list the disks: {e}"));
 
-    for disk in disks.list() {
+    for disk in disks.iter().flatten() {
         let mount_point = disk.mount_point().to_path_buf();
         if Some(&mount_point) == device.mount_point.as_ref()
             || mount_point == device.device_path
@@ -263,9 +265,9 @@ mod tests {
     #[test]
     fn test_refresh_finds_disks() {
         // Just verify we can enumerate disks without panicking
-        let disks = Disks::new_with_refreshed_list();
-        println!("Found {} disks", disks.list().len());
-        for disk in disks.list() {
+        let disks = Disks::new_with_refreshed_list().unwrap();
+        println!("Found {} disks", disks.len());
+        for disk in &disks {
             println!(
                 "  - {:?} at {:?} ({} bytes available)",
                 disk.name(),

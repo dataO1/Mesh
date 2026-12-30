@@ -104,8 +104,7 @@ thiserror.workspace = true
 log = "0.4"
 env_logger = "0.11"
 basedrop = "0.1"
-rtrb = "0.3"
-sysinfo = "0.33"  # System memory probe — sizes the rayon analysis pool to fit RAM
+sysinfo = "0.40"  # System memory probe — sizes the rayon analysis pool to fit RAM
 
 # Audio analysis - Essentia bindings
 essentia = "0.1.5"
@@ -114,32 +113,34 @@ essentia-sys = "0.1.5"  # For StereoSample type in LUFS measurement
 # Configuration
 serde = { version = "1.0", features = ["derive"] }
 serde_yaml = "0.9"
-dirs = "5.0"
+dirs = "7"
 
 # Parallel processing
 rayon.workspace = true
 # Process-based parallelism (Essentia is not thread-safe)
-procspawn = "1.0"
+procspawn = "1.0.2"
 serde_json = "1.0"
 
-ort = { version = "2.0.0-rc.11", features = ["ndarray"] }  # ONNX Runtime for ML analysis
-libloading = "0.8"  # Loads the stem separation engine (stems.cpp)
+# ONNX Runtime for ML analysis. The default features, but with "api-17" in place
+# of the newest API: any ONNX Runtime from 1.17 on works then, also a system's.
+ort = { version = "2.0.0-rc.15", default-features = false, features = [
+    "std", "ndarray", "tracing", "download-binaries", "tls-native", "copy-dylibs", "api-17",
+] }
+libloading = "0.9"  # Loads the stem separation engine (stems.cpp)
 ndarray = "0.17"  # Array operations for audio processing (ort requires 0.17.x)
-ureq = "2.9"  # HTTP client for model downloads
-sha2 = "0.10"  # SHA-256 check of downloaded models
+ureq = "3.6"  # HTTP client for model downloads
+sha2 = "0.11"  # SHA-256 check of downloaded models
 hound = "3.5"  # WAV file handling for temp stems
 flacenc = "0.5"  # FLAC encoding for collection export
-symphonia = { version = "0.5", features = ["all"] }  # Audio decoding
-lofty = "0.22"  # Audio tag reading (ID3v2, Vorbis, MP4, FLAC, WAV RIFF)
+symphonia = { version = "0.6", features = ["all"] }  # Audio decoding
+lofty = "0.26"  # Audio tag reading (ID3v2, Vorbis, MP4, FLAC, WAV RIFF)
 regex = "1"     # Filename pattern matching
-realfft = "3.4"  # FFT for STFT preprocessing (drums' high frequencies, mel spectra)
-faer = "0.19"   # Pure-Rust SVD for PCA similarity index build
-bhtsne = "0.5.4"
-hdbscan = "0.12.0"
+realfft = "3.5"  # FFT for STFT preprocessing (drums' high frequencies, mel spectra)
+faer = "0.24"   # Pure-Rust SVD for PCA similarity index build
 
 [dev-dependencies]
 # Essentia runs in procspawn subprocesses; test-support lets integration tests spawn them
-procspawn = { version = "1.0", features = ["test-support"] }
+procspawn = { version = "1.0.2", features = ["test-support"] }
 
 [features]
 # JACK backend is default for Linux; on Windows/macOS it's a no-op (uses CPAL)

@@ -358,10 +358,10 @@ impl ClapDiscovery {
     /// A bundle can contain multiple plugins, so this returns a Vec.
     fn scan_bundle(&self, bundle_path: &Path) -> ClapResult<Vec<DiscoveredClapPlugin>> {
         // Use clack-host to load the bundle and enumerate plugins
-        use clack_host::bundle::PluginBundle;
+        use clack_host::entry::PluginEntry;
 
         let bundle = unsafe {
-            PluginBundle::load(bundle_path).map_err(|e| ClapError::BundleLoadFailed {
+            PluginEntry::load(bundle_path).map_err(|e| ClapError::BundleLoadFailed {
                 path: bundle_path.to_path_buf(),
                 reason: format!("{:?}", e),
             })?

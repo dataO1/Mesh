@@ -38,6 +38,19 @@ fn get_host_by_name(name: &str) -> Option<Host> {
     None
 }
 
+/// The name a device is saved under in the configuration
+///
+/// For ALSA this is the PCM name ("hw:CARD=..."), which is unique. Elsewhere
+/// it is the name the system shows. JACK has one device, whose name contains
+/// the process ID, so it gets a fixed one.
+pub(super) fn device_name(device: &cpal::Device) -> Option<String> {
+    match device.id() {
+        Ok(id) if host_name(id.host()) == "ALSA" => Some(id.id().to_string()),
+        Ok(id) if host_name(id.host()) == "JACK" => Some("cpal_client_out".to_string()),
+        _ => device.description().ok().map(|d| d.name().to_string()),
+    }
+}
+
 /// Get the default/fallback audio host for the current platform.
 fn get_default_host() -> Host {
     cpal::default_host()
@@ -82,7 +95,7 @@ pub fn get_output_devices() -> AudioResult<Vec<AudioDevice>> {
 
         let default_device_name = host
             .default_output_device()
-            .and_then(|d: cpal::Device| d.name().ok());
+            .and_then(|d| device_name(&d));
 
         let devices_iter = match host.output_devices() {
             Ok(d) => d,
@@ -93,10 +106,7 @@ pub fn get_output_devices() -> AudioResult<Vec<AudioDevice>> {
         };
 
         for device in devices_iter {
-            let name = match device.name() {
-                Ok(n) => n,
-                Err(_) => continue,
-            };
+            let Some(name) = device_name(&device) else { continue };
 
             let is_default = default_device_name.as_ref() == Some(&name);
 
@@ -119,8 +129,8 @@ pub fn get_output_devices() -> AudioResult<Vec<AudioDevice>> {
 
                 // Add common sample rates that fall within the supported range
                 for rate in [44100, 48000, 88200, 96000, 176400, 192000] {
-                    if rate >= config.min_sample_rate().0
-                        && rate <= config.max_sample_rate().0
+                    if rate >= config.min_sample_rate()
+                        && rate <= config.max_sample_rate()
                         && !sample_rates.contains(&rate)
                     {
                         sample_rates.push(rate);
@@ -186,7 +196,7 @@ pub fn find_device_by_id(id: &DeviceId) -> AudioResult<cpal::Device> {
             return host
                 .output_devices()
                 .map_err(|e| AudioError::ConfigError(e.to_string()))?
-                .find(|d: &cpal::Device| d.name().ok().as_ref() == Some(&id.name))
+                .find(|d: &cpal::Device| device_name(d).as_ref() == Some(&id.name))
                 .ok_or_else(|| AudioError::DeviceNotFound(id.name.clone()));
         }
     }
@@ -196,7 +206,7 @@ pub fn find_device_by_id(id: &DeviceId) -> AudioResult<cpal::Device> {
         if let Ok(host) = cpal::host_from_id(host_id) {
             if let Ok(devices) = host.output_devices() {
                 if let Some(device) = devices
-                    .filter(|d: &cpal::Device| d.name().ok().as_ref() == Some(&id.name))
+                    .filter(|d: &cpal::Device| device_name(d).as_ref() == Some(&id.name))
                     .next()
                 {
                     return Ok(device);

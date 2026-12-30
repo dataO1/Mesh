@@ -5,9 +5,8 @@
 //! the engine's output goes straight to it. For any other rate, master and
 //! cue are converted here, at the very end.
 
-use rubato::{
-    calculate_cutoff, Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
-};
+use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
+use rubato::{Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType, WindowFunction};
 
 use super::config::MAX_BUFFER_SIZE;
 use super::error::{AudioError, AudioResult};
@@ -110,7 +109,7 @@ impl EngineOutput {
 /// Converts master and cue together, so they stay aligned.
 /// Allocates only when created.
 struct Converter {
-    resampler: SincFixedIn<f32>,
+    resampler: Async<f32>,
     input: Vec<Vec<f32>>,
     output: Vec<Vec<f32>>,
     /// Converted frames that are still to be played
@@ -123,17 +122,17 @@ impl Converter {
         let window = WindowFunction::BlackmanHarris2;
         let filter = SincInterpolationParameters {
             sinc_len: FILTER_LEN,
-            f_cutoff: calculate_cutoff(FILTER_LEN, window),
+            f_cutoff: None, // the highest one without audible aliasing
             interpolation: SincInterpolationType::Cubic,
             oversampling_factor: 256,
             window,
         };
         let ratio = device_rate as f64 / SAMPLE_RATE as f64;
-        let resampler = SincFixedIn::new(ratio, 1.0, filter, ENGINE_BLOCK, CHANNELS)
+        let resampler = Async::new_sinc(ratio, 1.0, &filter, ENGINE_BLOCK, CHANNELS, FixedAsync::Input)
             .map_err(|e| AudioError::ConfigError(format!("Cannot convert to {device_rate} Hz: {e}")))?;
         Ok(Self {
-            input: resampler.input_buffer_allocate(true),
-            output: resampler.output_buffer_allocate(true),
+            input: vec![vec![0.0; ENGINE_BLOCK]; CHANNELS],
+            output: vec![vec![0.0; resampler.output_frames_max()]; CHANNELS],
             ready: Vec::with_capacity(MAX_BUFFER_SIZE + resampler.output_frames_max()),
             resampler,
             device_rate,
@@ -156,8 +155,13 @@ impl Converter {
                 channel[i] = value;
             }
         }
+        let out_len = self.output[0].len();
         // Cannot fail: all buffers have the sizes the resampler asked for
-        if let Ok((_, frames)) = self.resampler.process_into_buffer(&self.input, &mut self.output, None) {
+        let result = SequentialSliceOfVecs::new(&self.input, CHANNELS, ENGINE_BLOCK)
+            .ok()
+            .zip(SequentialSliceOfVecs::new_mut(&mut self.output, CHANNELS, out_len).ok())
+            .and_then(|(input, mut output)| self.resampler.process_into_buffer(&input, &mut output, None).ok());
+        if let Some((_, frames)) = result {
             let out = &self.output;
             // The filter can pass 0 dBFS a little at a limited peak
             self.ready.extend((0..frames).map(|i| std::array::from_fn(|ch| out[ch][i].clamp(-1.0, 1.0))));
@@ -206,8 +210,9 @@ mod tests {
                 out.extend(m.iter().zip(c.iter()).map(|(m, c)| (m.left, c.right)));
             }
             assert!(out.iter().all(|(m, c)| m == c), "master and cue differ");
-            // Compare with the same tone at the device's rate, for the best phase
-            let tail = &out[rate as usize / 2..];
+            // Compare with the same tone at the device's rate, for the best phase.
+            // Half a second is a whole number of periods, which this needs.
+            let tail = &out[rate as usize / 2..rate as usize];
             let (mut re, mut im, mut total) = (0.0_f64, 0.0_f64, 0.0_f64);
             for (i, (v, _)) in tail.iter().enumerate() {
                 let p = i as f64 * 1_000.0 * std::f64::consts::TAU / rate as f64;
@@ -217,7 +222,7 @@ mod tests {
             }
             let wanted = 2.0 * (re * re + im * im) / tail.len() as f64;
             let rest = 10.0 * ((total - wanted).max(1e-12) / wanted).log10();
-            assert!(rest < -90.0, "{rate} Hz: {rest:.1} dB of other content");
+            assert!(rest < -110.0, "{rate} Hz: {rest:.1} dB of other content");
         }
     }
 }

@@ -75,9 +75,10 @@ pub fn analysis_workers() -> usize {
 
     // Probe RAM. If the platform doesn't expose available memory (returns 0),
     // fall back to the CPU count rather than capping to 0.
-    let mut sys = System::new();
-    sys.refresh_memory();
-    let available = sys.available_memory(); // bytes; 0 if unsupported
+    let available = System::new().map_or(0, |mut sys| {
+        sys.refresh_memory();
+        sys.available_memory() // bytes; 0 if unsupported
+    });
     let memory_workers = if available == 0 {
         cpu_workers
     } else {

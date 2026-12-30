@@ -279,10 +279,9 @@ impl MlAnalyzer {
             ));
         }
 
-        super::onnx_runtime::init();
-        let session = Session::builder()
-            .and_then(|b| b.with_intra_threads(1))
-            .and_then(|b| b.commit_from_file(&onnx_path))
+        let session = Session::builder(super::onnx_runtime::environment()?)
+            .and_then(|b| Ok(b.with_intra_threads(1)?))
+            .and_then(|mut b| b.commit_from_file(&onnx_path))
             .map_err(|e| format!("Failed to load MuQ-MuLan ONNX: {}", e))?;
 
         // Active intensity axis: per-cache user override → embedded default.

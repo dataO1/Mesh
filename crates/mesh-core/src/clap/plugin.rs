@@ -3,17 +3,17 @@
 //! This module provides the core plugin hosting functionality, wrapping
 //! clack-host's API into a mesh-friendly interface.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clack_host::prelude::*;
-use clack_host::bundle::PluginBundle;
 use clack_host::events::event_types::ParamValueEvent;
 use clack_host::events::io::EventBuffer;
 use clack_host::process::StartedPluginAudioProcessor;
-use clack_host::utils::{ClapId, Cookie};
+use clack_host::utils::ClapId;
 use clack_extensions::params::{
     HostParams, HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags, ParamInfoBuffer,
     ParamRescanFlags, PluginParams,
@@ -121,11 +121,11 @@ impl HostGuiImpl for MeshClapHostShared {
 }
 
 impl HostParamsImplMainThread for MeshClapHostMainThread<'_> {
-    fn rescan(&mut self, _flags: ParamRescanFlags) {
+    fn rescan(&self, _flags: ParamRescanFlags) {
         // We don't track param changes dynamically yet
     }
 
-    fn clear(&mut self, _param_id: ClapId, _flags: ParamClearFlags) {
+    fn clear(&self, _param_id: ClapId, _flags: ParamClearFlags) {
         // No-op
     }
 }
@@ -176,38 +176,38 @@ impl<'a> SharedHandler<'a> for MeshClapHostShared {
 pub struct MeshClapHostMainThread<'a> {
     shared: &'a MeshClapHostShared,
     #[allow(dead_code)]
-    plugin: Option<InitializedPluginHandle<'a>>,
+    plugin: Cell<Option<InitializedPluginHandle<'a>>>,
     /// Plugin params extension (if supported)
-    pub params_ext: Option<PluginParams>,
+    pub params_ext: Cell<Option<PluginParams>>,
     /// Plugin latency extension (if supported)
-    pub latency_ext: Option<PluginLatency>,
+    pub latency_ext: Cell<Option<PluginLatency>>,
 }
 
 impl<'a> MeshClapHostMainThread<'a> {
     fn new(shared: &'a MeshClapHostShared) -> Self {
         Self {
             shared,
-            plugin: None,
-            params_ext: None,
-            latency_ext: None,
+            plugin: Cell::new(None),
+            params_ext: Cell::new(None),
+            latency_ext: Cell::new(None),
         }
     }
 }
 
 impl<'a> MainThreadHandler<'a> for MeshClapHostMainThread<'a> {
-    fn initialized(&mut self, instance: InitializedPluginHandle<'a>) {
-        self.params_ext = instance.get_extension();
-        self.latency_ext = instance.get_extension();
+    fn initialized(&self, instance: InitializedPluginHandle<'a>) {
+        self.params_ext.set(instance.get_extension());
+        self.latency_ext.set(instance.get_extension());
         log::info!(
             "[CLAP_LATENCY] Plugin initialized: latency extension = {}",
-            if self.latency_ext.is_some() { "SUPPORTED" } else { "NOT SUPPORTED" }
+            if self.latency_ext.get().is_some() { "SUPPORTED" } else { "NOT SUPPORTED" }
         );
-        self.plugin = Some(instance);
+        self.plugin.set(Some(instance));
     }
 }
 
 impl HostLatencyImpl for MeshClapHostMainThread<'_> {
-    fn changed(&mut self) {
+    fn changed(&self) {
         // Plugin signals latency changed (during activation or via restart cycle).
         // Set restart flag so we deactivate → reactivate → re-query latency.
         log::info!("[CLAP_LATENCY] Plugin latency changed() callback received, requesting restart");
@@ -270,7 +270,7 @@ pub struct ClapPluginWrapper {
     /// Cached latency
     latency_samples: u32,
     /// Keep the bundle alive
-    _bundle: Arc<PluginBundle>,
+    _bundle: Arc<PluginEntry>,
     /// Cached parameter values for change detection during learning mode
     /// Maps param_id -> (previous_value, has_been_sampled)
     cached_param_values: HashMap<u32, f64>,
@@ -285,7 +285,7 @@ impl ClapPluginWrapper {
     /// The receiver can be used to detect when the plugin's GUI changes parameters.
     pub fn new(
         plugin_info: &DiscoveredClapPlugin,
-        bundle: Arc<PluginBundle>,
+        bundle: Arc<PluginEntry>,
     ) -> ClapResult<(Self, ParamChangeReceiver)> {
         let plugin_id = CString::new(plugin_info.id.as_str()).map_err(|_| {
             ClapError::InstantiationFailed {
@@ -390,9 +390,9 @@ impl ClapPluginWrapper {
         })?;
 
         // Query latency using the latency extension
-        let has_latency_ext = instance.access_handler(|h| h.latency_ext).is_some();
+        let has_latency_ext = instance.access_handler(|h| h.latency_ext.get()).is_some();
         self.latency_samples = instance
-            .access_handler(|h| h.latency_ext)
+            .access_handler(|h| h.latency_ext.get())
             .map(|ext| {
                 let mut handle = instance.plugin_handle();
                 let lat = ext.get(&mut handle);
@@ -524,7 +524,7 @@ impl ClapPluginWrapper {
         };
 
         // Get params extension from main thread handler
-        let params_ext = match instance.access_handler(|h| h.params_ext) {
+        let params_ext = match instance.access_handler(|h| h.params_ext.get()) {
             Some(ext) => ext,
             None => {
                 log::debug!("Plugin '{}' doesn't support params extension", self.info.id);
@@ -568,7 +568,7 @@ impl ClapPluginWrapper {
             None => return None,
         };
 
-        let params_ext = match instance.access_handler(|h| h.params_ext) {
+        let params_ext = match instance.access_handler(|h| h.params_ext.get()) {
             Some(ext) => ext,
             None => return None,
         };
@@ -616,7 +616,7 @@ impl ClapPluginWrapper {
         };
 
         // Get params extension
-        let params_ext = match instance.access_handler(|h| h.params_ext) {
+        let params_ext = match instance.access_handler(|h| h.params_ext.get()) {
             Some(ext) => ext,
             None => {
                 log::warn!("[CLAP_LEARN] Plugin '{}' has no params extension", self.info.id);
@@ -754,7 +754,7 @@ impl ClapPluginWrapper {
         };
 
         // Get params extension
-        let params_ext = match instance.access_handler(|h| h.params_ext) {
+        let params_ext = match instance.access_handler(|h| h.params_ext.get()) {
             Some(ext) => ext,
             None => {
                 log::warn!("[CLAP_LEARN] Plugin '{}' has no params extension", self.info.id);
@@ -810,7 +810,7 @@ impl ClapPluginWrapper {
             None => return,
         };
 
-        let params_ext = match instance.access_handler(|h| h.params_ext) {
+        let params_ext = match instance.access_handler(|h| h.params_ext.get()) {
             Some(ext) => ext,
             None => return,
         };
@@ -1176,7 +1176,6 @@ impl ClapPluginWrapper {
                 ClapId::new(param_id), // param_id (panics if u32::MAX, but we checked above)
                 Pckn::match_all(),     // pckn - match all notes
                 value,                 // value in plugin's native range
-                Cookie::empty(),       // no cookie
             );
             event_buffer.push(&event);
         }

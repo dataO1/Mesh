@@ -9,7 +9,14 @@ use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
-use rubato::{FftFixedInOut, Resampler};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::Timestamp;
+use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
+use rubato::{Fft, FixedSync, Resampler, WindowFunction};
 
 use crate::types::{StereoBuffer, StereoSample, Stem, SAMPLE_RATE};
 
@@ -762,11 +769,15 @@ fn resample_planar(
     let channels = input.len();
     let input_len = input.first().map_or(0, |c| c.len());
 
-    let mut resampler = FftFixedInOut::<f32>::new(
+    // One FFT per chunk: splitting it, as `Fft::new` does, shortens the filter
+    let mut resampler = Fft::<f32>::new_custom(
         source_rate as usize,
         target_rate as usize,
         1024, // chunk size
+        1,
         channels,
+        WindowFunction::BlackmanHarris2,
+        FixedSync::Both,
     )
     .map_err(|e| AudioFileError::IoError(format!("Resampler init failed: {}", e)))?;
 
@@ -778,7 +789,8 @@ fn resample_planar(
         .map(|_| Vec::with_capacity(needed + resampler.output_frames_max()))
         .collect();
     let mut chunk_in = vec![vec![0.0f32; chunk_size]; channels];
-    let mut chunk_out = resampler.output_buffer_allocate(true);
+    let chunk_out_size = resampler.output_frames_max();
+    let mut chunk_out = vec![vec![0.0f32; chunk_out_size]; channels];
 
     let mut pos = 0;
     while output.first().map_or(false, |c| c.len() < needed) {
@@ -792,7 +804,11 @@ fn resample_planar(
         }
 
         let (_, frames_out) = resampler
-            .process_into_buffer(&chunk_in, &mut chunk_out, None)
+            .process_into_buffer(
+                &SequentialSliceOfVecs::new(&chunk_in, channels, chunk_size).expect("sized above"),
+                &mut SequentialSliceOfVecs::new_mut(&mut chunk_out, channels, chunk_out_size).expect("sized above"),
+                None,
+            )
             .map_err(|e| AudioFileError::IoError(format!("Resampling failed: {}", e)))?;
         for (ch, buf) in output.iter_mut().enumerate() {
             buf.extend_from_slice(&chunk_out[ch][..frames_out]);
@@ -872,11 +888,6 @@ impl AudioFileReader {
     /// format information. All I/O happens here — subsequent reads are CPU-only.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, AudioFileError> {
         use std::time::Instant;
-        use symphonia::core::codecs::CODEC_TYPE_NULL;
-        use symphonia::core::formats::FormatOptions;
-        use symphonia::core::io::MediaSourceStream;
-        use symphonia::core::meta::MetadataOptions;
-        use symphonia::core::probe::Hint;
 
         let path_ref = path.as_ref();
         let read_start = Instant::now();
@@ -894,35 +905,19 @@ impl AudioFileReader {
         );
 
         // Probe with symphonia to get format info
-        let cursor = Cursor::new(Arc::clone(&data));
-        let mss = MediaSourceStream::new(Box::new(cursor), Default::default());
+        let ext = path_ref.extension().and_then(|e| e.to_str());
+        let (reader, codec_params, _) = Self::open_stream(Arc::clone(&data), ext)?;
 
-        let mut hint = Hint::new();
-        if let Some(ext) = path_ref.extension().and_then(|e| e.to_str()) {
-            hint.with_extension(ext);
-        }
-
-        let probed = symphonia::default::get_probe()
-            .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-            .map_err(|e| AudioFileError::InvalidFormat(format!("Probe failed: {}", e)))?;
-
-        let track = probed.format.tracks()
-            .iter()
-            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-            .ok_or_else(|| AudioFileError::InvalidFormat("No audio track found".into()))?;
-
-        let codec_params = &track.codec_params;
-
-        let channels = codec_params.channels
-            .map(|c| c.count() as u16)
-            .unwrap_or(8);
+        let channels = codec_params.channels.as_ref().map_or(8, |c| c.count() as u16);
 
         let sample_rate = codec_params.sample_rate
             .ok_or_else(|| AudioFileError::InvalidFormat("Unknown sample rate".into()))?;
 
         let bits_per_sample = codec_params.bits_per_sample.unwrap_or(16) as u16;
 
-        let total_frames = codec_params.n_frames
+        let total_frames = reader
+            .default_track(TrackType::Audio)
+            .and_then(|t| t.num_frames)
             .ok_or_else(|| AudioFileError::InvalidFormat("Unknown frame count".into()))?;
 
         let block_align = channels * (bits_per_sample / 8);
@@ -952,43 +947,109 @@ impl AudioFileReader {
         Ok(Self { format, data, total_frames })
     }
 
-    /// Create a new symphonia decoder from the in-memory data
-    ///
-    /// Each call creates a fresh decoder with its own Cursor — allowing
-    /// independent seek positions for parallel or sequential region reads.
-    fn create_decoder(&self) -> Result<(
-        Box<dyn symphonia::core::formats::FormatReader>,
-        Box<dyn symphonia::core::codecs::Decoder>,
-        u32, // track_id
-    ), AudioFileError> {
-        use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
-        use symphonia::core::formats::FormatOptions;
-        use symphonia::core::io::MediaSourceStream;
-        use symphonia::core::meta::MetadataOptions;
-        use symphonia::core::probe::Hint;
-
-        let cursor = Cursor::new(Arc::clone(&self.data));
-        let mss = MediaSourceStream::new(Box::new(cursor), Default::default());
-
+    /// Read the container of an audio file in memory: its reader, and the
+    /// parameters and ID of its audio track
+    fn open_stream(
+        data: Arc<[u8]>,
+        extension: Option<&str>,
+    ) -> Result<(Box<dyn FormatReader>, AudioCodecParameters, u32), AudioFileError> {
+        let mss = MediaSourceStream::new(Box::new(Cursor::new(data)), Default::default());
         let mut hint = Hint::new();
-        hint.with_extension("flac");
-
-        let probed = symphonia::default::get_probe()
-            .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        if let Some(ext) = extension {
+            hint.with_extension(ext);
+        }
+        let reader = symphonia::default::get_probe()
+            .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
             .map_err(|e| AudioFileError::InvalidFormat(format!("Probe failed: {}", e)))?;
-
-        let track = probed.format.tracks()
-            .iter()
-            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        let (params, track_id) = reader
+            .default_track(TrackType::Audio)
+            .and_then(|t| Some((t.codec_params.as_ref()?.audio()?.clone(), t.id)))
             .ok_or_else(|| AudioFileError::InvalidFormat("No audio track found".into()))?;
+        Ok((reader, params, track_id))
+    }
 
-        let track_id = track.id;
+    /// Decode up to `count` frames from frame `start` on. `write` gets the
+    /// position of a piece, counted from `start`, and its samples with all
+    /// eight channels interleaved.
+    ///
+    /// Each call uses its own decoder on the data in memory, so several can
+    /// run at once.
+    fn decode_frames(
+        &self,
+        start: usize,
+        count: usize,
+        mut write: impl FnMut(usize, &[f32]),
+    ) -> Result<(), AudioFileError> {
+        use symphonia::core::errors::Error;
 
-        let decoder = symphonia::default::get_codecs()
-            .make(&track.codec_params, &DecoderOptions::default())
+        const CH: usize = STEM_CHANNEL_COUNT as usize;
+
+        let (mut reader, params, track_id) = Self::open_stream(Arc::clone(&self.data), Some("flac"))?;
+        let mut decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(&params, &AudioDecoderOptions::default())
             .map_err(|e| AudioFileError::InvalidFormat(format!("Decoder init failed: {}", e)))?;
 
-        Ok((probed.format, decoder, track_id))
+        // A seek ends at the start of a FLAC frame, which can be before the
+        // wanted position. The frames in between are skipped here.
+        let mut skip = 0usize;
+        if start > 0 {
+            let to = SeekTo::Timestamp { ts: Timestamp::new(start as i64), track_id };
+            let seeked = reader
+                .seek(SeekMode::Accurate, to)
+                .map_err(|e| AudioFileError::IoError(format!("Seek failed: {}", e)))?;
+            let distance = seeked.required_ts.get() - seeked.actual_ts.get();
+            if distance < 0 {
+                log::warn!("Seek went {} frames too far (target {})", -distance, start);
+            }
+            skip = distance.max(0) as usize;
+        }
+
+        let mut position = 0usize;
+        let mut samples: Vec<f32> = Vec::new();
+        while position < count {
+            let packet = match reader.next_packet() {
+                Ok(Some(packet)) => packet,
+                Ok(None) => break,
+                Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(AudioFileError::IoError(format!("Decode error: {}", e))),
+            };
+            if packet.track_id != track_id {
+                continue;
+            }
+            let decoded = decoder
+                .decode(&packet)
+                .map_err(|e| AudioFileError::IoError(format!("Packet decode error: {}", e)))?;
+            samples.resize(decoded.samples_interleaved(), 0.0);
+            decoded.copy_to_slice_interleaved(&mut samples);
+
+            let frames = samples.len() / CH;
+            let skipped = skip.min(frames);
+            skip -= skipped;
+            let used = (frames - skipped).min(count - position);
+            write(position, &samples[skipped * CH..(skipped + used) * CH]);
+            position += used;
+        }
+        Ok(())
+    }
+
+    /// Decode up to `count` frames from frame `file_start` on into `stems`,
+    /// starting at `buffer_start`
+    fn decode_stems(
+        &self,
+        stems: &mut StemBuffers,
+        file_start: usize,
+        buffer_start: usize,
+        count: usize,
+    ) -> Result<(), AudioFileError> {
+        self.decode_frames(file_start, count, |position, samples| {
+            for (j, f) in samples.chunks_exact(STEM_CHANNEL_COUNT as usize).enumerate() {
+                let i = buffer_start + position + j;
+                stems.vocals.as_mut_slice()[i] = StereoSample::new(f[0], f[1]);
+                stems.drums.as_mut_slice()[i] = StereoSample::new(f[2], f[3]);
+                stems.bass.as_mut_slice()[i] = StereoSample::new(f[4], f[5]);
+                stems.other.as_mut_slice()[i] = StereoSample::new(f[6], f[7]);
+            }
+        })
     }
 
     /// Get the audio format
@@ -1020,7 +1081,6 @@ impl AudioFileReader {
     /// into 4 stereo stem buffers. Resamples if the file rate differs from target.
     pub fn read_all_stems_to(&self, target_sample_rate: u32) -> Result<StemBuffers, AudioFileError> {
         use std::time::Instant;
-        use symphonia::core::audio::SampleBuffer;
 
         let frame_count = self.total_frames as usize;
 
@@ -1035,51 +1095,7 @@ impl AudioFileReader {
 
         // Decode timing
         let decode_start = Instant::now();
-        let (mut format_reader, mut decoder, track_id) = self.create_decoder()?;
-
-        let mut write_pos = 0usize;
-        let mut sample_buf: Option<SampleBuffer<f32>> = None;
-
-        loop {
-            let packet = match format_reader.next_packet() {
-                Ok(p) => p,
-                Err(symphonia::core::errors::Error::IoError(e))
-                    if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(AudioFileError::IoError(format!("Decode error: {}", e))),
-            };
-
-            if packet.track_id() != track_id {
-                continue;
-            }
-
-            let decoded = decoder.decode(&packet)
-                .map_err(|e| AudioFileError::IoError(format!("Packet decode error: {}", e)))?;
-
-            // Initialize sample buffer on first decode
-            if sample_buf.is_none() {
-                let spec = *decoded.spec();
-                let duration = decoded.capacity() as u64;
-                sample_buf = Some(SampleBuffer::new(duration, spec));
-            }
-
-            if let Some(ref mut buf) = sample_buf {
-                buf.copy_interleaved_ref(decoded);
-                let samples = buf.samples();
-                let ch = 8;
-                let packet_frames = samples.len() / ch;
-
-                let frames_to_write = packet_frames.min(frame_count.saturating_sub(write_pos));
-                for j in 0..frames_to_write {
-                    let base = j * ch;
-                    let i = write_pos + j;
-                    stems.vocals.as_mut_slice()[i] = StereoSample::new(samples[base], samples[base + 1]);
-                    stems.drums.as_mut_slice()[i] = StereoSample::new(samples[base + 2], samples[base + 3]);
-                    stems.bass.as_mut_slice()[i] = StereoSample::new(samples[base + 4], samples[base + 5]);
-                    stems.other.as_mut_slice()[i] = StereoSample::new(samples[base + 6], samples[base + 7]);
-                }
-                write_pos += frames_to_write;
-            }
-        }
+        self.decode_stems(&mut stems, 0, 0, frame_count)?;
 
         let decode_elapsed = decode_start.elapsed();
         let raw_bytes = frame_count * 8 * 2; // 8 channels × 2 bytes (16-bit)
@@ -1119,7 +1135,6 @@ impl AudioFileReader {
         target_sample_rate: u32,
     ) -> Result<StereoBuffer, AudioFileError> {
         use std::time::Instant;
-        use symphonia::core::audio::SampleBuffer;
 
         let frame_count = self.total_frames as usize;
         let ch_offset = stem as usize * 2; // Vocals=0, Drums=2, Bass=4, Other=6
@@ -1132,47 +1147,12 @@ impl AudioFileReader {
         );
 
         let decode_start = Instant::now();
-        let (mut format_reader, mut decoder, track_id) = self.create_decoder()?;
-
-        let mut write_pos = 0usize;
-        let mut sample_buf: Option<SampleBuffer<f32>> = None;
-
-        loop {
-            let packet = match format_reader.next_packet() {
-                Ok(p) => p,
-                Err(symphonia::core::errors::Error::IoError(e))
-                    if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(AudioFileError::IoError(format!("Decode error: {}", e))),
-            };
-
-            if packet.track_id() != track_id {
-                continue;
+        let slice = buffer.as_mut_slice();
+        self.decode_frames(0, frame_count, |position, samples| {
+            for (j, f) in samples.chunks_exact(STEM_CHANNEL_COUNT as usize).enumerate() {
+                slice[position + j] = StereoSample::new(f[ch_offset], f[ch_offset + 1]);
             }
-
-            let decoded = decoder.decode(&packet)
-                .map_err(|e| AudioFileError::IoError(format!("Packet decode error: {}", e)))?;
-
-            if sample_buf.is_none() {
-                let spec = *decoded.spec();
-                let duration = decoded.capacity() as u64;
-                sample_buf = Some(SampleBuffer::new(duration, spec));
-            }
-
-            if let Some(ref mut buf) = sample_buf {
-                buf.copy_interleaved_ref(decoded);
-                let samples = buf.samples();
-                let ch = 8;
-                let packet_frames = samples.len() / ch;
-
-                let frames_to_write = packet_frames.min(frame_count.saturating_sub(write_pos));
-                let slice = buffer.as_mut_slice();
-                for j in 0..frames_to_write {
-                    let base = j * ch + ch_offset;
-                    slice[write_pos + j] = StereoSample::new(samples[base], samples[base + 1]);
-                }
-                write_pos += frames_to_write;
-            }
-        }
+        })?;
 
         let decode_elapsed = decode_start.elapsed();
         let raw_bytes = frame_count * 8 * 2;
@@ -1221,68 +1201,7 @@ impl AudioFileReader {
         buffer_start: usize,
         count: usize,
     ) -> Result<(), AudioFileError> {
-        use symphonia::core::audio::SampleBuffer;
-        use symphonia::core::formats::SeekTo;
-
-        let (mut format_reader, mut decoder, track_id) = self.create_decoder()?;
-
-        // Seek to the start frame (if not at beginning)
-        if file_start > 0 {
-            format_reader.seek(
-                symphonia::core::formats::SeekMode::Accurate,
-                SeekTo::TimeStamp {
-                    ts: file_start as u64,
-                    track_id,
-                },
-            ).map_err(|e| AudioFileError::IoError(format!("Seek failed: {}", e)))?;
-        }
-
-        // Decode `count` frames
-        let mut frames_written = 0usize;
-        let mut sample_buf: Option<SampleBuffer<f32>> = None;
-
-        while frames_written < count {
-            let packet = match format_reader.next_packet() {
-                Ok(p) => p,
-                Err(symphonia::core::errors::Error::IoError(e))
-                    if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(AudioFileError::IoError(format!("Decode error: {}", e))),
-            };
-
-            if packet.track_id() != track_id {
-                continue;
-            }
-
-            let decoded = decoder.decode(&packet)
-                .map_err(|e| AudioFileError::IoError(format!("Packet decode error: {}", e)))?;
-
-            if sample_buf.is_none() {
-                let spec = *decoded.spec();
-                let duration = decoded.capacity() as u64;
-                sample_buf = Some(SampleBuffer::new(duration, spec));
-            }
-
-            if let Some(ref mut buf) = sample_buf {
-                buf.copy_interleaved_ref(decoded);
-                let samples = buf.samples();
-                let ch = 8;
-                let packet_frames = samples.len() / ch;
-                let frames_to_write = packet_frames.min(count - frames_written);
-
-                for j in 0..frames_to_write {
-                    let base = j * ch;
-                    let i = buffer_start + frames_written + j;
-                    stems.vocals.as_mut_slice()[i] = StereoSample::new(samples[base], samples[base + 1]);
-                    stems.drums.as_mut_slice()[i] = StereoSample::new(samples[base + 2], samples[base + 3]);
-                    stems.bass.as_mut_slice()[i] = StereoSample::new(samples[base + 4], samples[base + 5]);
-                    stems.other.as_mut_slice()[i] = StereoSample::new(samples[base + 6], samples[base + 7]);
-                }
-
-                frames_written += frames_to_write;
-            }
-        }
-
-        Ok(())
+        self.decode_stems(stems, file_start, buffer_start, count)
     }
 
     /// Decode a region of the FLAC file into a new owned StemBuffers.
@@ -1298,99 +1217,11 @@ impl AudioFileReader {
         file_start: usize,
         count: usize,
     ) -> Result<StemBuffers, AudioFileError> {
-        use symphonia::core::audio::SampleBuffer;
-        use symphonia::core::formats::SeekTo;
-
-        let (mut format_reader, mut decoder, track_id) = self.create_decoder()?;
-
-        // Seek to the start frame.
-        // Symphonia seeks to the nearest sync point (FLAC frame boundary), which
-        // may be before our target. We must skip the leading frames ourselves —
-        // the decoder does NOT trim automatically.
-        let mut skip_frames = 0usize;
-        if file_start > 0 {
-            let seeked = format_reader.seek(
-                symphonia::core::formats::SeekMode::Accurate,
-                SeekTo::TimeStamp {
-                    ts: file_start as u64,
-                    track_id,
-                },
-            ).map_err(|e| AudioFileError::IoError(format!("Seek failed: {}", e)))?;
-
-            if seeked.actual_ts < seeked.required_ts {
-                skip_frames = (seeked.required_ts - seeked.actual_ts) as usize;
-                log::debug!(
-                    "decode_region: skipping {} leading frames (seeked to {} for target {})",
-                    skip_frames, seeked.actual_ts, seeked.required_ts
-                );
-            } else if seeked.actual_ts > seeked.required_ts {
-                log::warn!(
-                    "decode_region: seek overshot forward actual={} required={}",
-                    seeked.actual_ts, seeked.required_ts
-                );
-            }
-        }
-
         let mut stems = StemBuffers::with_length(count);
-        let mut frames_written = 0usize;
-        let mut sample_buf: Option<SampleBuffer<f32>> = None;
-
-        while frames_written < count {
-            let packet = match format_reader.next_packet() {
-                Ok(p) => p,
-                Err(symphonia::core::errors::Error::IoError(e))
-                    if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(AudioFileError::IoError(format!("Decode error: {}", e))),
-            };
-
-            if packet.track_id() != track_id {
-                continue;
-            }
-
-            let decoded = decoder.decode(&packet)
-                .map_err(|e| AudioFileError::IoError(format!("Packet decode error: {}", e)))?;
-
-            if sample_buf.is_none() {
-                let spec = *decoded.spec();
-                let duration = decoded.capacity() as u64;
-                sample_buf = Some(SampleBuffer::new(duration, spec));
-            }
-
-            if let Some(ref mut buf) = sample_buf {
-                buf.copy_interleaved_ref(decoded);
-                let samples = buf.samples();
-                let ch = 8;
-                let packet_frames = samples.len() / ch;
-
-                // Skip leading frames from seek overshoot (sync point before target)
-                let offset = if skip_frames > 0 {
-                    let to_skip = skip_frames.min(packet_frames);
-                    skip_frames -= to_skip;
-                    to_skip
-                } else {
-                    0
-                };
-
-                let available = packet_frames - offset;
-                let frames_to_write = available.min(count - frames_written);
-
-                for j in 0..frames_to_write {
-                    let base = (offset + j) * ch;
-                    let i = frames_written + j;
-                    stems.vocals.as_mut_slice()[i] = StereoSample::new(samples[base], samples[base + 1]);
-                    stems.drums.as_mut_slice()[i] = StereoSample::new(samples[base + 2], samples[base + 3]);
-                    stems.bass.as_mut_slice()[i] = StereoSample::new(samples[base + 4], samples[base + 5]);
-                    stems.other.as_mut_slice()[i] = StereoSample::new(samples[base + 6], samples[base + 7]);
-                }
-
-                frames_written += frames_to_write;
-            }
-        }
-
+        self.decode_stems(&mut stems, file_start, 0, count)?;
         Ok(stems)
     }
 }
-
 
 /// Result of loading a single stem from a track file.
 ///

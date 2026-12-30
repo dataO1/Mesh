@@ -51,7 +51,7 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{BufferSize as CpalBufferSize, SampleFormat, Stream, StreamConfig};
 
 use super::config::{AudioConfig, BufferSize, OutputMode, DEFAULT_BUFFER_SIZE, MAX_BUFFER_SIZE};
-use super::device::{find_device_by_id, get_cpal_default_device};
+use super::device::{device_name, find_device_by_id, get_cpal_default_device};
 use super::engine_output::EngineOutput;
 use super::error::{AudioError, AudioResult};
 use crate::db::DatabaseService;
@@ -149,12 +149,12 @@ fn start_master_only(
         None => get_cpal_default_device()?,
     };
 
-    let device_name = device.name().unwrap_or_else(|_| "Unknown".to_string());
+    let device_name = device_name(&device).unwrap_or_else(|| "Unknown".to_string());
     log::info!("Using audio device: {}", device_name);
 
     // Get supported config with buffer size preference
     let (supported_config, buffer_size) = get_output_config(&device, config)?;
-    let sample_rate = supported_config.sample_rate().0;
+    let sample_rate = supported_config.sample_rate();
 
     // Build the stream config with buffer size
     let stream_config = StreamConfig {
@@ -253,8 +253,8 @@ fn start_master_and_cue(
         None => get_cpal_default_device()?,
     };
 
-    let master_name = master_device.name().unwrap_or_else(|_| "Unknown".to_string());
-    let cue_name = cue_device.name().unwrap_or_else(|_| "Unknown".to_string());
+    let master_name = device_name(&master_device).unwrap_or_else(|| "Unknown".to_string());
+    let cue_name = device_name(&cue_device).unwrap_or_else(|| "Unknown".to_string());
     log::info!("Master device: {}", master_name);
     log::info!("Cue device: {}", cue_name);
 
@@ -262,8 +262,8 @@ fn start_master_and_cue(
     let (master_supported, master_buffer_size) = get_output_config(&master_device, config)?;
     let (cue_supported, cue_buffer_size) = get_output_config(&cue_device, config)?;
 
-    let master_sample_rate = master_supported.sample_rate().0;
-    let cue_sample_rate = cue_supported.sample_rate().0;
+    let master_sample_rate = master_supported.sample_rate();
+    let cue_sample_rate = cue_supported.sample_rate();
 
     // For now, require same sample rate (could add resampling later)
     if master_sample_rate != cue_sample_rate {
@@ -419,8 +419,8 @@ fn get_output_config(
         .filter(|c| c.channels() >= 2)
         // Check if target sample rate is in range
         .filter(|c| {
-            target_sample_rate >= c.min_sample_rate().0
-                && target_sample_rate <= c.max_sample_rate().0
+            target_sample_rate >= c.min_sample_rate()
+                && target_sample_rate <= c.max_sample_rate()
         })
         .next()
         .or_else(|| {
@@ -436,17 +436,17 @@ fn get_output_config(
         })?;
 
     // Create the final config with the desired sample rate
-    let sample_rate = if target_sample_rate >= best_config.min_sample_rate().0
-        && target_sample_rate <= best_config.max_sample_rate().0
+    let sample_rate = if target_sample_rate >= best_config.min_sample_rate()
+        && target_sample_rate <= best_config.max_sample_rate()
     {
-        cpal::SampleRate(target_sample_rate)
+        target_sample_rate
     } else {
         // Device doesn't support requested rate - use max supported rate
         let fallback = best_config.max_sample_rate();
         log::warn!(
             "Audio device doesn't support {}Hz, using {}Hz (converted at the output)",
             target_sample_rate,
-            fallback.0
+            fallback
         );
         fallback
     };
@@ -480,6 +480,17 @@ fn get_output_config(
     Ok((stream_config, buffer_size))
 }
 
+/// Errors and notices of a running stream. The stream goes on after some.
+fn log_stream_error(output: &str, err: cpal::Error) {
+    use cpal::ErrorKind;
+    match err.kind() {
+        ErrorKind::Xrun => log::warn!("{output}: the sound card ran out of audio"),
+        ErrorKind::DeviceChanged => log::info!("{output}: now playing on the new default device"),
+        ErrorKind::RealtimeDenied => log::warn!("{output}: the system gave the audio thread no high priority: {err}"),
+        _ => log::error!("{output} audio stream error: {err}"),
+    }
+}
+
 /// Build the master output stream
 fn build_output_stream(
     device: &cpal::Device,
@@ -491,16 +502,15 @@ fn build_output_stream(
 
     let stream = device
         .build_output_stream(
-            config,
+            *config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
                 let mut state = state.lock().unwrap();
 
                 // Measure the real output latency from CPAL timestamps, in engine samples
                 let ts = info.timestamp();
-                if let Some(d) = ts.playback.duration_since(&ts.callback) {
-                    let samples = (d.as_secs_f64() * SAMPLE_RATE as f64) as u64;
-                    output_latency_arc.store(samples + state.latency(), Ordering::Relaxed);
-                }
+                let ahead = ts.playback.duration_since(ts.callback);
+                let samples = (ahead.as_secs_f64() * SAMPLE_RATE as f64) as u64;
+                output_latency_arc.store(samples + state.latency(), Ordering::Relaxed);
 
                 let n_frames = data.len() / channels;
 
@@ -528,9 +538,7 @@ fn build_output_stream(
                     }
                 }
             },
-            move |err| {
-                log::error!("Master audio stream error: {}", err);
-            },
+            |err| log_stream_error("Master", err),
             None, // No timeout (blocking)
         )
         .map_err(|e| AudioError::StreamBuildError(e.to_string()))?;
@@ -553,16 +561,15 @@ fn build_master_stream_dual(
 
     let stream = device
         .build_output_stream(
-            config,
+            *config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
                 let mut state = state.lock().unwrap();
 
                 // Measure the real output latency from CPAL timestamps, in engine samples
                 let ts = info.timestamp();
-                if let Some(d) = ts.playback.duration_since(&ts.callback) {
-                    let samples = (d.as_secs_f64() * SAMPLE_RATE as f64) as u64;
-                    output_latency_arc.store(samples + state.latency(), Ordering::Relaxed);
-                }
+                let ahead = ts.playback.duration_since(ts.callback);
+                let samples = (ahead.as_secs_f64() * SAMPLE_RATE as f64) as u64;
+                output_latency_arc.store(samples + state.latency(), Ordering::Relaxed);
 
                 let n_frames = data.len() / channels;
 
@@ -601,9 +608,7 @@ fn build_master_stream_dual(
                     }
                 }
             },
-            move |err| {
-                log::error!("Master audio stream error: {}", err);
-            },
+            |err| log_stream_error("Master", err),
             None,
         )
         .map_err(|e| AudioError::StreamBuildError(e.to_string()))?;
@@ -624,7 +629,7 @@ fn build_cue_stream_lockfree(
 
     let stream = device
         .build_output_stream(
-            config,
+            *config,
             move |data: &mut [f32], _info: &cpal::OutputCallbackInfo| {
                 let n_frames = data.len() / channels;
 
@@ -655,9 +660,7 @@ fn build_cue_stream_lockfree(
                     }
                 }
             },
-            move |err| {
-                log::error!("Cue audio stream error: {}", err);
-            },
+            |err| log_stream_error("Cue", err),
             None,
         )
         .map_err(|e| AudioError::StreamBuildError(e.to_string()))?;

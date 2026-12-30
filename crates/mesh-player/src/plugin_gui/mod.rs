@@ -1,11 +1,8 @@
-//! Plugin GUI management for CLAP plugins
+//! Learning parameters from the windows of CLAP plugins
 //!
-//! This module provides floating window management for CLAP plugin GUIs,
-//! enabling parameter learning through GUI interaction.
+//! While learning, the parameter that is moved in a plugin's own window is
+//! assigned to the waiting knob.
 
-use std::collections::HashMap;
-
-use baseview::WindowHandle;
 use crossbeam::channel::{self, Receiver, Sender};
 
 /// Events sent from the GUI manager to the UI
@@ -20,22 +17,6 @@ pub enum PluginGuiEvent {
         /// The parameter name
         param_name: String,
     },
-    /// Plugin GUI was closed
-    GuiClosed {
-        effect_id: String,
-    },
-}
-
-/// Tracks an open plugin GUI window
-struct OpenPluginGui {
-    /// Window handle (for closing)
-    #[allow(dead_code)]
-    handle: WindowHandle,
-    /// Effect ID
-    effect_id: String,
-    /// Window size
-    #[allow(dead_code)]
-    size: (u32, u32),
 }
 
 /// Learning mode target - which knob is waiting for parameter assignment
@@ -49,9 +30,6 @@ pub struct LearningTarget {
 
 /// Manager for plugin GUI windows and parameter learning
 pub struct PluginGuiManager {
-    /// Currently open plugin GUIs: effect_id -> window info
-    open_guis: HashMap<String, OpenPluginGui>,
-
     /// Current learning target (if any)
     learning_target: Option<LearningTarget>,
 
@@ -67,21 +45,10 @@ impl PluginGuiManager {
     pub fn new() -> Self {
         let (sender, receiver) = channel::bounded(64);
         Self {
-            open_guis: HashMap::new(),
             learning_target: None,
             event_sender: sender,
             event_receiver: receiver,
         }
-    }
-
-    /// Check if a plugin GUI is currently open
-    pub fn is_gui_open(&self, effect_id: &str) -> bool {
-        self.open_guis.contains_key(effect_id)
-    }
-
-    /// Get the number of open GUIs
-    pub fn open_gui_count(&self) -> usize {
-        self.open_guis.len()
     }
 
     /// Start learning mode for a specific knob
@@ -179,33 +146,11 @@ impl PluginGuiManager {
 
         None
     }
-
-    /// Close a plugin GUI
-    pub fn close_gui(&mut self, effect_id: &str) {
-        if let Some(_gui) = self.open_guis.remove(effect_id) {
-            log::info!("Closed GUI for effect '{}'", effect_id);
-            // Window will be closed when handle is dropped
-        }
-    }
-
-    /// Close all plugin GUIs
-    pub fn close_all_guis(&mut self) {
-        let ids: Vec<_> = self.open_guis.keys().cloned().collect();
-        for id in ids {
-            self.close_gui(&id);
-        }
-    }
 }
 
 impl Default for PluginGuiManager {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl Drop for PluginGuiManager {
-    fn drop(&mut self) {
-        self.close_all_guis();
     }
 }
 

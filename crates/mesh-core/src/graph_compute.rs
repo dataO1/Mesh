@@ -478,9 +478,8 @@ pub fn compute_tsne_layout(
 
     let perplexity = ((n as f32).sqrt() / 2.0).clamp(5.0, 50.0);
 
-    let mut tsne = bhtsne::tSNE::new(&samples);
-    tsne.embedding_dim(2)
-        .perplexity(perplexity)
+    let mut tsne = bhtsne::tSNE::<f32, _, 2>::new(&samples);
+    tsne.perplexity(perplexity)
         .epochs(750)
         .barnes_hut(0.5, |a: &&[f32], b: &&[f32]| {
             a.iter().zip(b.iter())
