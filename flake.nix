@@ -176,16 +176,21 @@
         # Apps (container-based builds for portability)
         # =======================================================================
 
-        # Windows cross-compilation (container-based)
-        # Pass Linux essentia for host builds (cross-compilation needs both)
-        buildWindowsApp = import ./nix/apps/build-windows.nix {
-          inherit pkgs;
-          essentiaLinux = common.essentia;
+        # The packages for Linux (.deb, runs on every system since glibc 2.35)
+        # and Windows (.zip) are built in containers, see packaging/container.sh
+        containerApp = name: command: pkgs.writeShellApplication {
+          inherit name;
+          runtimeInputs = [ pkgs.podman pkgs.coreutils ];
+          text = ''
+            if [[ ! -x packaging/container.sh ]]; then
+              echo "Run this in Mesh's folder" >&2
+              exit 1
+            fi
+            exec packaging/container.sh ${command}
+          '';
         };
-
-        # Portable .deb build (container-based, Ubuntu 22.04 for glibc 2.35)
-        # One build for every computer, with or without a graphics card
-        buildDebApp = import ./nix/apps/build-deb.nix { inherit pkgs; };
+        buildDebApp = containerApp "build-deb" "linux packaging/build-linux.sh";
+        buildWindowsApp = containerApp "build-windows" "windows packaging/build-windows.sh";
 
         # ONNX model conversion (Demucs PyTorch → ONNX)
         convertModelApp = import ./nix/apps/convert-model.nix {

@@ -22,7 +22,7 @@ let
   clangInclude = "${pkgs.llvmPackages.libclang.lib}/lib/clang/${pkgs.lib.versions.major pkgs.llvmPackages.libclang.version}/include";
 
   # ONNX Runtime for ML analysis (x86_64 Linux). The same build the .deb
-  # bundles (nix/apps/build-deb.nix). Stem separation has its own engine.
+  # bundles (packaging/images/linux.Dockerfile). Stem separation has its own engine.
   ortEnabled = pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64;
   onnxruntime = pkgs.fetchzip {
     url = "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz";
@@ -143,26 +143,7 @@ pkgs.mkShell {
   '' + ''
 
     # Setup patched crates (referenced by [patch.crates-io] in Cargo.toml)
-    # Downloads directly from crates.io to avoid chicken-and-egg with cargo fetch
-    mkdir -p patches
-
-    # libpd-sys: 32-bit floats (required for PD external compatibility)
-    if [ ! -d "patches/libpd-sys" ]; then
-      echo "Setting up libpd-sys patch for 32-bit float compatibility..."
-      curl -sL https://crates.io/api/v1/crates/libpd-sys/0.3.4/download | tar xz -C patches
-      mv patches/libpd-sys-0.3.4 patches/libpd-sys
-      sed -i 's/const PD_FLOATSIZE: &str = "64"/const PD_FLOATSIZE: \&str = "32"/' patches/libpd-sys/build.rs
-      echo "  ✓ Patched libpd-sys for 32-bit floats"
-    fi
-
-    # libpd-rs: c_char portability (i8 on x86_64, u8 on aarch64)
-    if [ ! -d "patches/libpd-rs" ]; then
-      echo "Setting up libpd-rs patch for c_char portability..."
-      curl -sL https://crates.io/api/v1/crates/libpd-rs/0.2.0/download | tar xz -C patches
-      mv patches/libpd-rs-0.2.0 patches/libpd-rs
-      sed -i 's/\*const i8/\*const os::raw::c_char/g' patches/libpd-rs/src/functions/receive.rs
-      echo "  ✓ Patched libpd-rs for c_char portability"
-    fi
+    [ -x packaging/patched-crates.sh ] && packaging/patched-crates.sh
 
     # Commented out: libtorch for nn~ Pure Data external (nix run .#build-nn-tilde)
     # nn~ is not built by CI — uncomment if you need to build it locally
