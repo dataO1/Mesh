@@ -335,7 +335,7 @@ The device boots directly into mesh-player in fullscreen kiosk mode (NixOS + cag
 
 **Quick start:**
 
-1. Download the SD image from [GitHub Releases](https://github.com/dataO1/Mesh/releases) (look for `sdimage-*` tags)
+1. Download the SD image from [GitHub Releases](https://github.com/dataO1/Mesh/releases) (the newest one named "Orange Pi 5: SD card image")
 2. Flash: `zstdcat nixos-sd-image-*.img.zst | sudo dd of=/dev/sdX bs=4M status=progress`
 3. Boot — mesh-player starts automatically
 
