@@ -41,8 +41,6 @@ pub enum UsbCommand {
         device_path: PathBuf,
         /// Local playlists to export
         playlists: Vec<NodeId>,
-        /// Local collection root for resolving track paths
-        local_collection_root: PathBuf,
     },
 
     /// Start the export operation
@@ -210,12 +208,14 @@ pub enum UsbMessage {
         error: String,
     },
 
-    /// Export completed successfully
+    /// Everything is on the stick, it can be removed
     ExportComplete {
         /// How long the export took
         duration: Duration,
-        /// Number of tracks exported
+        /// Number of tracks copied
         tracks_exported: usize,
+        /// Number of tracks that only got new metadata
+        tracks_updated: usize,
         /// Any files that failed (with error messages)
         failed_files: Vec<(String, String)>,
     },
@@ -236,6 +236,9 @@ pub enum UsbMessage {
 
     /// Preset files copied to USB
     ExportPresetsCopied,
+
+    /// Writing the database and waiting until everything is on the stick
+    ExportFinalizing,
 
     // ─────────────────────────────────────────────────────────────────
     // General
@@ -304,13 +307,11 @@ impl UsbMessage {
             UsbMessage::ExportTrackFailed { filename, error, .. } => {
                 format!("Failed: {} - {}", filename, error)
             }
-            UsbMessage::ExportComplete { tracks_exported, duration, failed_files } => {
-                if failed_files.is_empty() {
-                    format!("Export complete: {} tracks in {:.1}s", tracks_exported, duration.as_secs_f64())
-                } else {
-                    format!("Export complete: {} tracks, {} failed in {:.1}s", tracks_exported, failed_files.len(), duration.as_secs_f64())
-                }
+            UsbMessage::ExportComplete { tracks_exported, tracks_updated, duration, failed_files } => {
+                format!("Export complete: {} tracks copied, {} updated, {} failed in {:.1}s",
+                    tracks_exported, tracks_updated, failed_files.len(), duration.as_secs_f64())
             }
+            UsbMessage::ExportFinalizing => "Writing the database to the stick".to_string(),
             UsbMessage::ExportError(e) => format!("Export failed: {}", e),
             UsbMessage::ExportCancelled => "Export cancelled".to_string(),
             UsbMessage::ExportUpdatingDatabase { completed, total } => {

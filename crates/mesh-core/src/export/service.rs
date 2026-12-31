@@ -1,689 +1,340 @@
-//! Export service with optimized sequential pipeline for USB flash
+//! The export pipeline
 //!
-//! Key optimization: separates file I/O (sequential to USB) from DB I/O (local SSD).
-//! The old approach interleaved WAV copies with DB writes via par_iter — worst of both
-//! worlds for flash storage. The new pipeline:
+//! 1. Open a local copy of the stick's database
+//! 2. Copy presets and settings
+//! 3. Copy new track files, one after the other
+//! 4. Bring the database copy up to date and check it
+//! 5. Write it to the stick, read it back, and swap it in
+//! 6. Delete track files that are no longer needed
+//! 7. Flush the stick
 //!
-//! 1. Presets: Copy small YAML files to USB
-//! 2. Staging: Copy USB mesh.db to local temp dir, open as DatabaseService
-//! 3. File copy: Sequential 1 MB buffered writes to USB, batch syncfs at end
-//! 4. DB update: All metadata/playlist ops against local staging DB
-//! 5. DB writeback: Copy staging DB back to USB (single large sequential write)
-//! 6. Delete: Remove obsolete track files from USB
-//!
-//! This eliminates random writes to USB flash entirely.
+//! `Complete` is only sent after step 7. Until the swap in step 5 the stick
+//! keeps its old database, so an export that is cancelled or fails leaves a
+//! stick that works as before.
 
 use super::ExportProgress;
-use crate::db::DatabaseService;
+use crate::db::{DatabaseService, Track};
 use crate::usb::cache::clear_usb_database;
-use crate::usb::sync::{copy_large_file, SyncPlan, PlaylistTrack};
+use crate::usb::durable::{self, with_suffix, Stick, PART_SUFFIX};
+use crate::usb::sync::{file_name, open_copy_of_database, StageError, SyncPlan, JOURNAL_SUFFIXES};
+use crate::usb::{ExportableConfig, UsbError};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Thread pool service for USB export operations
+/// The database is swapped in completely or not at all, whatever the user
+/// clicks meanwhile
+static NOT_CANCELLABLE: AtomicBool = AtomicBool::new(false);
+
+/// What to export where
+pub struct ExportRequest {
+    pub plan: SyncPlan,
+    pub local_db: Arc<DatabaseService>,
+    /// The `mesh-collection` folder on the stick, with a `tracks` folder in it
+    pub usb_root: PathBuf,
+    /// Settings for the player
+    pub config: Option<ExportableConfig>,
+    /// Free space on the stick, if known
+    pub available_bytes: Option<u64>,
+}
+
+/// Run an export in a thread of its own.
 ///
-/// Owns a single-thread pool and coordinates the sequential export pipeline.
-/// DB operations are batched against a local staging copy — not the USB drive.
-pub struct ExportService {
-    /// Thread pool for export (single thread — pipeline is sequential by design)
-    thread_pool: rayon::ThreadPool,
-    /// Cancellation flag shared with workers
-    cancel_flag: Arc<AtomicBool>,
+/// The last message is always `Complete`, `Cancelled` or `Failed`. Setting
+/// `cancel` stops it at the next opportunity.
+pub fn start_export(request: ExportRequest, cancel: Arc<AtomicBool>) -> Receiver<ExportProgress> {
+    let (progress, receiver) = channel();
+    std::thread::spawn(move || {
+        let result = catch_unwind(AssertUnwindSafe(|| Export { request, cancel: &cancel, progress: &progress, failed: Vec::new() }.run()));
+        let last = match result {
+            Ok(Ok(complete)) => complete,
+            Ok(Err(UsbError::Cancelled)) => ExportProgress::Cancelled,
+            Ok(Err(e)) => ExportProgress::Failed(e),
+            Err(_) => ExportProgress::Failed(UsbError::IoError("The export crashed, see the log".to_string())),
+        };
+        log::info!("[export] {}", last.description());
+        let _ = progress.send(last);
+    });
+    receiver
 }
 
-impl ExportService {
-    /// Create a new export service with a single worker thread
-    ///
-    /// Sequential pipeline: parallel threads caused random I/O on USB flash.
-    pub fn new() -> Self {
-        let thread_pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
-            .thread_name(|i| format!("usb-export-{}", i))
-            .build()
-            .expect("Failed to create export thread pool");
-
-        Self {
-            thread_pool,
-            cancel_flag: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    /// Execute the export plan
-    ///
-    /// Pipeline:
-    /// 1. Copy presets to USB (small YAML files)
-    /// 2. Stage USB database locally (fast SSD copy)
-    /// 3. Sequential WAV copy to USB (1 MB buffered, fsync per file)
-    /// 4. Update staging DB (metadata + playlists + deletions)
-    /// 5. Write staging DB back to USB (single sequential copy)
-    /// 6. Delete obsolete track files from USB
-    ///
-    /// Returns a receiver for progress messages.
-    pub fn start_export(
-        &self,
-        plan: SyncPlan,
-        local_db: Arc<DatabaseService>,
-        usb_collection_root: &Path,
-    ) -> Receiver<ExportProgress> {
-        // Reset cancellation flag
-        self.cancel_flag.store(false, Ordering::SeqCst);
-
-        let (progress_tx, progress_rx) = channel();
-        let cancel_flag = self.cancel_flag.clone();
-        let usb_root = usb_collection_root.to_path_buf();
-
-        let total_tracks = plan.tracks_to_copy.len() + plan.tracks_to_update.len();
-        let total_bytes = plan.total_bytes;
-        let tracks_to_copy = plan.tracks_to_copy.clone();
-        let tracks_to_update = plan.tracks_to_update.clone();
-        let playlists_to_create = plan.playlists_to_create.clone();
-        let playlist_tracks_to_add = plan.playlist_tracks_to_add.clone();
-        let playlist_tracks_to_remove = plan.playlist_tracks_to_remove.clone();
-        let playlists_to_delete = plan.playlists_to_delete.clone();
-        let tracks_to_delete = plan.tracks_to_delete.clone();
-
-        self.thread_pool.spawn(move || {
-            let start_time = Instant::now();
-            let mut tracks_exported: usize = 0;
-            let mut bytes_exported: u64 = 0;
-            let mut failed_files: Vec<(String, String)> = Vec::new();
-
-            // Send Started immediately so the UI transitions before any I/O
-            let _ = progress_tx.send(ExportProgress::Started {
-                total_tracks,
-                total_bytes,
-            });
-
-            // ================================================================
-            // Phase 0: Copy preset files (small YAML files)
-            // ================================================================
-            {
-                let t = Instant::now();
-                let local_root = local_db.collection_root();
-                let presets_stems_src = local_root.join("presets/stems");
-                let presets_decks_src = local_root.join("presets/decks");
-                let slicer_src = local_root.join("slicer-presets.yaml");
-
-                if presets_stems_src.exists() {
-                    if let Err(e) = copy_dir_all(&presets_stems_src, &usb_root.join("presets/stems")) {
-                        log::warn!("Failed to copy stem presets: {}", e);
-                    }
-                }
-                if presets_decks_src.exists() {
-                    if let Err(e) = copy_dir_all(&presets_decks_src, &usb_root.join("presets/decks")) {
-                        log::warn!("Failed to copy deck presets: {}", e);
-                    }
-                }
-                if slicer_src.exists() {
-                    let slicer_dst = usb_root.join("slicer-presets.yaml");
-                    if let Err(e) = std::fs::copy(&slicer_src, &slicer_dst) {
-                        log::warn!("Failed to copy slicer presets: {}", e);
-                    } else if let Ok(f) = std::fs::File::open(&slicer_dst) {
-                        let _ = f.sync_all();
-                    }
-                }
-                log::info!("[export] Phase 0 (presets to USB): {:.1}s", t.elapsed().as_secs_f64());
-                let _ = progress_tx.send(ExportProgress::PresetsCopied);
-            }
-
-            // ================================================================
-            // Phase 1: Stage USB database locally
-            // ================================================================
-            // Copy mesh.db from USB to a local temp directory, then open it.
-            // All DB operations happen against this fast local copy.
-            let t_phase1 = Instant::now();
-            let temp_dir = match tempfile::TempDir::new() {
-                Ok(d) => d,
-                Err(e) => {
-                    log::error!("Failed to create temp directory for staging DB: {}", e);
-                    let _ = progress_tx.send(ExportProgress::Complete {
-                        duration: start_time.elapsed(),
-                        tracks_exported: 0,
-                        failed_files: vec![("staging".to_string(), format!("Temp dir creation failed: {}", e))],
-                    });
-                    return;
-                }
-            };
-
-            let usb_db_path = usb_root.join("mesh.db");
-            let staging_db_path = temp_dir.path().join("mesh.db");
-
-            // Copy USB database to staging (sequential read from USB — fast)
-            if usb_db_path.exists() {
-                let db_size = std::fs::metadata(&usb_db_path).map(|m| m.len()).unwrap_or(0);
-                log::info!("[export] USB mesh.db size: {:.1} MB", db_size as f64 / 1_048_576.0);
-                if let Err(e) = std::fs::copy(&usb_db_path, &staging_db_path) {
-                    log::error!("Failed to copy USB database to staging: {}", e);
-                    let _ = progress_tx.send(ExportProgress::Complete {
-                        duration: start_time.elapsed(),
-                        tracks_exported: 0,
-                        failed_files: vec![("staging".to_string(), format!("DB copy failed: {}", e))],
-                    });
-                    return;
-                }
-            }
-
-            // Open staging database (temp path won't collide with USB_DB_CACHE)
-            let t_open = Instant::now();
-            let staging_db = match DatabaseService::new(temp_dir.path()) {
-                Ok(db) => db,
-                Err(e) => {
-                    log::error!("Failed to open staging database: {}", e);
-                    let _ = progress_tx.send(ExportProgress::Complete {
-                        duration: start_time.elapsed(),
-                        tracks_exported: 0,
-                        failed_files: vec![("staging".to_string(), format!("DB open failed: {}", e))],
-                    });
-                    return;
-                }
-            };
-
-            log::info!("[export] Phase 1 CozoDB open: {:.1}s", t_open.elapsed().as_secs_f64());
-
-            // Intensity travels as a per-track scalar (`intensity_score`,
-            // synced inside sync_track_atomic) — no library-wide axis
-            // artifact needs copying. The V15-era pca_aggression_axis copy
-            // was removed in the round-7.7 intensity rewire.
-
-            log::info!("[export] Phase 1 (stage DB locally): {:.1}s", t_phase1.elapsed().as_secs_f64());
-
-            // ================================================================
-            // Phase 2: Sequential WAV copy to USB
-            // ================================================================
-
-            let t_phase2 = Instant::now();
-
-            // Create playlists on staging DB before track copy (parents before children)
-            for info in &playlists_to_create {
-                let parent_id = info.parent_name.as_ref().and_then(|pname| {
-                    staging_db.get_playlist_by_name(pname, None)
-                        .ok()
-                        .flatten()
-                        .map(|p| p.id)
-                });
-
-                if let Err(e) = staging_db.create_playlist(&info.name, parent_id) {
-                    log::warn!("Failed to create playlist {}: {}", info.name, e);
-                }
-            }
-
-            for (index, track) in tracks_to_copy.iter().enumerate() {
-                if cancel_flag.load(Ordering::Relaxed) {
-                    let _ = progress_tx.send(ExportProgress::Cancelled);
-                    return;
-                }
-
-                let filename = track
-                    .source
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("Unknown")
-                    .to_string();
-
-                let _ = progress_tx.send(ExportProgress::TrackStarted {
-                    filename: filename.clone(),
-                    track_index: index,
-                });
-
-                // Copy WAV with buffered I/O + fsync
-                let dest_path = usb_root.join(&track.destination);
-                match copy_large_file(&track.source, &dest_path, |_| {}) {
-                    Ok(bytes_written) => {
-                        tracks_exported += 1;
-                        bytes_exported += bytes_written;
-
-                        let _ = progress_tx.send(ExportProgress::TrackComplete {
-                            filename,
-                            track_index: index,
-                            total_tracks,
-                            bytes_complete: bytes_exported,
-                            total_bytes,
-                        });
-                    }
-                    Err(e) => {
-                        log::error!("Failed to copy {}: {}", filename, e);
-                        failed_files.push((filename.clone(), e.to_string()));
-                        let _ = progress_tx.send(ExportProgress::TrackFailed {
-                            filename,
-                            track_index: index,
-                            error: e.to_string(),
-                        });
-                    }
-                }
-            }
-
-            // Batch sync: flush all pending writes to USB in one go
-            if tracks_exported > 0 {
-                #[cfg(target_os = "linux")]
-                {
-                    let tracks_dir = usb_root.join("tracks");
-                    match std::fs::File::open(&tracks_dir) {
-                        Ok(dir_fd) => {
-                            use std::os::unix::io::AsRawFd;
-                            let ret = unsafe { libc::syncfs(dir_fd.as_raw_fd()) };
-                            if ret != 0 {
-                                log::warn!("[export] syncfs failed: {}", std::io::Error::last_os_error());
-                            }
-                        }
-                        Err(e) => {
-                            log::warn!("[export] Could not open tracks dir for syncfs: {}", e);
-                        }
-                    }
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    // No filesystem-level sync on Windows/macOS — flush each exported
-                    // file individually via sync_all() for USB write safety
-                    let tracks_dir = usb_root.join("tracks");
-                    if let Ok(entries) = std::fs::read_dir(&tracks_dir) {
-                        for entry in entries.flatten() {
-                            if let Ok(f) = std::fs::File::open(entry.path()) {
-                                let _ = f.sync_all();
-                            }
-                        }
-                    }
-                }
-            }
-
-            log::info!(
-                "[export] Phase 2 (file copy): {:.1}s — {} tracks copied, {} bytes",
-                t_phase2.elapsed().as_secs_f64(),
-                tracks_exported,
-                bytes_exported,
-            );
-
-            // Check for cancellation after file copy phase
-            if cancel_flag.load(Ordering::Relaxed) {
-                let _ = progress_tx.send(ExportProgress::Cancelled);
-                return;
-            }
-
-            // ================================================================
-            // Phase 3: Update staging database (all DB ops on local SSD)
-            // ================================================================
-            // Count total discrete operations for unified progress
-            let total_db_ops = tracks_to_copy.len()
-                + tracks_to_update.len()
-                + playlist_tracks_to_add.len()
-                + playlist_tracks_to_remove.len()
-                + tracks_to_delete.len()
-                + playlists_to_delete.len();
-
-            let mut db_ops_completed: usize = 0;
-
-            let t_phase3 = Instant::now();
-
-            // Build filename→track_id lookup for metadata-only updates
-            let t_lookup = Instant::now();
-            let track_id_by_filename: HashMap<String, i64> = local_db
-                .get_all_tracks()
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|t| {
-                    let fname = t.path.file_name()?.to_str()?.to_string();
-                    Some((fname, t.id?))
-                })
-                .collect();
-            log::info!(
-                "[export] Phase 3 get_all_tracks lookup: {:.1}s ({} tracks)",
-                t_lookup.elapsed().as_secs_f64(),
-                track_id_by_filename.len(),
-            );
-
-            // 3a: Sync track metadata for newly copied tracks
-            let t_3a = Instant::now();
-            for track in &tracks_to_copy {
-                if cancel_flag.load(Ordering::Relaxed) {
-                    let _ = progress_tx.send(ExportProgress::Cancelled);
-                    return;
-                }
-
-                let filename = track
-                    .source
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("Unknown")
-                    .to_string();
-
-                let source_path_str = track.source.to_string_lossy().to_string();
-                if let Ok(Some(local_track)) = local_db.get_track_by_path(&source_path_str) {
-                    let source_track_id = local_track.id.unwrap_or(0);
-                    let mut usb_track = local_track;
-                    usb_track.id = None;
-                    usb_track.path = track.destination.clone();
-                    usb_track.folder_path = "tracks".to_string();
-
-                    if let Err(e) = staging_db.sync_track_atomic(&usb_track, &local_db, source_track_id) {
-                        log::warn!("DB sync failed for {}: {}", filename, e);
-                    }
-                }
-
-                db_ops_completed += 1;
-                let _ = progress_tx.send(ExportProgress::UpdatingDatabase {
-                    completed: db_ops_completed,
-                    total: total_db_ops,
-                });
-            }
-
-            log::info!(
-                "[export] Phase 3a (sync copied tracks DB): {:.1}s — {} tracks",
-                t_3a.elapsed().as_secs_f64(),
-                tracks_to_copy.len(),
-            );
-
-            // 3b: Metadata-only sync for tracks that don't need WAV re-copy
-            let t_3b = Instant::now();
-            for filename in &tracks_to_update {
-                if cancel_flag.load(Ordering::Relaxed) {
-                    let _ = progress_tx.send(ExportProgress::Cancelled);
-                    return;
-                }
-
-                let local_track = track_id_by_filename
-                    .get(filename.as_str())
-                    .and_then(|&id| local_db.get_track(id).ok().flatten());
-
-                if let Some(local_track) = local_track {
-                    let source_id = local_track.id.unwrap_or(0);
-                    let mut usb_track = local_track;
-                    usb_track.id = None;
-                    usb_track.path = PathBuf::from(format!("tracks/{}", filename));
-                    usb_track.folder_path = "tracks".to_string();
-
-                    if let Err(e) = staging_db.sync_track_atomic(&usb_track, &local_db, source_id) {
-                        log::warn!("Metadata sync failed for {}: {}", filename, e);
-                    }
-                }
-
-                db_ops_completed += 1;
-                let _ = progress_tx.send(ExportProgress::UpdatingDatabase {
-                    completed: db_ops_completed,
-                    total: total_db_ops,
-                });
-            }
-
-            log::info!(
-                "[export] Phase 3b (metadata-only sync): {:.1}s — {} tracks",
-                t_3b.elapsed().as_secs_f64(),
-                tracks_to_update.len(),
-            );
-
-            // 3c: Playlist membership operations
-            let tracks_dir_rel = Path::new("_unused");
-            for playlist_track in &playlist_tracks_to_add {
-                add_track_to_playlist(&staging_db, tracks_dir_rel, playlist_track);
-                db_ops_completed += 1;
-                let _ = progress_tx.send(ExportProgress::UpdatingDatabase {
-                    completed: db_ops_completed,
-                    total: total_db_ops,
-                });
-            }
-
-            for playlist_track in &playlist_tracks_to_remove {
-                remove_track_from_playlist(&staging_db, tracks_dir_rel, playlist_track);
-                db_ops_completed += 1;
-                let _ = progress_tx.send(ExportProgress::UpdatingDatabase {
-                    completed: db_ops_completed,
-                    total: total_db_ops,
-                });
-            }
-
-            // 3d: Delete playlists (children before parents due to sort order)
-            for info in &playlists_to_delete {
-                let parent_id = info.parent_name.as_ref().and_then(|pname| {
-                    staging_db.get_playlist_by_name(pname, None)
-                        .ok()
-                        .flatten()
-                        .map(|p| p.id)
-                });
-
-                if let Ok(Some(playlist)) = staging_db.get_playlist_by_name(&info.name, parent_id) {
-                    if let Err(e) = staging_db.delete_playlist(playlist.id) {
-                        log::warn!("Failed to delete playlist {}: {}", info.name, e);
-                    }
-                }
-            }
-
-            // 3e: Delete tracks from staging DB
-            for filename in &tracks_to_delete {
-                let rel_path = format!("tracks/{}", filename);
-                if let Ok(Some(track)) = staging_db.get_track_by_path(&rel_path) {
-                    if let Some(track_id) = track.id {
-                        if let Err(e) = staging_db.delete_track(track_id) {
-                            log::warn!("Failed to delete track {} from staging DB: {}", filename, e);
-                        }
-                    }
-                }
-
-                db_ops_completed += 1;
-                let _ = progress_tx.send(ExportProgress::UpdatingDatabase {
-                    completed: db_ops_completed,
-                    total: total_db_ops,
-                });
-            }
-
-            log::info!(
-                "[export] Phase 3 total (DB operations): {:.1}s",
-                t_phase3.elapsed().as_secs_f64(),
-            );
-
-            // 3e: Intensity-scalar verification summary — makes the stick's
-            // state visible at export time. A count below the track count
-            // means those tracks will score intensity-neutral (0.5) on the
-            // device until re-analysed + re-exported.
-            {
-                let stick_tracks = staging_db.get_all_tracks().map(|t| t.len()).unwrap_or(0);
-                match staging_db.get_all_intensity_scores() {
-                    Ok(rows) => {
-                        let mut by_version: std::collections::HashMap<String, usize> =
-                            std::collections::HashMap::new();
-                        for (_, _, v) in &rows {
-                            *by_version.entry(v.clone()).or_default() += 1;
-                        }
-                        let versions = by_version
-                            .iter()
-                            .map(|(v, n)| format!("{v}: {n}"))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        if rows.len() < stick_tracks {
-                            log::warn!(
-                                "[export] intensity scalars on stick: {}/{} tracks ({}) — missing tracks score neutral on device",
-                                rows.len(), stick_tracks,
-                                if versions.is_empty() { "none".to_string() } else { versions },
-                            );
-                        } else {
-                            log::info!(
-                                "[export] intensity scalars on stick: {}/{} tracks ({})",
-                                rows.len(), stick_tracks, versions,
-                            );
-                        }
-                    }
-                    Err(e) => log::warn!("[export] intensity scalar summary failed: {e}"),
-                }
-            }
-
-            // 3f: Drop staging DB to flush CozoDB WAL and release file lock
-            let t = Instant::now();
-            drop(staging_db);
-            let staging_size = std::fs::metadata(&staging_db_path).map(|m| m.len()).unwrap_or(0);
-            log::info!(
-                "[export] CozoDB WAL flush: {:.1}s (staging DB: {:.1} MB)",
-                t.elapsed().as_secs_f64(),
-                staging_size as f64 / 1_048_576.0,
-            );
-
-            // 3g: Write staging DB back to USB (single large sequential write)
-            if staging_db_path.exists() {
-                let t = Instant::now();
-                log::info!("Writing staging database back to USB...");
-                if let Err(e) = copy_large_file(&staging_db_path, &usb_db_path, |_| {}) {
-                    log::error!("Failed to write staging DB to USB: {}", e);
-                    failed_files.push(("mesh.db".to_string(), format!("DB writeback failed: {}", e)));
-                }
-                log::info!("[export] DB writeback to USB: {:.1}s", t.elapsed().as_secs_f64());
-            }
-
-            // 3h: Invalidate cached USB database (will be lazily re-opened on next access)
-            clear_usb_database(&usb_root);
-
-            // ================================================================
-            // Phase 4: Delete removed track files from USB
-            // ================================================================
-            let t_phase4 = Instant::now();
-            let tracks_dir = usb_root.join("tracks");
-            for filename in &tracks_to_delete {
-                let track_path = tracks_dir.join(filename);
-                if track_path.exists() {
-                    if let Err(e) = std::fs::remove_file(&track_path) {
-                        log::warn!("Failed to delete track {}: {}", track_path.display(), e);
-                    }
-                }
-            }
-            if !tracks_to_delete.is_empty() {
-                log::info!(
-                    "[export] Phase 4 (delete files): {:.1}s — {} files",
-                    t_phase4.elapsed().as_secs_f64(),
-                    tracks_to_delete.len(),
-                );
-            }
-
-            // ================================================================
-            // Phase 5: Complete
-            // ================================================================
-            log::info!(
-                "[export] TOTAL: {:.1}s — {} tracks exported, {} failed",
-                start_time.elapsed().as_secs_f64(),
-                tracks_exported,
-                failed_files.len(),
-            );
-            let _ = progress_tx.send(ExportProgress::Complete {
-                duration: start_time.elapsed(),
-                tracks_exported,
-                failed_files,
-            });
-        });
-
-        progress_rx
-    }
-
-    /// Cancel the current export
-    ///
-    /// Sets the cancellation flag - workers will stop at their next checkpoint.
-    pub fn cancel(&self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
-    }
-
-    /// Check if export is currently cancelled
-    pub fn is_cancelled(&self) -> bool {
-        self.cancel_flag.load(Ordering::Relaxed)
-    }
+struct Export<'a> {
+    request: ExportRequest,
+    cancel: &'a AtomicBool,
+    progress: &'a Sender<ExportProgress>,
+    /// What did not work, without being a reason to stop
+    failed: Vec<(String, String)>,
 }
 
-impl Default for ExportService {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+impl Export<'_> {
+    fn run(mut self) -> Result<ExportProgress, UsbError> {
+        let start = Instant::now();
+        let plan = std::mem::take(&mut self.request.plan);
+        let root = self.request.usb_root.clone();
+        self.failed.extend(plan.unavailable.iter().cloned());
+        self.send(ExportProgress::Started { total_tracks: plan.tracks_to_copy.len(), total_bytes: plan.total_bytes });
 
-/// Resolve a qualified playlist name (e.g., "Parent/Child") to a playlist ID
-///
-/// Walks down the hierarchy path, resolving each segment via get_playlist_by_name.
-fn resolve_playlist_by_qualified_name(usb_db: &DatabaseService, qualified_name: &str) -> Option<i64> {
-    let parts: Vec<&str> = qualified_name.split('/').collect();
-    let mut parent_id: Option<i64> = None;
+        let stick = Stick::open(&root)?;
+        // The file is about to be replaced, nobody may have it open
+        clear_usb_database(&root);
+        remove_unfinished_files(&root);
 
-    for part in &parts {
-        match usb_db.get_playlist_by_name(part, parent_id) {
-            Ok(Some(playlist)) => {
-                parent_id = Some(playlist.id);
-            }
-            _ => return None,
-        }
-    }
-
-    parent_id // The last resolved ID is the target playlist
-}
-
-/// Add a track to a playlist in the USB database
-fn add_track_to_playlist(
-    usb_db: &DatabaseService,
-    _tracks_dir: &Path,
-    playlist_track: &PlaylistTrack,
-) {
-    // Find the playlist ID (handles hierarchical qualified names like "Parent/Child")
-    if let Some(playlist_id) = resolve_playlist_by_qualified_name(usb_db, &playlist_track.playlist) {
-        // Find the track ID by relative path (USB DB stores portable relative paths)
-        let track_path_str = format!("tracks/{}", playlist_track.track_filename);
-
-        if let Ok(Some(track)) = usb_db.get_track_by_path(&track_path_str) {
-            if let Some(track_id) = track.id {
-                // Get next sort order and add track to playlist
-                if let Ok(sort_order) = usb_db.next_playlist_sort_order(playlist_id) {
-                    if let Err(e) = usb_db.add_track_to_playlist(playlist_id, track_id, sort_order) {
-                        log::warn!(
-                            "Failed to add track {} to playlist {}: {}",
-                            playlist_track.track_filename,
-                            playlist_track.playlist,
-                            e
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Recursively copy a directory of files (used for preset directories)
-///
-/// Each file is fsynced after copy to ensure data reaches the USB flash media.
-/// Without fsync, data stays in the kernel page cache and subsequent phases
-/// may block waiting for the filesystem to become consistent.
-fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        let dest_path = dst.join(entry.file_name());
-        if file_type.is_dir() {
-            copy_dir_all(&entry.path(), &dest_path)?;
+        // A folder in memory, if there is one: the database makes sure after
+        // every change that it is on the disk, which is pointless for a copy
+        let folder = tempfile::Builder::new()
+            .prefix("mesh-export-")
+            .tempdir_in(if Path::new("/dev/shm").is_dir() { PathBuf::from("/dev/shm") } else { std::env::temp_dir() })
+            .or_else(|_| tempfile::tempdir())
+            .map_err(|e| UsbError::IoError(format!("No temporary folder: {}", e)))?;
+        let staging = if plan.rebuild_database {
+            DatabaseService::new(folder.path()).map_err(|e| UsbError::IoError(e.to_string()))?
         } else {
-            std::fs::copy(entry.path(), &dest_path)?;
-            // Sync to physical media (critical for USB flash drives)
-            if let Ok(f) = std::fs::File::open(&dest_path) {
-                let _ = f.sync_all();
+            open_copy_of_database(&root, folder.path()).map_err(|e| match e {
+                StageError::Unreadable(e) => e,
+                StageError::Broken(e) => UsbError::IoError(format!("The database on the stick is damaged: {}", e)),
+            })?
+        };
+        self.check_space(&plan, folder.path())?;
+
+        self.copy_settings(&root);
+        self.send(ExportProgress::PresetsCopied);
+
+        let copied = self.copy_tracks(&plan, &stick)?;
+        log::info!("[export] {} tracks copied after {:.1}s", copied.len(), start.elapsed().as_secs_f64());
+
+        let tracks_exported = copied.len();
+        let tracks_updated = self.update_database(&staging, &plan, copied)?;
+        log::info!("[export] Database updated after {:.1}s", start.elapsed().as_secs_f64());
+        drop(staging);
+
+        self.check_cancelled()?;
+        self.send(ExportProgress::Finalizing);
+        stick.check()?;
+        replace_database(&folder.path().join("mesh.db"), &root, plan.rebuild_database)?;
+
+        // Only now, the old database needed them
+        for filename in &plan.tracks_to_delete {
+            match std::fs::remove_file(root.join("tracks").join(filename)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    self.failed.push((filename.clone(), format!("Could not be deleted: {}", e)));
+                }
+                _ => {}
             }
         }
+        stick.flush()?;
+        stick.check()?;
+
+        Ok(ExportProgress::Complete { duration: start.elapsed(), tracks_exported, tracks_updated, failed_files: self.failed })
+    }
+
+    fn send(&self, message: ExportProgress) {
+        let _ = self.progress.send(message);
+    }
+
+    fn check_cancelled(&self) -> Result<(), UsbError> {
+        if self.cancel.load(Ordering::Relaxed) { Err(UsbError::Cancelled) } else { Ok(()) }
+    }
+
+    /// The old database and old tracks stay until the end, so everything new
+    /// has to fit next to them
+    fn check_space(&self, plan: &SyncPlan, staging: &Path) -> Result<(), UsbError> {
+        let size = |path: PathBuf| std::fs::metadata(path).map_or(0, |m| m.len());
+        let database = size(staging.join("mesh.db")).max(size(self.request.local_db.collection_root().join("mesh.db")));
+        let required = plan.total_bytes + database;
+        match self.request.available_bytes {
+            Some(available) if available < required => Err(UsbError::InsufficientSpace { required, available }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Presets and settings. A stick also works without them.
+    fn copy_settings(&mut self, root: &Path) {
+        let local = self.request.local_db.collection_root().to_path_buf();
+        for name in ["presets/stems", "presets/decks", "slicer-presets.yaml"] {
+            if let Err(e) = copy_if_changed(&local.join(name), &root.join(name)) {
+                self.failed.push((name.to_string(), e.to_string()));
+            }
+        }
+        if let Some(config) = &self.request.config {
+            if let Err(e) = config.save(&root.join("player-config.yaml")) {
+                self.failed.push(("player-config.yaml".to_string(), e.to_string()));
+            }
+        }
+    }
+
+    /// Copy new track files. Returns the local paths of those that are now on
+    /// the stick.
+    fn copy_tracks(&mut self, plan: &SyncPlan, stick: &Stick) -> Result<Vec<PathBuf>, UsbError> {
+        let total_tracks = plan.tracks_to_copy.len();
+        let mut copied = Vec::new();
+        let mut bytes_complete = 0;
+        for (track_index, track) in plan.tracks_to_copy.iter().enumerate() {
+            let filename = file_name(&track.source.to_string_lossy());
+            self.send(ExportProgress::TrackStarted { filename: filename.clone(), track_index });
+            let destination = self.request.usb_root.join(&track.destination);
+            match durable::replace_with_copy(&track.source, &destination, self.cancel) {
+                Ok(bytes) => {
+                    copied.push(track.source.clone());
+                    bytes_complete += bytes;
+                    self.send(ExportProgress::TrackComplete {
+                        filename,
+                        track_index,
+                        total_tracks,
+                        bytes_complete,
+                        total_bytes: plan.total_bytes,
+                    });
+                }
+                Err(UsbError::Cancelled) => return Err(UsbError::Cancelled),
+                Err(e) => {
+                    log::error!("[export] {}", e);
+                    // Go on only if the problem is this one track
+                    stick.check()?;
+                    self.failed.push((filename.clone(), e.to_string()));
+                    self.send(ExportProgress::TrackFailed { filename, track_index, error: e.to_string() });
+                }
+            }
+        }
+        Ok(copied)
+    }
+
+    /// Make the database copy what the stick should have. Returns how many
+    /// tracks got new metadata without being copied.
+    fn update_database(&mut self, staging: &DatabaseService, plan: &SyncPlan, copied: Vec<PathBuf>) -> Result<usize, UsbError> {
+        let error = |e: crate::db::DbError| UsbError::IoError(format!("The database could not be updated: {}", e));
+
+        // Tracks that are no longer in any playlist, and entries of old
+        // versions with paths no player finds
+        let wanted: HashSet<String> = plan.playlists.iter().flat_map(|p| &p.tracks).map(|t| format!("tracks/{t}")).collect();
+        let obsolete: Vec<i64> = staging.get_all_tracks().map_err(error)?.iter()
+            .filter(|t| !wanted.contains(t.path.to_string_lossy().as_ref()))
+            .filter_map(|t| t.id)
+            .collect();
+        staging.delete_tracks_batch(&obsolete).map_err(error)?;
+
+        // All rows first, stem links need the tracks they point to
+        let copied_count = copied.len();
+        let mut tracks = Vec::new();
+        for (i, path) in copied.iter().chain(&plan.tracks_to_update).enumerate() {
+            self.check_cancelled()?;
+            let filename = file_name(&path.to_string_lossy());
+            let local = match self.request.local_db.get_track_by_path(&path.to_string_lossy()) {
+                Ok(Some(track)) => track,
+                Ok(None) => {
+                    self.failed.push((filename, "No longer in the collection".to_string()));
+                    continue;
+                }
+                Err(e) => {
+                    self.failed.push((filename, e.to_string()));
+                    continue;
+                }
+            };
+            let local_id = local.id.unwrap_or(0);
+            // The id is made from the path on the stick
+            let track = Track { id: None, path: format!("tracks/{filename}").into(), folder_path: "tracks".to_string(), ..local };
+            staging.upsert_track_row(&track).map_err(error)?;
+            tracks.push((filename, track, local_id, i >= copied_count));
+        }
+
+        let mut updated = 0;
+        let total = tracks.len();
+        for (i, (filename, track, local_id, only_metadata)) in tracks.into_iter().enumerate() {
+            self.check_cancelled()?;
+            match staging.sync_track_atomic(&track, &self.request.local_db, local_id) {
+                Ok(_) => updated += only_metadata as usize,
+                Err(e) => self.failed.push((filename, format!("Metadata is incomplete: {}", e))),
+            }
+            self.send(ExportProgress::UpdatingDatabase { completed: i + 1, total });
+        }
+
+        // Playlists, without the tracks that did not make it
+        let on_stick: HashMap<String, i64> = staging.get_all_tracks().map_err(error)?.into_iter()
+            .filter_map(|t| Some((t.path.to_str()?.strip_prefix("tracks/")?.to_string(), t.id?)))
+            .collect();
+        let playlists: Vec<_> = plan.playlists.iter()
+            .map(|p| (p.playlist.clone(), p.tracks.iter().filter_map(|t| on_stick.get(t).copied()).collect::<Vec<_>>()))
+            .collect();
+        staging.replace_all_playlists(&playlists).map_err(error)?;
+
+        // Read it back, this is what a player will see
+        for (playlist, expected) in &playlists {
+            let actual: Vec<i64> = staging.get_playlist_tracks(playlist.id).map_err(error)?.iter().filter_map(|t| t.id).collect();
+            if actual != *expected {
+                return Err(UsbError::IoError(format!(
+                    "Playlist \"{}\" has {} instead of {} tracks in the new database",
+                    playlist.name, actual.len(), expected.len()
+                )));
+            }
+        }
+        // A track without a row that nobody has reported yet
+        for name in plan.playlists.iter().flat_map(|p| &p.tracks).filter(|t| !on_stick.contains_key(*t)) {
+            if !self.failed.iter().any(|(failed, _)| failed == name) {
+                self.failed.push((name.clone(), "Missing in the database of the stick".to_string()));
+            }
+        }
+        let intensities = staging.get_all_intensity_scores().map_err(error)?.len();
+        if intensities < on_stick.len() {
+            log::warn!("[export] {} of {} tracks have an intensity, the others count as neutral", intensities, on_stick.len());
+        }
+        Ok(updated)
+    }
+}
+
+/// Write the new database next to the old one, read it back, then swap it in
+fn replace_database(new: &Path, root: &Path, keep_broken: bool) -> Result<(), UsbError> {
+    let database = root.join("mesh.db");
+    let part = with_suffix(&database, PART_SUFFIX);
+    durable::write_copy(new, &part, &NOT_CANCELLABLE)?;
+    if let Err(e) = durable::check_same_content(new, &part) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    if keep_broken && database.exists() {
+        durable::rename(&database, &with_suffix(&database, ".broken"))?;
+    }
+    // Leftovers of the old one would be applied to the new one
+    for suffix in JOURNAL_SUFFIXES {
+        let journal = with_suffix(&database, suffix);
+        if journal.exists() {
+            std::fs::remove_file(&journal)
+                .map_err(|e| UsbError::IoError(format!("Cannot delete {}: {}", journal.display(), e)))?;
+        }
+    }
+    durable::rename(&part, &database)
+}
+
+/// Delete what an interrupted export left behind
+fn remove_unfinished_files(root: &Path) {
+    for folder in [root.to_path_buf(), root.join("tracks")] {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.to_string_lossy().ends_with(PART_SUFFIX) {
+                log::info!("[export] Deleting unfinished {:?}", path);
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Copy a file or folder of small files, if there is one. Files that are
+/// already the same are not written again.
+fn copy_if_changed(source: &Path, destination: &Path) -> Result<(), UsbError> {
+    if source.is_dir() {
+        std::fs::create_dir_all(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_if_changed(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+    } else if source.exists() && std::fs::read(source).ok() != std::fs::read(destination).ok() {
+        durable::replace_with_copy(source, destination, &NOT_CANCELLABLE)?;
     }
     Ok(())
 }
 
-/// Remove a track from a playlist in the USB database
-fn remove_track_from_playlist(
-    usb_db: &DatabaseService,
-    _tracks_dir: &Path,
-    playlist_track: &PlaylistTrack,
-) {
-    // Find the playlist ID (handles hierarchical qualified names like "Parent/Child")
-    if let Some(playlist_id) = resolve_playlist_by_qualified_name(usb_db, &playlist_track.playlist) {
-        // Find the track ID by relative path (USB DB stores portable relative paths)
-        let track_path_str = format!("tracks/{}", playlist_track.track_filename);
-
-        if let Ok(Some(track)) = usb_db.get_track_by_path(&track_path_str) {
-            if let Some(track_id) = track.id {
-                if let Err(e) = usb_db.remove_track_from_playlist(playlist_id, track_id) {
-                    log::warn!(
-                        "Failed to remove track {} from playlist {}: {}",
-                        playlist_track.track_filename,
-                        playlist_track.playlist,
-                        e
-                    );
-                }
-            }
-        }
-    }
-}
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

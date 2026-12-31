@@ -19,7 +19,7 @@ use super::DbError;
 /// Internal database row representation of a track
 ///
 /// This is the raw database schema - use `Track` from service.rs for the public API.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackRow {
     pub id: i64,
     pub path: String,
@@ -42,7 +42,7 @@ pub struct TrackRow {
 }
 
 /// A playlist (can be nested)
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Playlist {
     pub id: i64,
     pub parent_id: Option<i64>,
@@ -59,7 +59,7 @@ pub struct PlaylistTrack {
 }
 
 /// A cue point on a track (database format)
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CuePoint {
     pub track_id: i64,
     pub index: u8,
@@ -85,7 +85,7 @@ impl CuePoint {
 }
 
 /// A saved loop on a track (database format)
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedLoop {
     pub track_id: i64,
     pub index: u8,
@@ -116,7 +116,7 @@ impl SavedLoop {
 ///
 /// Allows replacing a stem (e.g., drums) from one track with another track's stem,
 /// aligned at their respective drop markers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StemLink {
     /// Track that owns this link
     pub track_id: i64,
@@ -235,7 +235,7 @@ pub struct HarmonicMatch {
 /// carry genre info from the prior MAEST integration) but new analyses
 /// always populate them as `None` / empty. Downstream consumers
 /// (USB sync, suggestion scoring) already tolerate missing genre.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MlAnalysisData {
     /// Legacy: top genre label from the MAEST 519-class head. Always
     /// `None` under MuQ-MuLan; preserved on older rows for back-compat.

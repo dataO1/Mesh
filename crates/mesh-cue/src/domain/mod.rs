@@ -1319,7 +1319,6 @@ impl MeshCueDomain {
         let _ = self.usb_manager.send(UsbCommand::BuildSyncPlan {
             device_path,
             playlists,
-            local_collection_root: self.collection_root.clone(),
         });
     }
 

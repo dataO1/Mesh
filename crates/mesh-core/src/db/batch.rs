@@ -10,7 +10,7 @@
 //!
 //! This reduces the number of database operations from 18+ per track to ~5.
 
-use super::{CuePoint, DbError, MeshDb, SavedLoop, StemLink};
+use super::{CuePoint, DbError, MeshDb, Playlist, SavedLoop, StemLink};
 use cozo::DataValue;
 use std::collections::BTreeMap;
 
@@ -21,6 +21,56 @@ use std::collections::BTreeMap;
 pub struct BatchQuery;
 
 impl BatchQuery {
+    /// Replace all playlists and their tracks, in one transaction
+    pub fn replace_all_playlists(db: &MeshDb, playlists: &[(Playlist, Vec<i64>)]) -> Result<(), DbError> {
+        let rows: Vec<DataValue> = playlists
+            .iter()
+            .map(|(p, _)| {
+                DataValue::List(vec![
+                    DataValue::from(p.id),
+                    p.parent_id.map(DataValue::from).unwrap_or(DataValue::Null),
+                    DataValue::Str(p.name.clone().into()),
+                    DataValue::from(p.sort_order as i64),
+                ])
+            })
+            .collect();
+        let entries: Vec<DataValue> = playlists
+            .iter()
+            .flat_map(|(p, tracks)| {
+                tracks.iter().enumerate().map(|(position, track_id)| {
+                    DataValue::List(vec![
+                        DataValue::from(p.id),
+                        DataValue::from(*track_id),
+                        DataValue::from(position as i64),
+                    ])
+                })
+            })
+            .collect();
+
+        let mut script = String::from(
+            "{?[id] := *playlists{id} :rm playlists {id}}
+             {?[playlist_id, track_id] := *playlist_tracks{playlist_id, track_id}
+              :rm playlist_tracks {playlist_id, track_id}}",
+        );
+        let mut params = BTreeMap::new();
+        if !rows.is_empty() {
+            script.push_str(
+                "{?[id, parent_id, name, sort_order] <- $rows
+                  :put playlists {id => parent_id, name, sort_order}}",
+            );
+            params.insert("rows".to_string(), DataValue::List(rows));
+        }
+        if !entries.is_empty() {
+            script.push_str(
+                "{?[playlist_id, track_id, sort_order] <- $entries
+                  :put playlist_tracks {playlist_id, track_id => sort_order}}",
+            );
+            params.insert("entries".to_string(), DataValue::List(entries));
+        }
+        db.run_script(&script, params)?;
+        Ok(())
+    }
+
     /// Batch insert cue points for a track
     ///
     /// Inserts all cue points in a single CozoDB query using the `$rows` parameter.

@@ -3,20 +3,20 @@
 //! These messages are sent from worker threads to the UI via mpsc channel.
 //! Each message represents a step in the export lifecycle:
 //!
-//! Started → TrackStarted → TrackComplete/TrackFailed → ... → Complete/Cancelled
+//! Started → PresetsCopied → TrackStarted → TrackComplete/TrackFailed → ... →
+//! UpdatingDatabase → Finalizing → Complete, or Cancelled/Failed at any point
 
+use crate::usb::UsbError;
 use std::time::Duration;
 
 /// Progress messages for USB export
 ///
-/// These messages represent the complete track export lifecycle, including
-/// both WAV copying and database sync. Progress is reported after each
-/// track is fully exported (WAV + DB), not just after WAV copy.
+/// Ends with exactly one `Complete`, `Cancelled` or `Failed`.
 #[derive(Debug, Clone)]
 pub enum ExportProgress {
     /// Export started
     Started {
-        /// Total number of tracks to export
+        /// Number of track files to copy
         total_tracks: usize,
         /// Total bytes to copy (sum of all track file sizes)
         total_bytes: u64,
@@ -30,10 +30,7 @@ pub enum ExportProgress {
         track_index: usize,
     },
 
-    /// A track was fully exported (WAV copied + DB synced)
-    ///
-    /// This is the atomic completion signal - only sent after both
-    /// the WAV file and all database metadata are written.
+    /// A track file is on the stick
     TrackComplete {
         /// Filename that was exported
         filename: String,
@@ -57,18 +54,24 @@ pub enum ExportProgress {
         error: String,
     },
 
-    /// All tracks exported (or failed)
+    /// Everything is on the stick, it can be removed
     Complete {
         /// Total export duration
         duration: Duration,
-        /// Number of tracks successfully exported
+        /// Number of tracks copied
         tracks_exported: usize,
-        /// Files that failed with their error messages
+        /// Number of tracks that only got new metadata
+        tracks_updated: usize,
+        /// What did not work, with error messages
         failed_files: Vec<(String, String)>,
     },
 
     /// Export was cancelled by user
     Cancelled,
+
+    /// The export stopped. Unless flushing at the very end failed, the stick
+    /// still has its old database.
+    Failed(UsbError),
 
     /// Unified database update phase (metadata sync + playlists + deletions)
     ///
@@ -83,6 +86,10 @@ pub enum ExportProgress {
 
     /// Preset files copied to USB
     PresetsCopied,
+
+    /// Writing the database to the stick and waiting until everything is there.
+    /// Can no longer be cancelled.
+    Finalizing,
 }
 
 impl ExportProgress {
@@ -108,23 +115,17 @@ impl ExportProgress {
             Self::Complete {
                 duration,
                 tracks_exported,
+                tracks_updated,
                 failed_files,
-            } => {
-                if failed_files.is_empty() {
-                    format!(
-                        "Export complete: {} tracks in {:.1}s",
-                        tracks_exported,
-                        duration.as_secs_f64()
-                    )
-                } else {
-                    format!(
-                        "Export complete: {} tracks, {} failed in {:.1}s",
-                        tracks_exported,
-                        failed_files.len(),
-                        duration.as_secs_f64()
-                    )
-                }
-            }
+            } => format!(
+                "Export complete: {} tracks copied, {} updated, {} failed in {:.1}s",
+                tracks_exported,
+                tracks_updated,
+                failed_files.len(),
+                duration.as_secs_f64()
+            ),
+            Self::Failed(e) => format!("Export failed: {}", e),
+            Self::Finalizing => "Writing the database to the stick".to_string(),
             Self::Cancelled => "Export cancelled".to_string(),
             Self::UpdatingDatabase { completed, total } => {
                 format!("Updating database: {}/{}", completed, total)
@@ -133,9 +134,9 @@ impl ExportProgress {
         }
     }
 
-    /// Check if this is a terminal message (Complete or Cancelled)
+    /// Check if this is a the last message
     pub fn is_terminal(&self) -> bool {
-        matches!(self, Self::Complete { .. } | Self::Cancelled)
+        matches!(self, Self::Complete { .. } | Self::Cancelled | Self::Failed(_))
     }
 
     /// Get the progress percentage (0.0 to 1.0)

@@ -465,14 +465,8 @@ impl DatabaseService {
 
     /// Atomically sync a track using batch inserts (optimized for USB export)
     ///
-    /// This method is optimized for bulk operations like USB export where many tracks
-    /// need to be synced. It uses batch inserts instead of individual queries:
-    ///
-    /// - 1 query: Upsert track row
-    /// - 3 queries: Delete old metadata (cue_points, saved_loops, stem_links)
-    /// - 3 queries: Batch insert new metadata
-    ///
-    /// Total: ~7 queries instead of 18+ with individual inserts.
+    /// It uses batch inserts instead of individual queries.
+    /// Fails if any part could not be read or written.
     ///
     /// # Arguments
     /// * `track` - The track to sync (from source database)
@@ -516,43 +510,41 @@ impl DatabaseService {
         BatchQuery::batch_insert_saved_loops(&self.db, track_id, &track.saved_loops)?;
         BatchQuery::batch_insert_stem_links(&self.db, track_id, &remapped_links)?;
 
-        // 5. Sync ML analysis data. (Intensity travels separately as the
-        // per-track V18.X scalar — step 8 below.)
-        if let Ok(Some(ml_data)) = source_db.get_ml_analysis(source_track_id) {
-            let _ = self.store_ml_analysis(track_id, &ml_data);
-        }
-
-        // 6. Sync tags (batch insert — single query instead of N)
-        if let Ok(tags) = source_db.get_tags(source_track_id) {
-            if let Err(e) = BatchQuery::batch_insert_tags(&self.db, track_id, &tags) {
-                log::warn!("sync_track_atomic: Failed to batch insert tags for track {}: {}", track_id, e);
-            }
-        }
-
-        // 7. Sync EffNet ML embedding
-        if let Ok(Some(emb)) = source_db.get_ml_embedding_raw(source_track_id) {
-            let _ = self.store_ml_embedding(track_id, &emb);
-        }
-
-        // 8. Sync V18.X intensity scalar (projected at analysis time; the
-        // 1024-d hidden states deliberately do NOT cross — devices only
-        // need the scalar).
-        if let Ok(Some((intensity, axis_version))) = source_db.get_intensity_score(source_track_id) {
-            let _ = self.store_intensity_score(track_id, intensity, &axis_version);
-        }
-
-        // 9. Sync stem energy densities
-        if let Ok(Some((v, d, b, o))) = source_db.get_stem_energy(source_track_id) {
-            let _ = self.store_stem_energy(track_id, v, d, b, o);
-        }
-
-        // 10. Sync PCA embedding (128-dim library-tuned similarity index)
-        if let Ok(Some(pca_emb)) = source_db.get_pca_embedding_raw(source_track_id) {
-            let _ = self.store_pca_embedding(track_id, &pca_emb);
-        }
+        // 5. Analysis results. Every step is tried, the first error is
+        // returned. (Of the intensity only the scalar projected at analysis
+        // time is needed on a device, the 1024-d hidden states stay here.)
+        let steps = [
+            source_db.get_ml_analysis(source_track_id)
+                .and_then(|data| data.map_or(Ok(()), |d| self.store_ml_analysis(track_id, &d))),
+            source_db.get_tags(source_track_id)
+                .and_then(|tags| BatchQuery::batch_insert_tags(&self.db, track_id, &tags)),
+            source_db.get_ml_embedding_raw(source_track_id)
+                .and_then(|data| data.map_or(Ok(()), |d| self.store_ml_embedding(track_id, &d))),
+            source_db.get_intensity_score(source_track_id)
+                .and_then(|data| data.map_or(Ok(()), |(i, version)| self.store_intensity_score(track_id, i, &version))),
+            source_db.get_stem_energy(source_track_id)
+                .and_then(|data| data.map_or(Ok(()), |(v, d, b, o)| self.store_stem_energy(track_id, v, d, b, o))),
+            source_db.get_pca_embedding_raw(source_track_id)
+                .and_then(|data| data.map_or(Ok(()), |d| self.store_pca_embedding(track_id, &d))),
+        ];
+        steps.into_iter().collect::<Result<(), DbError>>()?;
 
         log::debug!("sync_track_atomic: SUCCESS id={}", track_id);
         Ok(track_id)
+    }
+
+    /// Write only the row of a track, without cue points and the like.
+    ///
+    /// An export does this for all tracks first, because stem links can only
+    /// point to tracks that are there already.
+    pub fn upsert_track_row(&self, track: &Track) -> Result<(), DbError> {
+        TrackQuery::upsert(&self.db, &track.to_row(&self.collection_root))
+    }
+
+    /// Replace all playlists and what is in them, in one transaction.
+    /// Tracks are stored in the order given.
+    pub fn replace_all_playlists(&self, playlists: &[(super::Playlist, Vec<i64>)]) -> Result<(), DbError> {
+        BatchQuery::replace_all_playlists(&self.db, playlists)
     }
 
     /// Remap stem links from source database IDs to this database's IDs
@@ -576,12 +568,8 @@ impl DatabaseService {
                     .and_then(|n| n.to_str())
                     .unwrap_or("");
 
-                // Find corresponding track in USB DB by path pattern
-                // USB tracks are at: {collection_root}/tracks/{filename}
-                let usb_path = self.collection_root.join("tracks").join(filename);
-                let usb_path_str = usb_path.to_string_lossy();
-
-                if let Some(usb_track) = self.get_track_by_path(&usb_path_str)? {
+                // Paths on a stick are relative to its collection folder
+                if let Some(usb_track) = self.get_track_by_path(&format!("tracks/{filename}"))? {
                     if let Some(usb_id) = usb_track.id {
                         remapped.push(StemLink {
                             track_id: 0, // Will be set by batch_insert

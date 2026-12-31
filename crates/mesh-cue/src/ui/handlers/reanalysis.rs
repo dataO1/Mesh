@@ -267,6 +267,8 @@ impl MeshCueApp {
     pub fn handle_cancel_reanalysis(&mut self) -> Task<Message> {
         // Cancel through domain (owns the cancel flag)
         self.domain.cancel_reanalysis();
+        // An export that waits for the analysis is cancelled with it
+        self.export_state.pending_lufs_analysis = false;
         log::info!("Re-analysis cancellation requested");
 
         // Resume audio if a track is loaded

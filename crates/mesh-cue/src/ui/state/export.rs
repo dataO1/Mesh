@@ -51,13 +51,18 @@ pub enum ExportPhase {
         start_time: Instant,
     },
 
-    /// Copying preset files to USB
-    CopyingPresets,
+    /// Writing the database to the stick. Cannot be cancelled.
+    Finalizing,
+
+    /// The user cancelled, the export has not stopped yet
+    Cancelling,
 
     /// Export complete
     Complete {
         duration: Duration,
         tracks_exported: usize,
+        /// Tracks that only got new metadata
+        tracks_updated: usize,
         /// Failed files: (filename, error_message)
         failed_files: Vec<(String, String)>,
     },
@@ -81,7 +86,8 @@ impl ExportPhase {
                 | ExportPhase::BuildingSyncPlan { .. }
                 | ExportPhase::Exporting { .. }
                 | ExportPhase::UpdatingDatabase { .. }
-                | ExportPhase::CopyingPresets
+                | ExportPhase::Finalizing
+                | ExportPhase::Cancelling
         )
     }
 
@@ -101,16 +107,14 @@ impl ExportPhase {
             ExportPhase::UpdatingDatabase { completed, total, .. } => {
                 format!("Updating database: {}/{}", completed, total)
             }
-            ExportPhase::CopyingPresets => "Copying presets...".to_string(),
-            ExportPhase::Complete { tracks_exported, failed_files, .. } => {
+            ExportPhase::Finalizing => "Writing the database to the stick...".to_string(),
+            ExportPhase::Cancelling => "Cancelling...".to_string(),
+            ExportPhase::Complete { tracks_exported, tracks_updated, failed_files, .. } => {
+                let done = format!("{} tracks copied, {} updated", tracks_exported, tracks_updated);
                 if failed_files.is_empty() {
-                    format!("Export complete! {} tracks exported", tracks_exported)
+                    format!("Export complete. {}", done)
                 } else {
-                    format!(
-                        "Export complete with {} error(s). {} tracks exported",
-                        failed_files.len(),
-                        tracks_exported
-                    )
+                    format!("Export finished with {} problem(s). {}", failed_files.len(), done)
                 }
             }
             ExportPhase::Error(msg) => format!("Error: {}", msg),
@@ -156,6 +160,10 @@ pub struct ExportState {
     /// Whether a sync plan computation is in progress
     pub sync_plan_computing: bool,
 
+    /// Computations started but not answered yet. Their results come in order,
+    /// so only the last one is for what is selected now.
+    sync_plans_pending: usize,
+
     /// Whether export is pending LUFS analysis completion
     /// When true, export will auto-start after reanalysis finishes
     pub pending_lufs_analysis: bool,
@@ -179,6 +187,7 @@ impl Default for ExportState {
             show_results: false,
             sync_plan: None,
             sync_plan_computing: false,
+            sync_plans_pending: 0,
             pending_lufs_analysis: false,
             device_label: String::new(),
         }
@@ -193,9 +202,37 @@ impl ExportState {
         self.expanded_playlists.clear();
         self.phase = ExportPhase::SelectDevice;
         self.show_results = false;
+        self.discard_sync_plan();
+        self.pending_lufs_analysis = false;
+        self.device_label.clear();
+    }
+
+    /// The selection changed. The plan does not fit any more, and neither do
+    /// those still being computed.
+    pub fn discard_sync_plan(&mut self) {
         self.sync_plan = None;
         self.sync_plan_computing = false;
-        self.device_label.clear();
+    }
+
+    /// The computation of a plan for the current selection was started
+    pub fn sync_plan_requested(&mut self) {
+        self.sync_plan = None;
+        self.sync_plan_computing = true;
+        self.sync_plans_pending += 1;
+    }
+
+    /// A computation is over. Keeps its result only if it is for the current
+    /// selection, otherwise the wrong tracks would be exported.
+    pub fn sync_plan_finished(&mut self, result: Result<SyncPlan, String>) {
+        self.sync_plans_pending = self.sync_plans_pending.saturating_sub(1);
+        if self.sync_plans_pending > 0 || !self.sync_plan_computing {
+            return;
+        }
+        self.sync_plan_computing = false;
+        match result {
+            Ok(plan) => self.sync_plan = Some(plan),
+            Err(e) => self.phase = ExportPhase::Error(e),
+        }
     }
 
     /// Get the currently selected device
@@ -226,6 +263,35 @@ impl ExportState {
 
         // Apply to this node and all descendants
         self.set_playlist_recursive(&id, new_state, tree);
+    }
+
+    /// Select the local playlists that are already on a stick, given the names
+    /// of those, such as "Live Sets/Opening".
+    ///
+    /// A playlist exported without its parent is a root playlist there. Without
+    /// recognising it, the next export would delete it.
+    pub fn select_playlists_on_stick(&mut self, on_stick: &HashSet<String>, tree: &[TreeNode<NodeId>]) {
+        fn collect<'a>(nodes: &'a [TreeNode<NodeId>], out: &mut Vec<(&'a str, &'a NodeId)>) {
+            for node in nodes {
+                if let Some(name) = node.id.as_str().strip_prefix("playlists/") {
+                    out.push((name, &node.id));
+                }
+                collect(&node.children, out);
+            }
+        }
+        let mut local = Vec::new();
+        collect(tree, &mut local);
+        for name in on_stick {
+            if let Some((_, id)) = local.iter().find(|(n, _)| n == name) {
+                self.selected_playlists.insert((*id).clone());
+                continue;
+            }
+            let ending = format!("/{name}");
+            let mut candidates = local.iter().filter(|(n, _)| n.ends_with(&ending));
+            if let (Some((_, id)), None) = (candidates.next(), candidates.next()) {
+                self.selected_playlists.insert((*id).clone());
+            }
+        }
     }
 
     /// Set a playlist and all its descendants to a specific selection state
@@ -309,11 +375,6 @@ impl ExportState {
             && matches!(self.phase, ExportPhase::SelectDevice)
     }
 
-    /// Check if cancel is available
-    pub fn can_cancel(&self) -> bool {
-        self.phase.is_exporting()
-    }
-
     /// Get export progress (0.0 - 1.0)
     pub fn progress(&self) -> Option<f32> {
         match &self.phase {
@@ -338,7 +399,6 @@ impl ExportState {
                     None
                 }
             }
-            ExportPhase::CopyingPresets => Some(1.0),
             _ => None,
         }
     }
@@ -419,5 +479,76 @@ mod tests {
             start_time: Instant::now(),
         };
         assert!(phase.status_message().contains("3/10"));
+    }
+
+    fn plan(track: &str) -> SyncPlan {
+        SyncPlan { tracks_to_delete: vec![track.to_string()], ..Default::default() }
+    }
+
+    #[test]
+    fn only_the_plan_for_the_current_selection_counts() {
+        let mut state = ExportState::default();
+        state.selected_device = Some(0);
+        state.toggle_playlist(NodeId("playlists/Test".to_string()));
+        state.sync_plan_requested();
+        state.sync_plan_requested();
+        state.sync_plan_finished(Ok(plan("first selection")));
+        assert!(!state.can_start_export());
+        state.sync_plan_finished(Ok(plan("second selection")));
+        assert!(state.can_start_export());
+        assert_eq!(state.sync_plan.as_ref().unwrap().tracks_to_delete, ["second selection"]);
+    }
+
+    #[test]
+    fn a_plan_for_another_device_is_dropped() {
+        let mut state = ExportState::default();
+        state.sync_plan_requested();
+        state.discard_sync_plan(); // another device was selected
+        state.sync_plan_finished(Ok(plan("old device")));
+        assert!(state.sync_plan.is_none());
+
+        // The same if the modal was reopened, and the next plan is accepted
+        state.sync_plan_requested();
+        state.reset();
+        state.sync_plan_requested();
+        state.sync_plan_finished(Ok(plan("before")));
+        assert!(state.sync_plan.is_none());
+        state.sync_plan_finished(Ok(plan("after")));
+        assert!(state.sync_plan.is_some());
+    }
+
+    #[test]
+    fn a_failed_plan_is_shown() {
+        let mut state = ExportState::default();
+        state.sync_plan_requested();
+        state.sync_plan_finished(Err("no stick".to_string()));
+        assert!(!state.sync_plan_computing);
+        assert!(matches!(&state.phase, ExportPhase::Error(e) if e == "no stick"));
+    }
+
+    #[test]
+    fn unfinished_phases_do_not_allow_a_second_export() {
+        for phase in [ExportPhase::Finalizing, ExportPhase::Cancelling] {
+            assert!(phase.is_exporting());
+            assert!(!phase.allows_selection());
+        }
+    }
+
+    #[test]
+    fn playlists_on_the_stick_are_selected() {
+        let node = |id: &str| TreeNode::new(NodeId(id.to_string()), id, mesh_widgets::TreeIcon::Folder);
+        let folder = |id: &str, children| { let mut n = node(id); n.children = children; n };
+        let tree = [folder("playlists", vec![
+            folder("playlists/Sets", vec![node("playlists/Sets/Early"), node("playlists/Sets/Late"), node("playlists/Sets/Twice")]),
+            folder("playlists/Old", vec![node("playlists/Old/Twice")]),
+            node("playlists/Detox"),
+        ])];
+        let mut state = ExportState::default();
+        // "Late" was exported without "Sets". "Twice" could be either one.
+        let on_stick = ["Detox", "Sets/Early", "Late", "Twice", "Gone"].map(String::from).into();
+        state.select_playlists_on_stick(&on_stick, &tree);
+        let mut selected: Vec<_> = state.selected_playlists.iter().map(|id| id.as_str()).collect();
+        selected.sort();
+        assert_eq!(selected, ["playlists/Detox", "playlists/Sets/Early", "playlists/Sets/Late"]);
     }
 }

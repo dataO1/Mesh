@@ -25,11 +25,11 @@ use super::detection::{enumerate_devices, monitor_devices_with_paused, DeviceEve
 use super::mount::{init_collection_structure, refresh_device_info, set_filesystem_label};
 use super::storage::{CachedTrackMetadata, UsbStorage};
 use super::sync::{
-    build_sync_plan, scan_local_collection_from_db, scan_usb_collection,
+    build_sync_plan, scan_local_collection, scan_usb_collection,
     CollectionState, SyncPlan,
 };
 use crate::db::DatabaseService;
-use crate::export::{ExportProgress, ExportService};
+use crate::export::{start_export, ExportProgress, ExportRequest};
 use super::{ExportableConfig, UsbDevice, UsbError};
 use crate::playlist::NodeId;
 
@@ -61,6 +61,8 @@ pub struct UsbManager {
     db_service: Option<Arc<DatabaseService>>,
     /// When true, the monitor thread skips device enumeration polling
     monitor_paused: Arc<AtomicBool>,
+    /// Set while a running or waiting export should stop
+    cancel_export: Arc<AtomicBool>,
 }
 
 impl UsbManager {
@@ -82,6 +84,9 @@ impl UsbManager {
         let monitor_paused = Arc::new(AtomicBool::new(true));
         let monitor_paused_clone = Arc::clone(&monitor_paused);
 
+        let cancel_export = Arc::new(AtomicBool::new(false));
+        let thread_cancel_export = Arc::clone(&cancel_export);
+
         // Clone db_service for the manager thread
         let thread_db_service = db_service.clone();
 
@@ -89,7 +94,7 @@ impl UsbManager {
         let thread_handle = thread::Builder::new()
             .name("usb-manager".to_string())
             .spawn(move || {
-                manager_thread_main(command_rx, message_tx, thread_db_service);
+                manager_thread_main(command_rx, message_tx, thread_db_service, thread_cancel_export);
             })
             .expect("Failed to spawn USB manager thread");
 
@@ -108,11 +113,19 @@ impl UsbManager {
             _monitor_handle: monitor_handle,
             db_service,
             monitor_paused,
+            cancel_export,
         }
     }
 
     /// Send a command to the manager (non-blocking)
     pub fn send(&self, cmd: UsbCommand) -> Result<(), std::sync::mpsc::SendError<UsbCommand>> {
+        // The manager thread is busy during an export and would see the command
+        // only afterwards
+        match cmd {
+            UsbCommand::StartExport { .. } => self.cancel_export.store(false, Ordering::SeqCst),
+            UsbCommand::CancelExport => self.cancel_export.store(true, Ordering::SeqCst),
+            _ => {}
+        }
         self.command_tx.send(cmd)
     }
 
@@ -164,6 +177,7 @@ fn manager_thread_main(
     command_rx: Receiver<UsbCommand>,
     message_tx: Sender<UsbMessage>,
     db_service: Option<Arc<DatabaseService>>,
+    cancel_export: Arc<AtomicBool>,
 ) {
     log::info!("USB manager thread started");
 
@@ -203,13 +217,11 @@ fn manager_thread_main(
                     UsbCommand::BuildSyncPlan {
                         device_path,
                         playlists,
-                        local_collection_root,
                     } => {
                         handle_build_sync_plan(
                             &devices,
                             &device_path,
                             &playlists,
-                            &local_collection_root,
                             db_service.as_ref(),
                             &message_tx,
                         );
@@ -222,8 +234,6 @@ fn manager_thread_main(
                         config,
                         device_label,
                     } => {
-                        // Note: ExportService runs in its own thread pool with internal cancellation.
-                        // The handle_start_export call blocks while forwarding progress messages.
                         handle_start_export(
                             &devices,
                             &device_path,
@@ -233,6 +243,7 @@ fn manager_thread_main(
                             device_label,
                             &message_tx,
                             db_service.as_ref(),
+                            &cancel_export,
                         );
                     }
 
@@ -253,14 +264,8 @@ fn manager_thread_main(
                     }
 
                     UsbCommand::CancelExport => {
-                        // Note: Cancellation during export is not currently supported
-                        // because handle_start_export blocks while forwarding messages.
-                        // To implement proper cancellation, would need to:
-                        // 1. Store a reference to ExportService
-                        // 2. Call export_service.cancel() here
-                        // 3. Run progress forwarding in a separate thread
-                        log::warn!("CancelExport received but export may already be complete");
-                        let _ = message_tx.send(UsbMessage::ExportCancelled);
+                        // `send` has already told the export, which answers
+                        // itself. It is over by the time this arrives here.
                     }
 
                     UsbCommand::Shutdown => {
@@ -416,7 +421,6 @@ fn handle_build_sync_plan(
     devices: &HashMap<PathBuf, UsbDevice>,
     device_path: &PathBuf,
     playlists: &[NodeId],
-    local_collection_root: &PathBuf,
     db_service: Option<&Arc<DatabaseService>>,
     message_tx: &Sender<UsbMessage>,
 ) {
@@ -471,13 +475,7 @@ fn handle_build_sync_plan(
         });
 
     // Scan local collection from database (reads playlist membership from DB)
-    let local_state = match scan_local_collection_from_db(
-        db_service.db(),
-        local_collection_root,
-        &playlist_names,
-        Some(local_progress),
-        Some(&**db_service),
-    ) {
+    let local_state = match scan_local_collection(db_service, &playlist_names, Some(local_progress)) {
         Ok(state) => state,
         Err(e) => {
             let _ = message_tx.send(UsbMessage::SyncPlanFailed(UsbError::IoError(e.to_string())));
@@ -501,15 +499,17 @@ fn handle_build_sync_plan(
             match scan_usb_collection(&usb_root, Some(usb_progress)) {
                 Ok(state) => state,
                 Err(e) => {
-                    log::warn!("Failed to scan USB collection: {}", e);
-                    CollectionState::default()
+                    // Not the same as empty: that would copy everything again
+                    let _ = message_tx.send(UsbMessage::SyncPlanFailed(e));
+                    return;
                 }
             }
         } else {
-            CollectionState::default()
+            CollectionState { database_unusable: true, ..Default::default() }
         }
     } else {
-        CollectionState::default()
+        let _ = message_tx.send(UsbMessage::SyncPlanFailed(UsbError::MountFailed("Device not mounted".to_string())));
+        return;
     };
 
     // Build the sync plan by comparing states
@@ -519,8 +519,9 @@ fn handle_build_sync_plan(
 
 /// Handle export start
 ///
-/// Delegates to ExportService for atomic per-track exports.
-/// Each track export: WAV copy + DB sync + progress callback.
+/// Runs until the export is over. Sends exactly one of `ExportComplete`,
+/// `ExportError` and `ExportCancelled`.
+#[allow(clippy::too_many_arguments)]
 fn handle_start_export(
     devices: &HashMap<PathBuf, UsbDevice>,
     device_path: &PathBuf,
@@ -530,135 +531,85 @@ fn handle_start_export(
     device_label: Option<String>,
     message_tx: &Sender<UsbMessage>,
     local_db: Option<&Arc<DatabaseService>>,
+    cancel: &Arc<AtomicBool>,
 ) {
-    let device = match devices.get(device_path) {
-        Some(d) => d.clone(),
-        None => {
-            let _ = message_tx.send(UsbMessage::ExportError(UsbError::DeviceNotFound(
-                device_path.display().to_string(),
-            )));
-            return;
-        }
-    };
-
-    let collection_root = match device.collection_root() {
-        Some(root) => root,
-        None => {
-            let _ = message_tx.send(UsbMessage::ExportError(UsbError::MountFailed(
-                "Device not mounted".to_string(),
-            )));
-            return;
-        }
-    };
-
-    // Initialize collection structure
-    if let Err(e) = init_collection_structure(&device) {
-        let _ = message_tx.send(UsbMessage::ExportError(e));
-        return;
-    }
-
-    // Set filesystem label if provided
-    if let Some(ref label) = device_label {
-        if !label.is_empty() {
-            if let Some(ref mount_point) = device.mount_point {
-                let t = std::time::Instant::now();
-                match set_filesystem_label(mount_point, label, device.filesystem) {
-                    Ok(()) => log::info!(
-                        "[export] Set filesystem label to '{}' in {:.1}s",
-                        label,
-                        t.elapsed().as_secs_f64(),
-                    ),
-                    Err(e) => log::warn!(
-                        "[export] Failed to set filesystem label ({:.1}s): {}",
-                        t.elapsed().as_secs_f64(),
-                        e,
-                    ),
-                }
+    let result = devices
+        .get(device_path)
+        .ok_or_else(|| UsbError::DeviceNotFound(device_path.display().to_string()))
+        .and_then(|device| {
+            // What is known about the device may be old
+            let device = refresh_device_info(device);
+            if device.mount_point.is_none() {
+                return Err(UsbError::DeviceDisconnected);
             }
+            let local_db = local_db
+                .ok_or_else(|| UsbError::IoError("Database service not available for export".to_string()))?;
+            let usb_root = init_collection_structure(&device)?;
+            if let Some(label) = device_label.filter(|label| !label.is_empty()) {
+                set_label(&device, &label);
+            }
+            Ok(ExportRequest {
+                plan,
+                local_db: Arc::clone(local_db),
+                usb_root,
+                config: config.filter(|_| include_config),
+                available_bytes: Some(device.available_bytes),
+            })
+        });
+    match result {
+        Ok(request) => forward_progress(start_export(request, Arc::clone(cancel)), message_tx),
+        Err(e) => {
+            let _ = message_tx.send(UsbMessage::ExportError(e));
         }
     }
+}
 
-    // Get local database reference
-    let local_db = match local_db {
-        Some(db) => Arc::clone(db),
-        None => {
-            let _ = message_tx.send(UsbMessage::ExportError(UsbError::IoError(
-                "Database service not available for export".to_string(),
-            )));
-            return;
-        }
-    };
+/// Rename the stick. Not important enough to stop an export.
+fn set_label(device: &UsbDevice, label: &str) {
+    let Some(mount_point) = &device.mount_point else { return };
+    match set_filesystem_label(mount_point, label, device.filesystem) {
+        Ok(()) => log::info!("[export] Set filesystem label to '{}'", label),
+        Err(e) => log::warn!("[export] Failed to set filesystem label: {}", e),
+    }
+}
 
-    // Create export service and start export
-    let export_service = ExportService::new();
-    let progress_rx = export_service.start_export(plan, local_db, &collection_root);
-
-    // Forward ExportProgress messages to UsbMessage
-    // This loop runs until the export is complete or cancelled
+/// Pass the progress of an export on to the UI, until it is over
+fn forward_progress(progress_rx: Receiver<ExportProgress>, message_tx: &Sender<UsbMessage>) {
     for progress in progress_rx {
-        let usb_msg = match progress {
+        let last = progress.is_terminal();
+        let message = match progress {
             ExportProgress::Started { total_tracks, total_bytes } => {
                 UsbMessage::ExportStarted { total_tracks, total_bytes }
             }
             ExportProgress::TrackStarted { filename, track_index } => {
                 UsbMessage::ExportTrackStarted { filename, track_index }
             }
-            ExportProgress::TrackComplete {
-                filename,
-                track_index,
-                total_tracks,
-                bytes_complete,
-                total_bytes,
-            } => UsbMessage::ExportTrackComplete {
-                filename,
-                track_index,
-                total_tracks,
-                bytes_complete,
-                total_bytes,
-            },
-            ExportProgress::TrackFailed {
-                filename,
-                track_index,
-                error,
-            } => UsbMessage::ExportTrackFailed {
-                filename,
-                track_index,
-                error,
-            },
-            ExportProgress::Complete {
-                duration,
-                tracks_exported,
-                failed_files,
-            } => {
-                // Save config after successful export
-                if include_config {
-                    if let Some(cfg) = &config {
-                        if let Some(config_path) = device.config_path() {
-                            if let Err(e) = cfg.save(&config_path) {
-                                log::error!("Failed to save config: {}", e);
-                            }
-                        }
-                    }
-                }
-
-                UsbMessage::ExportComplete {
-                    duration,
-                    tracks_exported,
-                    failed_files,
-                }
+            ExportProgress::TrackComplete { filename, track_index, total_tracks, bytes_complete, total_bytes } => {
+                UsbMessage::ExportTrackComplete { filename, track_index, total_tracks, bytes_complete, total_bytes }
+            }
+            ExportProgress::TrackFailed { filename, track_index, error } => {
+                UsbMessage::ExportTrackFailed { filename, track_index, error }
+            }
+            ExportProgress::Complete { duration, tracks_exported, tracks_updated, failed_files } => {
+                UsbMessage::ExportComplete { duration, tracks_exported, tracks_updated, failed_files }
             }
             ExportProgress::Cancelled => UsbMessage::ExportCancelled,
+            ExportProgress::Failed(e) => UsbMessage::ExportError(e),
             ExportProgress::UpdatingDatabase { completed, total } => {
                 UsbMessage::ExportUpdatingDatabase { completed, total }
             }
             ExportProgress::PresetsCopied => UsbMessage::ExportPresetsCopied,
+            ExportProgress::Finalizing => UsbMessage::ExportFinalizing,
         };
-
-        if message_tx.send(usb_msg).is_err() {
-            // Receiver dropped, stop forwarding
-            break;
+        // Even if nobody listens any more, the export has to be waited for
+        let _ = message_tx.send(message);
+        if last {
+            return;
         }
     }
+    let _ = message_tx.send(UsbMessage::ExportError(UsbError::IoError(
+        "The export stopped without a result, see the log".to_string(),
+    )));
 }
 
 /// Handle preload metadata command (runs in background thread)
@@ -778,5 +729,78 @@ mod tests {
         // Pass None for db_service - sync operations won't work but basic USB ops will
         let _manager = UsbManager::spawn(None);
         // Manager will be dropped and threads will be detached
+    }
+
+    #[test]
+    fn cancel_reaches_a_running_export_at_once() {
+        let manager = UsbManager::spawn(None);
+        let cancelled = || manager.cancel_export.load(Ordering::SeqCst);
+        manager.send(UsbCommand::CancelExport).unwrap();
+        assert!(cancelled());
+        let start = UsbCommand::StartExport {
+            device_path: "/nowhere".into(),
+            plan: SyncPlan::default(),
+            include_config: false,
+            config: None,
+            device_label: None,
+        };
+        manager.send(start).unwrap();
+        assert!(!cancelled(), "a new export is not cancelled by an old click");
+    }
+
+    fn export_to(devices: &HashMap<PathBuf, UsbDevice>, path: &str) -> Vec<UsbMessage> {
+        let (tx, rx) = channel();
+        handle_start_export(devices, &path.into(), SyncPlan::default(), false, None, None, &tx, None, &Default::default());
+        drop(tx);
+        rx.iter().collect()
+    }
+
+    #[test]
+    fn a_missing_stick_is_an_error() {
+        let messages = export_to(&HashMap::new(), "/nowhere");
+        assert!(matches!(messages[..], [UsbMessage::ExportError(UsbError::DeviceNotFound(_))]), "{messages:?}");
+
+        // Known from before, but pulled since
+        let device = UsbDevice {
+            device_path: "/nowhere".into(),
+            label: "stick".into(),
+            mount_point: Some("/nowhere".into()),
+            filesystem: super::super::FilesystemType::ExFat,
+            capacity_bytes: 0,
+            available_bytes: u64::MAX,
+            has_mesh_collection: true,
+        };
+        let messages = export_to(&HashMap::from([("/nowhere".into(), device)]), "/nowhere");
+        assert!(matches!(messages[..], [UsbMessage::ExportError(UsbError::DeviceDisconnected)]), "{messages:?}");
+    }
+
+    #[test]
+    fn an_export_that_dies_is_an_error() {
+        let (progress, progress_rx) = channel();
+        let (tx, rx) = channel();
+        progress.send(ExportProgress::PresetsCopied).unwrap();
+        drop(progress);
+        forward_progress(progress_rx, &tx);
+        drop(tx);
+        let messages: Vec<_> = rx.iter().collect();
+        assert!(matches!(messages[..], [UsbMessage::ExportPresetsCopied, UsbMessage::ExportError(_)]), "{messages:?}");
+    }
+
+    #[test]
+    fn a_failed_export_is_not_reported_as_complete() {
+        for (last, is_error) in [
+            (ExportProgress::Failed(UsbError::DeviceDisconnected), true),
+            (ExportProgress::Cancelled, false),
+        ] {
+            let (progress, progress_rx) = channel();
+            let (tx, rx) = channel();
+            progress.send(last).unwrap();
+            forward_progress(progress_rx, &tx);
+            drop(tx);
+            let messages: Vec<_> = rx.iter().collect();
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].is_error(), is_error);
+            assert!(!matches!(messages[0], UsbMessage::ExportComplete { .. }));
+        }
     }
 }

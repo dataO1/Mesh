@@ -60,11 +60,20 @@ pub fn get_usb_database(collection_root: &Path) -> Option<Arc<DatabaseService>> 
 /// First checks the cache, then opens a new database if not cached.
 /// Newly opened databases are automatically registered in the cache.
 ///
+/// Returns None if there is no database yet.
+///
 /// This is the preferred method for getting a USB database from any code.
 pub fn get_or_open_usb_database(collection_root: &Path) -> Option<Arc<DatabaseService>> {
     // Check cache first (fast path)
     if let Some(db) = get_usb_database(collection_root) {
         return Some(db);
+    }
+
+    // Opening would create an empty database, which looks like a stick without
+    // playlists and hides that the real one is missing
+    if !collection_root.join("mesh.db").exists() {
+        log::warn!("[USB_CACHE] There is no database at {:?}", collection_root);
+        return None;
     }
 
     // Cache miss - open and register

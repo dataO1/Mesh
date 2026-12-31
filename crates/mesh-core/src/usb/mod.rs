@@ -29,6 +29,7 @@
 pub mod cache;
 pub mod config;
 pub mod detection;
+pub mod durable;
 pub mod manager;
 pub mod message;
 pub mod mount;
@@ -47,7 +48,7 @@ pub use config::{
 pub use manager::{UsbCommand, UsbManager};
 pub use message::UsbMessage;
 pub use storage::{CachedTrackMetadata, UsbStorage};
-pub use sync::{CollectionState, PlaylistExportInfo, PlaylistTrack, SyncPlan, TrackCopy, TrackInfo};
+pub use sync::{CollectionState, PlaylistContent, SyncPlan, TrackCopy, TrackInfo};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

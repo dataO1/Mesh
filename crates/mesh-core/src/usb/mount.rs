@@ -119,6 +119,13 @@ pub fn resolve_block_device(_mount_point: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The first `max` bytes of a label, without cutting a character in half
+#[cfg(any(target_os = "linux", test))]
+fn truncate(label: &str, max: usize) -> String {
+    let end = (0..=max.min(label.len())).rev().find(|&i| label.is_char_boundary(i)).unwrap_or(0);
+    label[..end].to_string()
+}
+
 /// Set the filesystem label on a USB device.
 ///
 /// Strategy (Linux):
@@ -135,19 +142,9 @@ pub fn set_filesystem_label(
 ) -> Result<(), UsbError> {
     // Truncate label per filesystem limits
     let truncated = match filesystem {
-        FilesystemType::Ext4 => {
-            let max = label.len().min(16);
-            label[..max].to_string()
-        }
-        FilesystemType::Fat32 => {
-            let upper = label.to_uppercase();
-            let max = upper.len().min(11);
-            upper[..max].to_string()
-        }
-        FilesystemType::ExFat => {
-            let max = label.len().min(15);
-            label[..max].to_string()
-        }
+        FilesystemType::Ext4 => truncate(label, 16),
+        FilesystemType::Fat32 => truncate(&label.to_uppercase(), 11),
+        FilesystemType::ExFat => truncate(label, 15),
         FilesystemType::Unknown => {
             return Err(UsbError::IoError(
                 "Unsupported filesystem for labeling".to_string(),
@@ -261,6 +258,14 @@ pub fn set_filesystem_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_labels_are_cut_between_characters() {
+        assert_eq!(truncate("short", 15), "short");
+        assert_eq!(truncate("0123456789abcdefg", 15), "0123456789abcde");
+        // The umlaut takes the 15th and 16th byte
+        assert_eq!(truncate("0123456789abcd\u{e4}x", 15), "0123456789abcd");
+    }
 
     #[test]
     fn test_refresh_finds_disks() {

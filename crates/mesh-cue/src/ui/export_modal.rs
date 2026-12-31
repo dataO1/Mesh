@@ -55,12 +55,17 @@ pub fn view(state: &ExportState, playlist_tree: Vec<TreeNode<NodeId>>) -> Elemen
             total,
             start_time,
         } => view_updating_database(*completed, *total, start_time),
-        ExportPhase::CopyingPresets => view_copying_presets(),
+        ExportPhase::Finalizing => view_waiting(
+            "Writing the database to the stick...",
+            "Do not unplug the stick yet. The export is finished when everything is on it.",
+        ),
+        ExportPhase::Cancelling => view_waiting("Cancelling...", "The stick keeps its old playlists"),
         ExportPhase::Complete {
             duration,
             tracks_exported,
+            tracks_updated,
             failed_files,
-        } => view_complete(duration, *tracks_exported, failed_files),
+        } => view_complete(duration, *tracks_exported, *tracks_updated, failed_files),
         ExportPhase::Error(msg) => view_error(msg),
     };
 
@@ -228,31 +233,13 @@ fn view_device_selection(
             .color(iced::Color::from_rgb(0.5, 0.5, 0.5))
             .into()
     } else if let Some(ref plan) = state.sync_plan {
-        let copy_count = plan.tracks_to_copy.len();
-        let update_count = plan.tracks_to_update.len();
-        let delete_count = plan.tracks_to_delete.len();
-        let link_changes = plan.playlist_tracks_to_add.len() + plan.playlist_tracks_to_remove.len();
-
         if plan.is_empty() {
             text("✓ Everything up to date")
                 .size(sz(12.0))
                 .color(iced::Color::from_rgb(0.2, 0.7, 0.2))
                 .into()
         } else {
-            let mut parts = Vec::new();
-            if copy_count > 0 {
-                parts.push(format!("{} tracks to copy ({})", copy_count, mesh_core::usb::format_bytes(plan.total_bytes)));
-            }
-            if update_count > 0 {
-                parts.push(format!("{} metadata to sync", update_count));
-            }
-            if delete_count > 0 {
-                parts.push(format!("{} to delete", delete_count));
-            }
-            if link_changes > 0 {
-                parts.push(format!("{} playlist links", link_changes));
-            }
-            text(parts.join(", "))
+            text(plan.summary())
                 .size(sz(12.0))
                 .color(iced::Color::from_rgb(0.4, 0.6, 0.9))
                 .into()
@@ -362,8 +349,8 @@ fn view_ready_to_sync(
     let copy_count = plan.tracks_to_copy.len();
     let update_count = plan.tracks_to_update.len();
     let delete_count = plan.tracks_to_delete.len();
-    let playlist_add_count = plan.playlist_tracks_to_add.len();
-    let playlist_remove_count = plan.playlist_tracks_to_remove.len();
+    let playlist_add_count = plan.playlist_entries_added;
+    let playlist_remove_count = plan.playlist_entries_removed;
 
     let grey = iced::Color::from_rgb(0.5, 0.5, 0.5);
 
@@ -547,8 +534,9 @@ fn view_exporting(
     };
 
     // Truncate filename if too long
-    let display_name = if current_track.len() > 50 {
-        format!("...{}", &current_track[current_track.len() - 47..])
+    let length = current_track.chars().count();
+    let display_name = if length > 50 {
+        format!("...{}", current_track.chars().skip(length - 47).collect::<String>())
     } else {
         current_track.to_string()
     };
@@ -639,14 +627,14 @@ fn view_updating_database(
     .into()
 }
 
-/// View while copying presets
-fn view_copying_presets() -> Element<'static, Message> {
+/// View while nothing can be done but wait
+fn view_waiting(title: &'static str, detail: &'static str) -> Element<'static, Message> {
     column![
-        text("Copying presets...").size(sz(14.0)),
-        text("Syncing stem, deck, and slicer presets to USB")
+        text(title).size(sz(14.0)),
+        text(detail)
             .size(sz(12.0))
             .color(iced::Color::from_rgb(0.5, 0.5, 0.5)),
-        container(progress_bar(0.0..=1.0, 0.5)).width(Length::Fill),
+        container(progress_bar(0.0..=1.0, 1.0)).width(Length::Fill),
     ]
     .spacing(10)
     .into()
@@ -656,6 +644,7 @@ fn view_copying_presets() -> Element<'static, Message> {
 fn view_complete(
     duration: &std::time::Duration,
     tracks_exported: usize,
+    tracks_updated: usize,
     failed_files: &[(String, String)],
 ) -> Element<'static, Message> {
     let duration_text = if duration.as_secs() > 60 {
@@ -678,16 +667,15 @@ fn view_complete(
             .color(iced::Color::from_rgb(0.9, 0.6, 0.2))
     };
 
-    let summary = if failed_files.is_empty() {
-        text(format!("{} tracks exported successfully", tracks_exported)).size(sz(16.0))
-    } else {
-        text(format!(
-            "{} tracks exported, {} failed",
-            tracks_exported,
-            failed_files.len()
-        ))
-        .size(sz(16.0))
-    };
+    let mut parts = vec![
+        format!("{} tracks copied", tracks_exported),
+        format!("{} updated", tracks_updated),
+    ];
+    if !failed_files.is_empty() {
+        parts.push(format!("{} problems", failed_files.len()));
+    }
+    let summary = text(parts.join(", ")).size(sz(16.0));
+    let eject_hint = text("Everything is on the stick. Eject it before you unplug it.").size(sz(12.0));
 
     let duration_label = text(duration_text).size(sz(12.0));
 
@@ -714,7 +702,7 @@ fn view_complete(
         }
 
         column![
-            text("Failed exports:").size(sz(14.0)),
+            text("Problems:").size(sz(14.0)),
             scrollable(failures_col).height(Length::Fixed(100.0)),
         ]
         .spacing(5)
@@ -732,7 +720,7 @@ fn view_complete(
     column![
         row![
             success_icon,
-            column![summary, duration_label].spacing(5)
+            column![summary, eject_hint, duration_label].spacing(5)
         ]
         .spacing(15)
         .align_y(Alignment::Center),
@@ -848,11 +836,11 @@ pub fn view_progress_bar(state: &ExportState) -> Option<Element<'static, Message
                 Message::CancelExport,
             ))
         }
-        ExportPhase::CopyingPresets => {
+        ExportPhase::Finalizing | ExportPhase::Cancelling => {
             Some(super::import_modal::build_status_bar(
-                "Copying presets...".to_string(),
+                state.phase.status_message(),
                 String::new(),
-                0.5,
+                1.0,
                 Message::CancelExport,
             ))
         }

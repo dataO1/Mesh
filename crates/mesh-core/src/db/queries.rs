@@ -460,7 +460,7 @@ impl PlaylistQuery {
                 *tracks{id: track_id, path, folder_path, title, original_name, artist, bpm, original_bpm, key,
                         duration_seconds, lufs, integrated_lufs, drop_marker, first_beat_sample, file_mtime, file_size, waveform_path},
                 pid = $playlist_id
-            :order sort_order
+            :order sort_order, track_id
         "#, params)?;
 
         Ok(rows_to_tracks(&result))
@@ -784,15 +784,6 @@ impl SimilarityQuery {
     pub fn get_tracks_with_intensity_embeddings(db: &MeshDb) -> Result<Vec<i64>, DbError> {
         let result = db.run_query(r#"
             ?[track_id] := *ml_intensity_embeddings{track_id}
-        "#, BTreeMap::new())?;
-        Ok(result.rows.iter()
-            .filter_map(|row| row.first().and_then(|v| v.get_int()))
-            .collect())
-    }
-
-    pub fn get_tracks_with_stem_energy(db: &MeshDb) -> Result<Vec<i64>, DbError> {
-        let result = db.run_query(r#"
-            ?[track_id] := *stem_energy{track_id}
         "#, BTreeMap::new())?;
         Ok(result.rows.iter()
             .filter_map(|row| row.first().and_then(|v| v.get_int()))

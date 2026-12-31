@@ -58,7 +58,6 @@ tokio = { workspace = true }  # For oneshot channels in services
 
 # USB device support (cross-platform)
 sysinfo = "0.40"    # Cross-platform disk detection (replaces udev/sysfs/blkid)
-walkdir = "3"       # Cross-platform recursive directory traversal
 symlink = "0.1"     # Cross-platform symlink creation
 tempfile = "3.27"   # Temp directories for USB export staging DB
 
