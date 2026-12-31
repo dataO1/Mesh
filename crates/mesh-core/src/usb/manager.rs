@@ -349,33 +349,26 @@ fn handle_mount(
 
 /// Handle unmount command
 ///
-/// On cross-platform, unmounting is handled by the OS. We just refresh
-/// device info to reflect current state.
+/// Afterwards the stick can be unplugged. If that fails, it stays in the list.
 fn handle_unmount(
     devices: &mut HashMap<PathBuf, UsbDevice>,
     device_path: &PathBuf,
     message_tx: &Sender<UsbMessage>,
 ) {
-    let device = match devices.get(device_path) {
-        Some(d) => d.clone(),
-        None => {
-            let _ = message_tx.send(UsbMessage::UnmountComplete {
-                device_path: device_path.clone(),
-                result: Err(UsbError::DeviceNotFound(device_path.display().to_string())),
-            });
-            return;
+    let result = match devices.get(device_path) {
+        None => Err(UsbError::DeviceNotFound(device_path.display().to_string())),
+        Some(device) => {
+            // An open database keeps the stick busy
+            if let Some(root) = device.collection_root() {
+                super::cache::clear_usb_database(&root);
+            }
+            super::eject::eject(device.mount_point.as_ref().unwrap_or(device_path))
         }
     };
-
-    // Refresh device info - if it's been unmounted, mount_point will be None
-    let refreshed = refresh_device_info(&device);
-    devices.insert(device_path.clone(), refreshed);
-
-    // Report success - the device state has been updated
-    let _ = message_tx.send(UsbMessage::UnmountComplete {
-        device_path: device_path.clone(),
-        result: Ok(()),
-    });
+    if result.is_ok() {
+        devices.remove(device_path);
+    }
+    let _ = message_tx.send(UsbMessage::UnmountComplete { device_path: device_path.clone(), result });
 }
 
 /// Handle playlist scan command
@@ -746,6 +739,33 @@ mod tests {
         };
         manager.send(start).unwrap();
         assert!(!cancelled(), "a new export is not cancelled by an old click");
+    }
+
+    #[test]
+    fn ejecting_what_is_no_stick_is_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_path_buf();
+        let device = UsbDevice {
+            device_path: path.clone(),
+            label: "stick".into(),
+            mount_point: Some(path.clone()),
+            filesystem: crate::usb::FilesystemType::ExFat,
+            capacity_bytes: 0,
+            available_bytes: 0,
+            has_mesh_collection: false,
+        };
+        let mut devices = HashMap::new();
+        let eject = |devices: &mut HashMap<_, _>| {
+            let (tx, rx) = channel();
+            handle_unmount(devices, &path, &tx);
+            rx.recv().unwrap()
+        };
+        let message = eject(&mut devices);
+        assert!(matches!(message, UsbMessage::UnmountComplete { result: Err(UsbError::DeviceNotFound(_)), .. }), "{message:?}");
+        devices.insert(path.clone(), device);
+        let message = eject(&mut devices);
+        assert!(matches!(message, UsbMessage::UnmountComplete { result: Err(UsbError::UnmountFailed(_)), .. }), "{message:?}");
+        assert!(devices.contains_key(&path), "it can be tried again");
     }
 
     fn export_to(devices: &HashMap<PathBuf, UsbDevice>, path: &str) -> Vec<UsbMessage> {

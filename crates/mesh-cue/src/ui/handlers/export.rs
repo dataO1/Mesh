@@ -2,7 +2,7 @@
 //!
 //! Handles: OpenExport, CloseExport, SelectExportDevice, ToggleExportPlaylist,
 //! ToggleExportPlaylistExpand, ToggleExportConfig, BuildSyncPlan, StartExport,
-//! CancelExport, UsbMessage, DismissExportResults
+//! CancelExport, EjectExportDevice, UsbMessage, DismissExportResults
 
 use iced::Task;
 use mesh_core::usb::{UsbMessage as UsbMsg, ExportableConfig, ExportableAudioConfig, ExportableDisplayConfig, ExportableSlicerConfig};
@@ -174,6 +174,18 @@ impl MeshCueApp {
         Task::none()
     }
 
+    /// Handle EjectExportDevice message
+    pub fn handle_eject_export_device(&mut self) -> Task<Message> {
+        if self.export_state.phase.is_exporting() {
+            return Task::none();
+        }
+        if let Some(device) = self.export_state.selected_device() {
+            self.domain.unmount_usb_device(device.device_path.clone());
+            self.export_state.phase = ExportPhase::Ejecting;
+        }
+        Task::none()
+    }
+
     /// Handle UsbMessage message
     pub fn handle_usb_message(&mut self, usb_msg: UsbMsg) -> Task<Message> {
         match usb_msg {
@@ -192,13 +204,21 @@ impl MeshCueApp {
             }
             UsbMsg::DeviceDisconnected { device_path } => {
                 log::info!("USB device disconnected: {:?}", device_path);
-                self.export_state.devices.retain(|d| d.device_path != device_path);
-                // Clear selection if the disconnected device was selected
-                if let Some(idx) = self.export_state.selected_device {
-                    if self.export_state.devices.get(idx).map(|d| &d.device_path) == Some(&device_path) {
-                        self.export_state.selected_device = None;
+                self.export_state.remove_device(&device_path);
+            }
+            UsbMsg::UnmountComplete { device_path, result } => {
+                let device = self.export_state.devices.iter().find(|d| d.device_path == device_path);
+                // The monitor may have noticed first that the stick is gone
+                let device_label = device.map_or_else(|| "the stick".to_string(), |d| d.label.clone());
+                self.export_state.phase = match result {
+                    Ok(()) => {
+                        self.export_state.remove_device(&device_path);
+                        ExportPhase::Ejected { device_label }
                     }
-                }
+                    Err(e) => ExportPhase::Error(e.to_string()),
+                };
+                // The answer is important even if the window was closed meanwhile
+                self.export_state.is_open = true;
             }
             UsbMsg::MountComplete { result } => {
                 match result {

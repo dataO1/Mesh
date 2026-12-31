@@ -6,6 +6,7 @@ use mesh_core::playlist::NodeId;
 use mesh_core::usb::{SyncPlan, UsbDevice, UsbMessage};
 use mesh_widgets::TreeNode;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -67,6 +68,14 @@ pub enum ExportPhase {
         failed_files: Vec<(String, String)>,
     },
 
+    /// Unmounting the stick
+    Ejecting,
+
+    /// The stick can be unplugged
+    Ejected {
+        device_label: String,
+    },
+
     /// Error state
     Error(String),
 }
@@ -88,6 +97,7 @@ impl ExportPhase {
                 | ExportPhase::UpdatingDatabase { .. }
                 | ExportPhase::Finalizing
                 | ExportPhase::Cancelling
+                | ExportPhase::Ejecting
         )
     }
 
@@ -117,6 +127,8 @@ impl ExportPhase {
                     format!("Export finished with {} problem(s). {}", failed_files.len(), done)
                 }
             }
+            ExportPhase::Ejecting => "Ejecting...".to_string(),
+            ExportPhase::Ejected { device_label } => format!("You can unplug {} now", device_label),
             ExportPhase::Error(msg) => format!("Error: {}", msg),
         }
     }
@@ -232,6 +244,19 @@ impl ExportState {
         match result {
             Ok(plan) => self.sync_plan = Some(plan),
             Err(e) => self.phase = ExportPhase::Error(e),
+        }
+    }
+
+    /// A stick is gone. The selection stays on the stick it was on, as the
+    /// others move up in the list.
+    pub fn remove_device(&mut self, device_path: &Path) {
+        let selected = self.selected_device().map(|d| d.device_path.clone());
+        self.devices.retain(|d| d.device_path != device_path);
+        self.selected_device = selected
+            .as_ref()
+            .and_then(|path| self.devices.iter().position(|d| d.device_path == *path));
+        if selected.as_deref() == Some(device_path) {
+            self.discard_sync_plan();
         }
     }
 
@@ -437,6 +462,30 @@ impl ExportState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_stick_does_not_move_the_selection_to_another() {
+        let stick = |path: &str| UsbDevice {
+            device_path: path.into(),
+            label: path.into(),
+            mount_point: Some(path.into()),
+            filesystem: mesh_core::usb::FilesystemType::ExFat,
+            capacity_bytes: 0,
+            available_bytes: 0,
+            has_mesh_collection: false,
+        };
+        let mut state = ExportState { devices: vec![stick("/a"), stick("/b"), stick("/c")], ..Default::default() };
+        state.selected_device = Some(1);
+        state.sync_plan = Some(SyncPlan::default());
+
+        state.remove_device(Path::new("/a"));
+        assert_eq!(state.selected_device().unwrap().label, "/b");
+        assert!(state.sync_plan.is_some());
+
+        state.remove_device(Path::new("/b"));
+        assert!(state.selected_device().is_none(), "/c was never chosen");
+        assert!(state.sync_plan.is_none(), "the plan was for /b");
+    }
 
     #[test]
     fn test_default_state() {

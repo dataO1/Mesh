@@ -4125,6 +4125,7 @@ dependencies = [
  "thiserror 2.0.27",
  "tokio",
  "umap-rs",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

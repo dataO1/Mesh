@@ -5,8 +5,7 @@
 //! - Refreshing device info (mount status, available space)
 //! - Initializing the mesh-collection directory structure
 //!
-//! Note: Explicit mount/unmount operations are OS-specific and typically
-//! handled by the desktop environment. We rely on auto-mount.
+//! Mounting is left to the desktop environment. Unmounting is in `eject`.
 
 use super::{FilesystemType, UsbDevice, UsbError};
 use std::path::{Path, PathBuf};
@@ -101,17 +100,23 @@ pub fn init_collection_structure(device: &UsbDevice) -> Result<PathBuf, UsbError
 /// not the real block device, and tools like `e2label`/`fatlabel` need `/dev/sdX`.
 #[cfg(target_os = "linux")]
 pub fn resolve_block_device(mount_point: &Path) -> Option<PathBuf> {
-    let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
-    let mount_str = mount_point.to_string_lossy();
-    for line in mounts.lines() {
-        let mut parts = line.split_whitespace();
-        let dev = parts.next()?;
-        let mount = parts.next()?;
-        if mount == mount_str.as_ref() && dev.starts_with("/dev/") {
-            return Some(PathBuf::from(dev));
-        }
-    }
-    None
+    block_device_in(&std::fs::read_to_string("/proc/mounts").ok()?, mount_point)
+}
+
+#[cfg(target_os = "linux")]
+fn block_device_in(mounts: &str, mount_point: &Path) -> Option<PathBuf> {
+    // The kernel writes these characters as numbers, a label may have a space
+    let escaped = mount_point
+        .to_str()?
+        .replace('\\', r"\134")
+        .replace(' ', r"\040")
+        .replace('\t', r"\011")
+        .replace('\n', r"\012");
+    mounts.lines().find_map(|line| {
+        let mut parts = line.split(' ');
+        let (device, mounted_at) = (parts.next()?, parts.next()?);
+        (mounted_at == escaped && device.starts_with("/dev/")).then(|| PathBuf::from(device))
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -258,6 +263,17 @@ pub fn set_filesystem_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finds_the_device_of_a_stick_with_a_space_in_its_name() {
+        let mounts = "proc /proc proc rw 0 0\n/dev/sda1 /media/dj/MESH\\040DJ exfat rw 0 0\n/dev/sdb /media/dj/B exfat rw 0 0\n";
+        let device = |path: &str| block_device_in(mounts, Path::new(path));
+        assert_eq!(device("/media/dj/MESH DJ"), Some("/dev/sda1".into()));
+        assert_eq!(device("/media/dj/B"), Some("/dev/sdb".into()));
+        assert_eq!(device("/media/dj"), None);
+        assert_eq!(device("/proc"), None);
+    }
 
     #[test]
     fn long_labels_are_cut_between_characters() {

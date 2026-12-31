@@ -309,6 +309,8 @@ pub enum Message {
     StartExport,
     /// Cancel the current export
     CancelExport,
+    /// Write everything to the selected stick and unmount it
+    EjectExportDevice,
     /// USB manager message received
     UsbMessage(UsbMessage),
     /// Dismiss export results

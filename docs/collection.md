@@ -141,6 +141,7 @@ USB export is how you get your prepared library onto a drive for use with mesh-p
 5. Review the sync plan. You see a hierarchical playlist tree with checkboxes. Select the playlists you want on the USB.
 6. Start the export. Mesh copies stem FLAC files, the CozoDB database, presets, and playlist metadata.
 7. Progress is shown per track with an ETA. You can cancel at any time.
+8. When the export is done, click **Eject** and wait for the message that you can unplug the drive. The button next to the device selector does the same at any other time.
 
 ### USB Collection Structure
 

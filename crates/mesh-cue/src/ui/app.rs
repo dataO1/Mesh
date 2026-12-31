@@ -515,6 +515,7 @@ impl MeshCueApp {
             }
             Message::BuildSyncPlan => return self.handle_build_sync_plan(),
             Message::StartExport => return self.handle_start_export(),
+            Message::EjectExportDevice => return self.handle_eject_export_device(),
             Message::CancelExport => return self.handle_cancel_export(),
             Message::UsbMessage(usb_msg) => return self.handle_usb_message(usb_msg),
             Message::DismissExportResults => return self.handle_dismiss_export_results(),

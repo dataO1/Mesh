@@ -30,6 +30,7 @@ pub mod cache;
 pub mod config;
 pub mod detection;
 pub mod durable;
+pub mod eject;
 pub mod manager;
 pub mod message;
 pub mod mount;

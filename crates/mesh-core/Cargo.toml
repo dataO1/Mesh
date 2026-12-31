@@ -67,6 +67,9 @@ tempfile = "3.27"   # Temp directories for USB export staging DB
 jack = { version = "0.13.5", optional = true }  # The version cpal uses, both link the same library
 libc = "0.2"        # posix_fadvise for sequential read hints on USB export
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_IO", "Win32_System_Ioctl"] }  # Ejecting USB sticks
+
 [[bin]]
 name = "db-inspect"
 path = "src/bin/db_inspect.rs"

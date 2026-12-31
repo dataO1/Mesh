@@ -65,7 +65,18 @@ pub fn view(state: &ExportState, playlist_tree: Vec<TreeNode<NodeId>>) -> Elemen
             tracks_exported,
             tracks_updated,
             failed_files,
-        } => view_complete(duration, *tracks_exported, *tracks_updated, failed_files),
+        } => view_complete(
+            duration,
+            *tracks_exported,
+            *tracks_updated,
+            failed_files,
+            state.selected_device().is_some(),
+        ),
+        ExportPhase::Ejecting => view_waiting(
+            "Ejecting...",
+            "Do not unplug the stick yet.",
+        ),
+        ExportPhase::Ejected { device_label } => view_ejected(device_label),
         ExportPhase::Error(msg) => view_error(msg),
     };
 
@@ -166,7 +177,11 @@ fn view_device_selection(
     .width(Length::Fill)
     .placeholder("Select a USB device...");
 
-    let device_row = row![device_label, device_picker]
+    let eject_btn = button(text("Eject"))
+        .on_press_maybe(state.selected_device().map(|_| Message::EjectExportDevice))
+        .style(button::secondary);
+
+    let device_row = row![device_label, device_picker, eject_btn]
         .spacing(10)
         .align_y(Alignment::Center);
 
@@ -646,6 +661,7 @@ fn view_complete(
     tracks_exported: usize,
     tracks_updated: usize,
     failed_files: &[(String, String)],
+    can_eject: bool,
 ) -> Element<'static, Message> {
     let duration_text = if duration.as_secs() > 60 {
         format!(
@@ -713,9 +729,14 @@ fn view_complete(
 
     let ok_btn = button(text("OK"))
         .on_press(Message::DismissExportResults)
+        .style(button::secondary);
+    let eject_btn = button(text("Eject"))
+        .on_press_maybe(can_eject.then_some(Message::EjectExportDevice))
         .style(button::primary);
 
-    let actions = row![Space::new().width(Length::Fill), ok_btn].width(Length::Fill);
+    let actions = row![Space::new().width(Length::Fill), ok_btn, eject_btn]
+        .spacing(10)
+        .width(Length::Fill);
 
     column![
         row![
@@ -846,4 +867,23 @@ pub fn view_progress_bar(state: &ExportState) -> Option<Element<'static, Message
         }
         _ => None,
     }
+}
+
+/// Render the message that the stick can be unplugged
+fn view_ejected(device_label: &str) -> Element<'static, Message> {
+    let icon = text("✓")
+        .size(sz(48.0))
+        .color(iced::Color::from_rgb(0.2, 0.8, 0.2));
+    let ok_btn = button(text("OK"))
+        .on_press(Message::DismissExportResults)
+        .style(button::primary);
+
+    column![
+        row![icon, text(format!("You can unplug {} now.", device_label)).size(sz(16.0))]
+            .spacing(15)
+            .align_y(Alignment::Center),
+        row![Space::new().width(Length::Fill), ok_btn].width(Length::Fill),
+    ]
+    .spacing(20)
+    .into()
 }
