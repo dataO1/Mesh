@@ -141,7 +141,7 @@ impl jack::NotificationHandler for JackNotifications {
     }
 
     fn xrun(&mut self, _client: &Client) -> Control {
-        log::warn!("JACK xrun detected");
+        log::warn!("JACK xrun detected, running: {}", crate::activity::snapshot());
         Control::Continue
     }
 }
@@ -188,11 +188,12 @@ pub fn start_audio_system(
         .map_err(|e| AudioError::ConfigError(format!("Failed to register port: {}", e)))?;
 
     // The engine always runs at 48 kHz, other rates are converted at the output
-    let engine = AudioEngine::new(db_service);
+    let mut engine = AudioEngine::new(db_service);
     let deck_atomics = engine.deck_atomics();
     let slicer_atomics = engine.slicer_atomics();
     let linked_stem_atomics = engine.linked_stem_atomics();
     let linked_stem_receiver = engine.linked_stem_result_receiver();
+    let play_states = engine.take_play_state_receiver();
     let clip_indicator = engine.clip_indicator();
     let level_atomics = engine.level_atomics();
     let output_latency_samples = engine.output_latency_samples();
@@ -256,6 +257,7 @@ pub fn start_audio_system(
         slicer_atomics,
         linked_stem_atomics,
         linked_stem_receiver,
+        play_states,
         clip_indicator,
         level_atomics,
         sample_rate: SAMPLE_RATE,

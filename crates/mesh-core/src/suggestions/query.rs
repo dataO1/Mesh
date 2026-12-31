@@ -481,352 +481,406 @@ pub fn query_suggestions(
     candidate_filter: Option<CandidateFilter<'_>>,
     emit_components: bool,
 ) -> Result<Vec<SuggestedTrack>, String> {
-    if sources.is_empty() {
-        return Ok(Vec::new());
-    }
-
     // Opener mode: no seeds playing → score candidates on-the-fly from intro quality
     if seed_paths.is_empty() {
         let energy_value = biases.energy.map(|b| (b + 1.0) / 2.0);
         return query_opener_suggestions(sources, energy_value, total_limit, played_paths);
     }
 
-    // Step 1: Resolve seed paths to tracks across all database sources.
-    let mut seed_tracks: Vec<(usize, Track)> = Vec::new(); // (source_index, track)
-    for path in &seed_paths {
-        let path_buf = PathBuf::from(path);
-        let mut found = false;
-        for (src_idx, source) in sources.iter().enumerate() {
-            // Try absolute path (local DB stores full paths)
-            if let Ok(Some(track)) = source.db.get_track_by_path(path) {
-                if track.id.is_some() {
-                    seed_tracks.push((src_idx, track));
-                    found = true;
-                    break;
-                }
-            }
-            // Try relative path (USB DB stores paths relative to collection_root)
-            if let Ok(rel) = path_buf.strip_prefix(&source.collection_root) {
-                let rel_str = rel.to_string_lossy();
-                if let Ok(Some(track)) = source.db.get_track_by_path(&rel_str) {
+    let pool = SuggestionPool::load(sources, &seed_paths, biases, key_scoring_model, suggestion_config, played_paths);
+    Ok(pool.map_or_else(Vec::new, |pool| {
+        pool.suggest(roll, total_limit, preferred_paths, candidate_filter, emit_components)
+    }))
+}
+
+/// Everything read from the databases for one set of seeds. Several lists,
+/// for example one per playlist filter, can be made from it.
+pub struct SuggestionPool<'a> {
+    sources: &'a [DbSource],
+    biases: DimensionBiases,
+    active: ActiveDimensions,
+    key_scoring_model: KeyScoringModel,
+    suggestion_config: SuggestionConfig,
+    seeds: Vec<SeedFeatures>,
+    seed_energy: f32,
+    /// (source, track id) → (track with absolute path, library rank of the style distance)
+    entries: Vec<((usize, i64), (Track, Option<f32>))>,
+    coplay: HashMap<(usize, i64), f32>,
+    stem_map: HashMap<(usize, i64), (f32, f32, f32, f32)>,
+    energy_map: HashMap<(usize, i64), f32>,
+}
+
+impl<'a> SuggestionPool<'a> {
+    /// Read the seeds and all candidates that have not been played. `None` when
+    /// there is nothing to suggest from.
+    pub fn load(
+        sources: &'a [DbSource],
+        seed_paths: &[String],
+        biases: DimensionBiases,
+        key_scoring_model: KeyScoringModel,
+        suggestion_config: SuggestionConfig,
+        played_paths: &HashSet<String>,
+    ) -> Option<Self> {
+        // Step 1: Resolve seed paths to tracks across all database sources.
+        let mut seed_tracks: Vec<(usize, Track)> = Vec::new(); // (source_index, track)
+        for path in seed_paths {
+            let path_buf = PathBuf::from(path);
+            let mut found = false;
+            for (src_idx, source) in sources.iter().enumerate() {
+                // Try absolute path (local DB stores full paths)
+                if let Ok(Some(track)) = source.db.get_track_by_path(path) {
                     if track.id.is_some() {
                         seed_tracks.push((src_idx, track));
                         found = true;
                         break;
                     }
                 }
+                // Try relative path (USB DB stores paths relative to collection_root)
+                if let Ok(rel) = path_buf.strip_prefix(&source.collection_root) {
+                    let rel_str = rel.to_string_lossy();
+                    if let Ok(Some(track)) = source.db.get_track_by_path(&rel_str) {
+                        if track.id.is_some() {
+                            seed_tracks.push((src_idx, track));
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !found {
+                log::debug!("Suggestion seed not found in any database: {}", path);
             }
         }
-        if !found {
-            log::debug!("Suggestion seed not found in any database: {}", path);
+
+        log::debug!(
+            "[SUGGESTIONS] Resolved {}/{} seeds across {} sources",
+            seed_tracks.len(), seed_paths.len(), sources.len()
+        );
+
+        if seed_tracks.is_empty() {
+            log::debug!("[SUGGESTIONS] No seeds resolved in any DB — returning empty");
+            return None;
         }
-    }
 
-    log::debug!(
-        "[SUGGESTIONS] Resolved {}/{} seeds across {} sources",
-        seed_tracks.len(), seed_paths.len(), sources.len()
-    );
+        let seed_keys_set: HashSet<String> = seed_tracks.iter().map(|(_, t)| track_key(t)).collect();
+        let seed_music_keys: Vec<Option<MusicalKey>> = seed_tracks.iter()
+            .map(|(_, t)| t.key.as_deref().and_then(MusicalKey::parse))
+            .collect();
+        let any_seed_key = seed_music_keys.iter().any(|k| k.is_some());
 
-    if seed_tracks.is_empty() {
-        log::debug!("[SUGGESTIONS] No seeds resolved in any DB — returning empty");
-        return Ok(Vec::new());
-    }
-
-    let seed_keys_set: HashSet<String> = seed_tracks.iter().map(|(_, t)| track_key(t)).collect();
-    let seed_music_keys: Vec<Option<MusicalKey>> = seed_tracks.iter()
-        .map(|(_, t)| t.key.as_deref().and_then(MusicalKey::parse))
-        .collect();
-    let any_seed_key = seed_music_keys.iter().any(|k| k.is_some());
-
-    // Step 2: Style blend vector — averaged, L2-normalised PCA vector of all
-    // seeds, each read from its own source. Only built when Style is assigned.
-    let whiten_alpha = suggestion_config.pca_whitening_alpha;
-    let mut whiten_scales: Option<Vec<f32>> = None;
-    let mut blend: Option<Vec<f32>> = None;
-    if biases.style.is_some() {
-        if whiten_alpha > 1e-6 {
-            let lib_pca: Vec<Vec<f32>> = sources.first()
-                .and_then(|s| s.db.get_all_pca_with_tracks().ok())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(_, v)| v)
-                .collect();
-            if lib_pca.len() > 10 {
-                let dim = lib_pca[0].len();
-                let n = lib_pca.len() as f32;
-                let mut means = vec![0.0f32; dim];
-                for v in &lib_pca { for (k, &val) in v.iter().enumerate() { means[k] += val; } }
-                for m in &mut means { *m /= n; }
-                let mut stds = vec![0.0f32; dim];
-                for v in &lib_pca { for (k, &val) in v.iter().enumerate() { stds[k] += (val - means[k]).powi(2); } }
-                whiten_scales = Some(stds.iter().map(|s| (s / n).sqrt().max(1e-10).powf(whiten_alpha)).collect());
+        // Step 2: Style blend vector — averaged, L2-normalised PCA vector of all
+        // seeds, each read from its own source. Only built when Style is assigned.
+        let whiten_alpha = suggestion_config.pca_whitening_alpha;
+        let mut whiten_scales: Option<Vec<f32>> = None;
+        let mut blend: Option<Vec<f32>> = None;
+        if biases.style.is_some() {
+            if whiten_alpha > 1e-6 {
+                let lib_pca: Vec<Vec<f32>> = sources.first()
+                    .and_then(|s| s.db.get_all_pca_with_tracks().ok())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(_, v)| v)
+                    .collect();
+                if lib_pca.len() > 10 {
+                    let dim = lib_pca[0].len();
+                    let n = lib_pca.len() as f32;
+                    let mut means = vec![0.0f32; dim];
+                    for v in &lib_pca { for (k, &val) in v.iter().enumerate() { means[k] += val; } }
+                    for m in &mut means { *m /= n; }
+                    let mut stds = vec![0.0f32; dim];
+                    for v in &lib_pca { for (k, &val) in v.iter().enumerate() { stds[k] += (val - means[k]).powi(2); } }
+                    whiten_scales = Some(stds.iter().map(|s| (s / n).sqrt().max(1e-10).powf(whiten_alpha)).collect());
+                }
             }
-        }
-        let seed_vecs: Vec<Vec<f32>> = seed_tracks.iter()
-            .filter_map(|(src_idx, track)| {
-                let id = track.id?;
-                let v = sources[*src_idx].db.get_pca_embedding_raw(id).ok().flatten()?;
-                Some(match whiten_scales.as_ref() {
-                    Some(s) => whiten_vec(&v, s),
-                    None => normalized(v),
+            let seed_vecs: Vec<Vec<f32>> = seed_tracks.iter()
+                .filter_map(|(src_idx, track)| {
+                    let id = track.id?;
+                    let v = sources[*src_idx].db.get_pca_embedding_raw(id).ok().flatten()?;
+                    Some(match whiten_scales.as_ref() {
+                        Some(s) => whiten_vec(&v, s),
+                        None => normalized(v),
+                    })
                 })
+                .collect();
+            if let Some(first) = seed_vecs.first() {
+                let dim = first.len();
+                let mut avg = vec![0.0f32; dim];
+                let mut count = 0usize;
+                for v in seed_vecs.iter().filter(|v| v.len() == dim) {
+                    for (a, x) in avg.iter_mut().zip(v) { *a += x; }
+                    count += 1;
+                }
+                for a in &mut avg { *a /= count as f32; }
+                l2_normalize(&mut avg);
+                if avg.iter().any(|x| *x != 0.0) {
+                    blend = Some(avg);
+                }
+            }
+        }
+        let active = active_dimensions(&biases, any_seed_key, blend.is_some());
+
+        // Step 3: Candidate pool. With Style active only tracks with a PCA vector
+        // can be scored; otherwise every track is a candidate.
+        // Entries: (source, track id) → (track with absolute path, raw style distance)
+        let mut pool: HashMap<(usize, i64), (Track, Option<f32>)> = HashMap::new();
+        for (src_idx, source) in sources.iter().enumerate() {
+            let rows: Vec<(Track, Option<Vec<f32>>)> = if active.style {
+                match source.db.get_all_pca_with_tracks() {
+                    Ok(v) => v.into_iter().map(|(t, v)| (t, Some(v))).collect(),
+                    Err(e) => {
+                        log::warn!("[SUGGESTIONS] Failed to load PCA embeddings from source {}: {}", source.name, e);
+                        continue;
+                    }
+                }
+            } else {
+                match source.db.get_all_tracks() {
+                    Ok(v) => v.into_iter().map(|t| (t, None)).collect(),
+                    Err(e) => {
+                        log::warn!("[SUGGESTIONS] Failed to load tracks from source {}: {}", source.name, e);
+                        continue;
+                    }
+                }
+            };
+            for (mut track, vec) in rows {
+                let Some(track_id) = track.id else { continue };
+                if seed_keys_set.contains(&track_key(&track)) { continue; }
+                if !track.path.is_absolute() {
+                    track.path = source.collection_root.join(&track.path);
+                }
+                let dist = match (&blend, vec) {
+                    (Some(b), Some(v)) => {
+                        let v = match whiten_scales.as_ref() { Some(s) => whiten_vec(&v, s), None => v };
+                        Some(cosine_distance(b, &v))
+                    }
+                    _ => None,
+                };
+                pool.insert((src_idx, track_id), (track, dist));
+            }
+        }
+
+        // Cross-source dedup by artist-title: keep the smallest distance, then the
+        // lowest source index (deterministic when there is no distance).
+        if sources.len() > 1 {
+            let mut best: HashMap<String, (usize, i64, f32)> = HashMap::new();
+            for (&(src_idx, track_id), (track, dist)) in &pool {
+                let d = dist.unwrap_or(0.0);
+                best.entry(track_key(track))
+                    .and_modify(|e| {
+                        if d < e.2 || (d == e.2 && (src_idx, track_id) < (e.0, e.1)) {
+                            *e = (src_idx, track_id, d);
+                        }
+                    })
+                    .or_insert((src_idx, track_id, d));
+            }
+            let keep: HashSet<(usize, i64)> = best.values().map(|&(s, id, _)| (s, id)).collect();
+            pool.retain(|k, _| keep.contains(k));
+        }
+
+        // Library rank of the style distance, over the whole deduplicated library
+        // (before removing played tracks and applying the candidate filter).
+        if active.style {
+            let mut ranking: Vec<((usize, i64), f32)> = pool.iter()
+                .filter_map(|(&k, (_, d))| d.map(|d| (k, d)))
+                .collect();
+            ranking.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+            let denom = (ranking.len() as f32 - 1.0).max(1.0);
+            for (rank, (key, _)) in ranking.iter().enumerate() {
+                if let Some((_, d)) = pool.get_mut(key) {
+                    *d = Some(rank as f32 / denom);
+                }
+            }
+        }
+
+        pool.retain(|_, (track, _)| !played_paths.contains(track.path.to_string_lossy().as_ref()));
+
+        if pool.is_empty() {
+            log::debug!("[SUGGESTIONS] No candidates — returning empty");
+            return None;
+        }
+
+        // Co-play history: only for the proven-follow-up row highlight.
+        let coplay: HashMap<(usize, i64), f32> = {
+            let mut m: HashMap<(usize, i64), f32> = HashMap::new();
+            for (seed_src_idx, seed_track) in &seed_tracks {
+                let Some(seed_id) = seed_track.id else { continue };
+                match sources[*seed_src_idx].db.get_played_after_neighbors(seed_id, 100) {
+                    Ok(neighbors) => {
+                        for (cand_id, w) in neighbors {
+                            m.entry((*seed_src_idx, cand_id)).and_modify(|v| *v = v.max(w)).or_insert(w);
+                        }
+                    }
+                    Err(e) => log::debug!("[SUGGESTIONS] co-play fetch failed for seed {}: {}", seed_id, e),
+                }
+            }
+            m
+        };
+
+        // Stem densities: each seed from its own source, candidates batched.
+        let seed_stems: Vec<Option<(f32, f32, f32, f32)>> = seed_tracks.iter()
+            .map(|(idx, t)| t.id.and_then(|id| sources[*idx].db.get_stem_energy(id).ok().flatten()))
+            .collect();
+        let stem_map: HashMap<(usize, i64), (f32, f32, f32, f32)> = {
+            let mut ids_by_source: HashMap<usize, Vec<i64>> = HashMap::new();
+            for &(src_idx, track_id) in pool.keys() {
+                ids_by_source.entry(src_idx).or_default().push(track_id);
+            }
+            let mut merged = HashMap::new();
+            for (src_idx, ids) in &ids_by_source {
+                if let Ok(m) = sources[*src_idx].db.batch_get_stem_energy(ids) {
+                    for (id, densities) in m {
+                        merged.insert((*src_idx, id), densities);
+                    }
+                }
+            }
+            merged
+        };
+
+        // Intensity percentiles — V18.X scalars, pooled across sources so a
+        // 90th-percentile track means the same thing in every library. Tracks
+        // without a scalar fall back to neutral 0.5.
+        let mut energy_map: HashMap<(usize, i64), f32> = HashMap::new();
+        {
+            let mut pooled: Vec<((usize, i64), f32)> = Vec::new();
+            for (src_idx, source) in sources.iter().enumerate() {
+                match source.db.get_all_intensity_scores() {
+                    Ok(rows) => pooled.extend(rows.into_iter().map(|(id, v, _)| ((src_idx, id), v))),
+                    Err(e) => log::warn!(
+                        "[INTENSITY] Source '{}' (idx={}): failed to load intensity scalars: {}",
+                        source.name, src_idx, e,
+                    ),
+                }
+            }
+            if pooled.len() >= 2 {
+                pooled.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+                let n = pooled.len() as f32;
+                for (rank, (key, _)) in pooled.into_iter().enumerate() {
+                    energy_map.insert(key, rank as f32 / (n - 1.0));
+                }
+            } else {
+                for (key, raw) in pooled {
+                    energy_map.insert(key, raw);
+                }
+            }
+        }
+        let unscored = pool.keys().filter(|k| !energy_map.contains_key(k)).count();
+        if unscored > 0 && active.energy {
+            log::warn!("[INTENSITY] {} candidate(s) have no intensity scalar → neutral 0.5", unscored);
+        }
+        let seed_energy = {
+            let vals: Vec<f32> = seed_tracks.iter()
+                .filter_map(|(idx, t)| t.id.and_then(|id| energy_map.get(&(*idx, id)).copied()))
+                .collect();
+            if vals.is_empty() { 0.5 } else { vals.iter().sum::<f32>() / vals.len() as f32 }
+        };
+
+        let seeds: Vec<SeedFeatures> = seed_music_keys.iter().zip(seed_stems.iter())
+            .map(|(k, s)| SeedFeatures { key: *k, stems: *s })
+            .collect();
+
+        Some(Self {
+            sources, biases, active, key_scoring_model, suggestion_config, seeds, seed_energy,
+            entries: pool.into_iter().collect(),
+            coplay, stem_map, energy_map,
+        })
+    }
+
+    /// Rank the candidates that pass the filter. See [`query_suggestions`].
+    pub fn suggest(
+        &self,
+        roll: Option<u64>,
+        total_limit: usize,
+        preferred_paths: Option<&HashSet<String>>,
+        candidate_filter: Option<CandidateFilter<'_>>,
+        emit_components: bool,
+    ) -> Vec<SuggestedTrack> {
+        let Self {
+            sources, biases, active, key_scoring_model, suggestion_config, seeds, seed_energy,
+            entries, coplay, stem_map, energy_map,
+        } = self;
+        let (active, seed_energy, key_scoring_model) = (*active, *seed_energy, *key_scoring_model);
+        let entries: Vec<_> = entries.iter()
+            .filter(|(_, (track, _))| {
+                candidate_filter.as_ref().map_or(true, |f| f.allows(&track.path.to_string_lossy()))
             })
             .collect();
-        if let Some(first) = seed_vecs.first() {
-            let dim = first.len();
-            let mut avg = vec![0.0f32; dim];
-            let mut count = 0usize;
-            for v in seed_vecs.iter().filter(|v| v.len() == dim) {
-                for (a, x) in avg.iter_mut().zip(v) { *a += x; }
-                count += 1;
-            }
-            for a in &mut avg { *a /= count as f32; }
-            l2_normalize(&mut avg);
-            if avg.iter().any(|x| *x != 0.0) {
-                blend = Some(avg);
-            }
+        if entries.is_empty() {
+            return Vec::new();
         }
-    }
-    let active = active_dimensions(&biases, any_seed_key, blend.is_some());
 
-    // Step 3: Candidate pool. With Style active only tracks with a PCA vector
-    // can be scored; otherwise every track is a candidate.
-    // Entries: (source, track id) → (track with absolute path, raw style distance)
-    let mut pool: HashMap<(usize, i64), (Track, Option<f32>)> = HashMap::new();
-    for (src_idx, source) in sources.iter().enumerate() {
-        let rows: Vec<(Track, Option<Vec<f32>>)> = if active.style {
-            match source.db.get_all_pca_with_tracks() {
-                Ok(v) => v.into_iter().map(|(t, v)| (t, Some(v))).collect(),
-                Err(e) => {
-                    log::warn!("[SUGGESTIONS] Failed to load PCA embeddings from source {}: {}", source.name, e);
-                    continue;
-                }
+        let features: Vec<CandidateFeatures> = entries.iter().map(|(key, (track, dist))| {
+            let (src_idx, id) = *key;
+            let p = track.path.to_string_lossy();
+            let tk = track_key(track);
+            CandidateFeatures {
+                key: track.key.as_deref().and_then(MusicalKey::parse),
+                energy: energy_map.get(&(src_idx, id)).copied().unwrap_or(0.5),
+                style_distance: *dist,
+                stems: stem_map.get(&(src_idx, id)).copied(),
+                preferred: preferred_paths.map_or(false, |pp| pp.contains(p.as_ref())),
+                tie_key: format!("{}\x00{}", tk, p),
+                track_key: tk,
             }
-        } else {
-            match source.db.get_all_tracks() {
-                Ok(v) => v.into_iter().map(|t| (t, None)).collect(),
-                Err(e) => {
-                    log::warn!("[SUGGESTIONS] Failed to load tracks from source {}: {}", source.name, e);
-                    continue;
-                }
-            }
-        };
-        for (mut track, vec) in rows {
-            let Some(track_id) = track.id else { continue };
-            if seed_keys_set.contains(&track_key(&track)) { continue; }
-            if !track.path.is_absolute() {
-                track.path = source.collection_root.join(&track.path);
-            }
-            let dist = match (&blend, vec) {
-                (Some(b), Some(v)) => {
-                    let v = match whiten_scales.as_ref() { Some(s) => whiten_vec(&v, s), None => v };
-                    Some(cosine_distance(b, &v))
-                }
-                _ => None,
-            };
-            pool.insert((src_idx, track_id), (track, dist));
-        }
-    }
-
-    // Cross-source dedup by artist-title: keep the smallest distance, then the
-    // lowest source index (deterministic when there is no distance).
-    if sources.len() > 1 {
-        let mut best: HashMap<String, (usize, i64, f32)> = HashMap::new();
-        for (&(src_idx, track_id), (track, dist)) in &pool {
-            let d = dist.unwrap_or(0.0);
-            best.entry(track_key(track))
-                .and_modify(|e| {
-                    if d < e.2 || (d == e.2 && (src_idx, track_id) < (e.0, e.1)) {
-                        *e = (src_idx, track_id, d);
-                    }
-                })
-                .or_insert((src_idx, track_id, d));
-        }
-        let keep: HashSet<(usize, i64)> = best.values().map(|&(s, id, _)| (s, id)).collect();
-        pool.retain(|k, _| keep.contains(k));
-    }
-
-    // Library rank of the style distance, over the whole deduplicated library
-    // (before removing played tracks and applying the candidate filter).
-    if active.style {
-        let mut ranking: Vec<((usize, i64), f32)> = pool.iter()
-            .filter_map(|(&k, (_, d))| d.map(|d| (k, d)))
-            .collect();
-        ranking.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
-        let denom = (ranking.len() as f32 - 1.0).max(1.0);
-        for (rank, (key, _)) in ranking.iter().enumerate() {
-            if let Some((_, d)) = pool.get_mut(key) {
-                *d = Some(rank as f32 / denom);
-            }
-        }
-    }
-
-    // Remove played tracks and apply the candidate filter.
-    pool.retain(|_, (track, _)| {
-        let p = track.path.to_string_lossy();
-        if played_paths.contains(p.as_ref()) { return false; }
-        candidate_filter.as_ref().map_or(true, |f| f.allows(&p))
-    });
-
-    if pool.is_empty() {
-        log::debug!("[SUGGESTIONS] No candidates — returning empty");
-        return Ok(Vec::new());
-    }
-
-    // Co-play history: only for the proven-follow-up row highlight.
-    let coplay: HashMap<(usize, i64), f32> = {
-        let mut m: HashMap<(usize, i64), f32> = HashMap::new();
-        for (seed_src_idx, seed_track) in &seed_tracks {
-            let Some(seed_id) = seed_track.id else { continue };
-            match sources[*seed_src_idx].db.get_played_after_neighbors(seed_id, 100) {
-                Ok(neighbors) => {
-                    for (cand_id, w) in neighbors {
-                        m.entry((*seed_src_idx, cand_id)).and_modify(|v| *v = v.max(w)).or_insert(w);
-                    }
-                }
-                Err(e) => log::debug!("[SUGGESTIONS] co-play fetch failed for seed {}: {}", seed_id, e),
-            }
-        }
-        m
-    };
-
-    // Stem densities: each seed from its own source, candidates batched.
-    let seed_stems: Vec<Option<(f32, f32, f32, f32)>> = seed_tracks.iter()
-        .map(|(idx, t)| t.id.and_then(|id| sources[*idx].db.get_stem_energy(id).ok().flatten()))
-        .collect();
-    let stem_map: HashMap<(usize, i64), (f32, f32, f32, f32)> = {
-        let mut ids_by_source: HashMap<usize, Vec<i64>> = HashMap::new();
-        for &(src_idx, track_id) in pool.keys() {
-            ids_by_source.entry(src_idx).or_default().push(track_id);
-        }
-        let mut merged = HashMap::new();
-        for (src_idx, ids) in &ids_by_source {
-            if let Ok(m) = sources[*src_idx].db.batch_get_stem_energy(ids) {
-                for (id, densities) in m {
-                    merged.insert((*src_idx, id), densities);
-                }
-            }
-        }
-        merged
-    };
-
-    // Intensity percentiles — V18.X scalars, pooled across sources so a
-    // 90th-percentile track means the same thing in every library. Tracks
-    // without a scalar fall back to neutral 0.5.
-    let mut energy_map: HashMap<(usize, i64), f32> = HashMap::new();
-    {
-        let mut pooled: Vec<((usize, i64), f32)> = Vec::new();
-        for (src_idx, source) in sources.iter().enumerate() {
-            match source.db.get_all_intensity_scores() {
-                Ok(rows) => pooled.extend(rows.into_iter().map(|(id, v, _)| ((src_idx, id), v))),
-                Err(e) => log::warn!(
-                    "[INTENSITY] Source '{}' (idx={}): failed to load intensity scalars: {}",
-                    source.name, src_idx, e,
-                ),
-            }
-        }
-        if pooled.len() >= 2 {
-            pooled.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-            let n = pooled.len() as f32;
-            for (rank, (key, _)) in pooled.into_iter().enumerate() {
-                energy_map.insert(key, rank as f32 / (n - 1.0));
-            }
-        } else {
-            for (key, raw) in pooled {
-                energy_map.insert(key, raw);
-            }
-        }
-    }
-    let unscored = pool.keys().filter(|k| !energy_map.contains_key(k)).count();
-    if unscored > 0 && active.energy {
-        log::warn!("[INTENSITY] {} candidate(s) have no intensity scalar → neutral 0.5", unscored);
-    }
-    let seed_energy = {
-        let vals: Vec<f32> = seed_tracks.iter()
-            .filter_map(|(idx, t)| t.id.and_then(|id| energy_map.get(&(*idx, id)).copied()))
-            .collect();
-        if vals.is_empty() { 0.5 } else { vals.iter().sum::<f32>() / vals.len() as f32 }
-    };
-
-    // Step 4: Build features and rank.
-    let entries: Vec<((usize, i64), (Track, Option<f32>))> = pool.into_iter().collect();
-    let features: Vec<CandidateFeatures> = entries.iter().map(|(key, (track, dist))| {
-        let (src_idx, id) = *key;
-        let p = track.path.to_string_lossy();
-        let tk = track_key(track);
-        CandidateFeatures {
-            key: track.key.as_deref().and_then(MusicalKey::parse),
-            energy: energy_map.get(&(src_idx, id)).copied().unwrap_or(0.5),
-            style_distance: *dist,
-            stems: stem_map.get(&(src_idx, id)).copied(),
-            preferred: preferred_paths.map_or(false, |pp| pp.contains(p.as_ref())),
-            tie_key: format!("{}\x00{}", tk, p),
-            track_key: tk,
-        }
-    }).collect();
-    let seeds: Vec<SeedFeatures> = seed_music_keys.iter().zip(seed_stems.iter())
-        .map(|(k, s)| SeedFeatures { key: *k, stems: *s })
-        .collect();
-
-    let ranked = rank_candidates(
-        &seeds, seed_energy, &features, &biases, active,
-        &suggestion_config, key_scoring_model, roll,
-    );
-
-    log::info!(
-        "[SUGGESTIONS] active: key={} energy={} style={} | biases: key={:?} energy={:?} style={:?} | reach={:.2} | roll={:?} | key_filter={:?} model={:?} | seeds={} candidates={} ranked={}",
-        active.key, active.energy, active.style,
-        biases.key, biases.energy, biases.style,
-        suggestion_config.reach, roll,
-        suggestion_config.key_filter, key_scoring_model,
-        seed_tracks.len(), features.len(), ranked.len(),
-    );
-
-    let multi_source = entries.iter().map(|((s, _), _)| *s).collect::<HashSet<_>>().len() > 1;
-    let w_vocal_tag = if suggestion_config.stem_complement { W_VOCAL_PEN } else { 0.0 };
-    let w_other_tag = if suggestion_config.stem_complement { W_OTHER_PEN } else { 0.0 };
-
-    let mut results: Vec<SuggestedTrack> = Vec::with_capacity(ranked.len().min(total_limit));
-    for (rank, cs) in ranked.into_iter().enumerate() {
-        if rank >= total_limit { break; }
-        let ((src_idx, track_id), (track, _)) = &entries[cs.index];
-        let feat = &features[cs.index];
-        let coplay_w = coplay.get(&(*src_idx, *track_id)).copied().unwrap_or(0.0);
-
-        let mut reason_tags = generate_reason_tags(
-            cs.components.transition_type,
-            cs.components.style_distance.map(|d| 1.0 - d),
-            feat.energy - seed_energy,
-            cs.components.vocal_complement, cs.components.other_complement,
-            w_vocal_tag, w_other_tag,
+        }).collect();
+        let ranked = rank_candidates(
+            seeds, seed_energy, &features, biases, active,
+            suggestion_config, key_scoring_model, roll,
         );
-        if multi_source {
-            let source_name = sources.get(*src_idx).map(|s| s.name.as_str()).unwrap_or("?");
-            reason_tags.insert(0, (source_name.to_string(), Some("#808080".to_string())));
-        }
 
-        if rank < 10 {
-            log::debug!(
-                "[SUGGESTIONS] #{:>2} base={:.3} offset={:+.3} key={:?} nrg={:?} style={:?} gate={:.2} | {}",
-                rank + 1, cs.base, cs.components.offset,
-                cs.components.key_reward, cs.components.energy_reward, cs.components.style_reward,
-                cs.components.balance_scale, track.title,
+        log::info!(
+            "[SUGGESTIONS] active: key={} energy={} style={} | biases: key={:?} energy={:?} style={:?} | reach={:.2} | roll={:?} | key_filter={:?} model={:?} | seeds={} candidates={} ranked={}",
+            active.key, active.energy, active.style,
+            biases.key, biases.energy, biases.style,
+            suggestion_config.reach, roll,
+            suggestion_config.key_filter, key_scoring_model,
+            seeds.len(), features.len(), ranked.len(),
+        );
+
+        let multi_source = entries.iter().map(|((s, _), _)| *s).collect::<HashSet<_>>().len() > 1;
+        let w_vocal_tag = if suggestion_config.stem_complement { W_VOCAL_PEN } else { 0.0 };
+        let w_other_tag = if suggestion_config.stem_complement { W_OTHER_PEN } else { 0.0 };
+
+        let mut results: Vec<SuggestedTrack> = Vec::with_capacity(ranked.len().min(total_limit));
+        for (rank, cs) in ranked.into_iter().enumerate() {
+            if rank >= total_limit { break; }
+            let ((src_idx, track_id), (track, _)) = &entries[cs.index];
+            let feat = &features[cs.index];
+            let coplay_w = coplay.get(&(*src_idx, *track_id)).copied().unwrap_or(0.0);
+
+            let mut reason_tags = generate_reason_tags(
+                cs.components.transition_type,
+                cs.components.style_distance.map(|d| 1.0 - d),
+                feat.energy - seed_energy,
+                cs.components.vocal_complement, cs.components.other_complement,
+                w_vocal_tag, w_other_tag,
             );
+            if multi_source {
+                let source_name = sources.get(*src_idx).map(|s| s.name.as_str()).unwrap_or("?");
+                reason_tags.insert(0, (source_name.to_string(), Some("#808080".to_string())));
+            }
+
+            if rank < 10 {
+                log::debug!(
+                    "[SUGGESTIONS] #{:>2} base={:.3} offset={:+.3} key={:?} nrg={:?} style={:?} gate={:.2} | {}",
+                    rank + 1, cs.base, cs.components.offset,
+                    cs.components.key_reward, cs.components.energy_reward, cs.components.style_reward,
+                    cs.components.balance_scale, track.title,
+                );
+            }
+
+            let mut components = cs.components;
+            components.coplay_score = coplay_w;
+            results.push(SuggestedTrack {
+                track: track.clone(),
+                score: cs.base.clamp(0.0, 1.0),
+                reason_tags,
+                playlists: Vec::new(),
+                is_proven_followup: coplay_w >= 0.3,
+                component_scores: emit_components.then_some(components),
+            });
         }
 
-        let mut components = cs.components;
-        components.coplay_score = coplay_w;
-        results.push(SuggestedTrack {
-            track: track.clone(),
-            score: cs.base.clamp(0.0, 1.0),
-            reason_tags,
-            playlists: Vec::new(),
-            is_proven_followup: coplay_w >= 0.3,
-            component_scores: emit_components.then_some(components),
-        });
+        results
     }
-
-    Ok(results)
 }
 
 /// L2-normalise and return.
@@ -1269,6 +1323,32 @@ mod tests {
             &sources, vec![seed.to_string()], biases, roll, KeyScoringModel::Krumhansl,
             cfg(SuggestionKeyFilter::Strict), 10_000, 100, &HashSet::new(), None, None, emit,
         ).unwrap()
+    }
+
+    #[test]
+    fn one_pool_gives_the_same_lists_as_separate_queries() {
+        let (dir, db, paths) = test_db();
+        let sources = vec![DbSource { db: db.clone(), collection_root: dir.path().to_path_buf(), name: "Local".into() }];
+        let biases = DimensionBiases { key: Some(0.3), energy: Some(-0.2), style: Some(0.5) };
+        let (played, playlist) = (HashSet::new(), HashSet::from([paths[2].clone()]));
+        let config = cfg(SuggestionKeyFilter::Strict);
+        let pool = SuggestionPool::load(&sources, &paths[..1], biases, KeyScoringModel::Krumhansl, config, &played).unwrap();
+        let list = |v: Vec<SuggestedTrack>| v.into_iter().map(|s| (s.track.title, s.score)).collect::<Vec<_>>();
+        for (preferred, filter) in [
+            (Some(&playlist), CandidateFilter::Include(&playlist)),
+            (None, CandidateFilter::Exclude(&playlist)),
+        ] {
+            let filter_again = match filter {
+                CandidateFilter::Include(p) => CandidateFilter::Include(p),
+                CandidateFilter::Exclude(p) => CandidateFilter::Exclude(p),
+            };
+            let separate = query_suggestions(
+                &sources, paths[..1].to_vec(), biases, Some(7), KeyScoringModel::Krumhansl, config,
+                10_000, 100, &played, preferred, Some(filter_again), false,
+            ).unwrap();
+            assert_eq!(separate.len(), 1);
+            assert_eq!(list(pool.suggest(Some(7), 100, preferred, Some(filter), false)), list(separate));
+        }
     }
 
     #[test]

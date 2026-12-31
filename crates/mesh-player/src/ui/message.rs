@@ -156,7 +156,11 @@ pub enum Message {
     ScrollGlobalFx(i32),
 
     /// Smart suggestions query completed
-    SuggestionsReady(Arc<Result<SplitSuggestions, String>>),
+    /// (number of the query, result)
+    SuggestionsReady(u64, Arc<Result<SplitSuggestions, String>>),
+
+    /// The engine started or stopped a deck, by any control or at the track's end
+    DeckPlayState(mesh_core::engine::PlayStateChange),
 
     /// A relevant seed condition changed (play/pause, volume threshold, track load).
     /// Starts a debounced timer — only one pending at a time.

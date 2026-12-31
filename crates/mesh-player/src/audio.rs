@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use mesh_core::audio::{self, AudioConfig, AudioHandle, AudioResult, DeviceId};
 use mesh_core::db::DatabaseService;
-use mesh_core::engine::{DeckAtomics, LevelAtomics, LinkedStemAtomics, SlicerAtomics};
+use mesh_core::engine::{DeckAtomics, LevelAtomics, LinkedStemAtomics, PlayStateReceiver, SlicerAtomics};
 use mesh_core::loader::LinkedStemResultReceiver;
 use mesh_core::types::NUM_DECKS;
 
@@ -33,6 +33,7 @@ pub type AudioSystemResult = (
     [Arc<SlicerAtomics>; NUM_DECKS],
     [Arc<LinkedStemAtomics>; NUM_DECKS],
     LinkedStemResultReceiver,
+    Option<PlayStateReceiver>,
     Arc<AtomicBool>,  // clip_indicator
     Arc<LevelAtomics>, // level_atomics for peak metering
     u32,              // sample_rate
@@ -52,7 +53,7 @@ pub type AudioSystemResult = (
 /// * `db_service` - Database service for the audio engine
 ///
 /// # Returns
-/// Tuple of (handle, command_sender, deck_atomics, slicer_atomics, linked_stem_atomics, linked_stem_receiver, clip_indicator, sample_rate)
+/// Tuple of (handle, command_sender, deck_atomics, slicer_atomics, linked_stem_atomics, linked_stem_receiver, play_states, clip_indicator, sample_rate)
 pub fn start_audio_system(
     _client_name: &str,
     db_service: Arc<DatabaseService>,
@@ -69,6 +70,7 @@ pub fn start_audio_system(
         result.slicer_atomics,
         result.linked_stem_atomics,
         result.linked_stem_receiver,
+        result.play_states,
         result.clip_indicator,
         result.level_atomics,
         result.sample_rate,
@@ -100,6 +102,7 @@ pub fn start_audio_system_with_devices(
         result.slicer_atomics,
         result.linked_stem_atomics,
         result.linked_stem_receiver,
+        result.play_states,
         result.clip_indicator,
         result.level_atomics,
         result.sample_rate,

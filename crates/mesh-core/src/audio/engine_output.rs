@@ -29,6 +29,7 @@ pub(super) struct EngineOutput {
     master: StereoBuffer,
     cue: StereoBuffer,
     converter: Option<Converter>,
+    device_rate: u32,
 }
 
 impl EngineOutput {
@@ -52,6 +53,7 @@ impl EngineOutput {
             master: StereoBuffer::silence(MAX_BUFFER_SIZE),
             cue: StereoBuffer::silence(MAX_BUFFER_SIZE),
             converter,
+            device_rate,
         })
     }
 
@@ -64,6 +66,12 @@ impl EngineOutput {
     /// [`Self::cue`]
     pub fn process(&mut self, frames: usize) {
         crate::rt::pin_audio_callback();
+        let begin = std::time::Instant::now();
+        self.produce(frames);
+        self.engine.end_callback(begin, std::time::Duration::from_secs_f64(frames as f64 / self.device_rate as f64));
+    }
+
+    fn produce(&mut self, frames: usize) {
         let Some(mut converter) = self.converter.take() else {
             self.run_engine(frames);
             return;

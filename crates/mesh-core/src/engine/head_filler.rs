@@ -10,15 +10,29 @@ use std::sync::Arc;
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
+use super::callback_report::SlowCallback;
 use super::stretch_head::StretchHead;
 use super::timeline::Timeline;
 use crate::effect::MultibandHost;
+use crate::types::PlayState;
 
 /// Buffers of time kept for handing the head back
 const SPARE_BUFFERS: u64 = 1;
 const QUEUE: usize = 64;
 /// How often new longest times are logged
 const REPORT_EVERY: Duration = Duration::from_secs(10);
+/// Shortest time between two log lines about slow callbacks
+const SLOW_REPORT_EVERY: Duration = Duration::from_millis(200);
+
+/// A deck started, stopped or went to preview, whatever the reason
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayStateChange {
+    pub deck: usize,
+    pub state: PlayState,
+}
+
+pub type PlayStateSender = tokio::sync::mpsc::UnboundedSender<PlayStateChange>;
+pub type PlayStateReceiver = tokio::sync::mpsc::UnboundedReceiver<PlayStateChange>;
 
 /// When a running deck is at the requested position
 #[derive(Clone, Copy)]
@@ -57,6 +71,10 @@ enum Task {
     Fill(FillRequest),
     /// Free an effect chain outside of the audio thread
     Discard(#[allow(dead_code)] Box<MultibandHost>),
+    /// Tell the UI. Waking it is not for the audio thread.
+    PlayState(PlayStateChange),
+    /// Log it
+    Slow(SlowCallback),
 }
 
 /// State shared with the thread
@@ -71,6 +89,7 @@ struct Shared {
 pub struct HeadFiller {
     shared: Arc<Shared>,
     worker: Option<Worker>,
+    play_states: PlayStateSender,
 }
 
 struct Worker {
@@ -81,26 +100,27 @@ struct Worker {
 
 impl HeadFiller {
     /// Filler with a background thread
-    pub fn spawn() -> Self {
+    pub fn spawn(play_states: PlayStateSender) -> Self {
         let shared = Arc::<Shared>::default();
         let (tasks, task_rx) = rtrb::RingBuffer::new(QUEUE);
         let (result_tx, results) = rtrb::RingBuffer::new(QUEUE);
         let worker_shared = Arc::clone(&shared);
+        let worker_play_states = play_states.clone();
         let worker = thread::Builder::new()
             .name("mesh-stretch-fill".into())
             .spawn(move || {
                 crate::rt::setup_fill_thread();
-                run(task_rx, result_tx, &worker_shared);
+                run(task_rx, result_tx, &worker_shared, &worker_play_states);
             })
             .map(|handle| Worker { tasks, results, thread: handle.thread().clone() })
             .map_err(|e| log::error!("Could not start the stretch fill thread: {e}"))
             .ok();
-        Self { shared, worker }
+        Self { shared, worker, play_states }
     }
 
     /// Filler that does everything on the calling thread
-    pub fn direct() -> Self {
-        Self { shared: Arc::default(), worker: None }
+    pub fn direct(play_states: PlayStateSender) -> Self {
+        Self { shared: Arc::default(), worker: None, play_states }
     }
 
     /// Tell the filler the clock at the start of the current buffer
@@ -111,6 +131,32 @@ impl HeadFiller {
     /// Note how long the audio callback took. The thread logs new maxima.
     pub fn note_callback(&self, took: Duration) {
         self.shared.longest_callback.fetch_max(took.as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    /// Tell the UI about a play state. Returns false when it has to be tried again.
+    pub fn tell_play_state(&mut self, change: PlayStateChange) -> bool {
+        match &mut self.worker {
+            Some(worker) => {
+                let told = worker.tasks.push(Task::PlayState(change)).is_ok();
+                worker.thread.unpark();
+                told
+            }
+            None => {
+                let _ = self.play_states.send(change);
+                true
+            }
+        }
+    }
+
+    /// Have a slow callback logged
+    pub fn report_slow(&mut self, slow: SlowCallback) {
+        if let Some(worker) = &mut self.worker {
+            // The rest of the queue is for what matters more
+            if worker.tasks.slots() > QUEUE / 2 {
+                let _ = worker.tasks.push(Task::Slow(slow));
+                worker.thread.unpark();
+            }
+        }
     }
 
     /// Have a head filled. Without a thread the result comes back directly.
@@ -154,7 +200,14 @@ fn fill(
     FilledHead { deck, epoch, head: request.head, start }
 }
 
-fn run(mut tasks: rtrb::Consumer<Task>, mut results: rtrb::Producer<FilledHead>, shared: &Shared) {
+fn run(
+    mut tasks: rtrb::Consumer<Task>,
+    mut results: rtrb::Producer<FilledHead>,
+    shared: &Shared,
+    play_states: &PlayStateSender,
+) {
+    let mut last_slow: Option<Instant> = None;
+    let mut unreported = 0;
     let mut longest_fill = Duration::ZERO;
     let mut reported = (Duration::ZERO, Duration::ZERO);
     let mut last_report = Instant::now();
@@ -180,6 +233,14 @@ fn run(mut tasks: rtrb::Consumer<Task>, mut results: rtrb::Producer<FilledHead>,
                 longest_fill = longest_fill.max(begin.elapsed());
             }
             Ok(Task::Discard(chain)) => drop(chain),
+            Ok(Task::PlayState(change)) => {
+                let _ = play_states.send(change);
+            }
+            Ok(Task::Slow(_)) if last_slow.is_some_and(|t| t.elapsed() < SLOW_REPORT_EVERY) => unreported += 1,
+            Ok(Task::Slow(slow)) => {
+                last_slow = Some(Instant::now());
+                log::info!("[AUDIO] {slow} | not logged since the last one: {}", std::mem::take(&mut unreported));
+            }
             Err(_) => {
                 if last_report.elapsed() >= REPORT_EVERY {
                     last_report = Instant::now();

@@ -69,6 +69,7 @@
 
 mod command;
 mod audio_pool;
+mod callback_report;
 mod deck;
 mod engine;
 mod fx_chain;
@@ -89,6 +90,7 @@ mod timeline;
 pub use command::*;
 pub use deck::*;
 pub use engine::*;
+pub use head_filler::{PlayStateChange, PlayStateReceiver};
 pub use latency::*;
 pub use linked_stem::*;
 pub use master_clipper::*;

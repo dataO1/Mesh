@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::Arc;
 
 use crate::db::DatabaseService;
-use crate::engine::{DeckAtomics, LevelAtomics, LinkedStemAtomics, SlicerAtomics};
+use crate::engine::{DeckAtomics, LevelAtomics, LinkedStemAtomics, PlayStateReceiver, SlicerAtomics};
 use crate::loader::LinkedStemResultReceiver;
 use crate::types::NUM_DECKS;
 
@@ -60,6 +60,8 @@ pub struct AudioSystemResult {
     pub linked_stem_atomics: [Arc<LinkedStemAtomics>; NUM_DECKS],
     /// Receiver for linked stem load results
     pub linked_stem_receiver: LinkedStemResultReceiver,
+    /// Play state changes of the decks
+    pub play_states: Option<PlayStateReceiver>,
     /// Master clipper clip indicator (true = clipping occurred)
     pub clip_indicator: Arc<AtomicBool>,
     /// Lock-free peak level atomics for UI metering

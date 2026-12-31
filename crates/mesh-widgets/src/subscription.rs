@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use iced::advanced::subscription::{self, EventStream, Hasher, Recipe};
 use iced::futures::stream::BoxStream;
 use iced::Subscription;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 /// Recipe for polling an mpsc receiver as an iced subscription.
 ///
@@ -116,9 +117,48 @@ where
     mpsc_subscription(receiver)
 }
 
+/// Events of an async channel as a subscription. The sender wakes it up, so
+/// nothing runs between two events.
+struct EventRecipe<T>(Arc<Mutex<UnboundedReceiver<T>>>);
+
+impl<T: Send + 'static> Recipe for EventRecipe<T> {
+    type Output = T;
+
+    fn hash(&self, state: &mut Hasher) {
+        TypeId::of::<Self>().hash(state);
+        Arc::as_ptr(&self.0).hash(state);
+    }
+
+    fn stream(self: Box<Self>, _input: EventStream) -> BoxStream<'static, Self::Output> {
+        let receiver = self.0;
+        Box::pin(iced::futures::stream::poll_fn(move |cx| {
+            receiver.lock().unwrap_or_else(|e| e.into_inner()).poll_recv(cx)
+        }))
+    }
+}
+
+/// Create a subscription from the receiver of an async channel
+pub fn event_subscription<T: Send + 'static>(receiver: Arc<Mutex<UnboundedReceiver<T>>>) -> Subscription<T> {
+    subscription::from_recipe(EventRecipe(receiver))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn events_wake_the_subscription() {
+        use iced::futures::StreamExt;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let recipe = Box::new(EventRecipe(Arc::new(Mutex::new(rx))));
+        let events = recipe.stream(Box::pin(iced::futures::stream::empty()));
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let _ = (tx.send(1), tx.send(2));
+        });
+        let got: Vec<i32> = iced::futures::executor::block_on(events.collect());
+        assert_eq!(got, [1, 2]);
+    }
 
     // Note: Testing subscriptions requires an iced runtime, so these are
     // integration tests rather than unit tests. The subscription helpers

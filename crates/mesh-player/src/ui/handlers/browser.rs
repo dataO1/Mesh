@@ -14,7 +14,7 @@ use mesh_core::types::PlayState;
 use mesh_core::suggestions::config::SuggestionDimension;
 use mesh_core::suggestions::query::DimensionBiases;
 use crate::history::SuggestionContext;
-use crate::suggestions::{query_suggestions, DbSource, SplitSuggestions, SuggestedTrack};
+use crate::suggestions::{query_suggestions, SuggestionPool, DbSource, SplitSuggestions, SuggestedTrack};
 use crate::ui::app::MeshApp;
 use crate::ui::collection_browser::CollectionBrowserMessage;
 use crate::ui::message::Message;
@@ -211,8 +211,12 @@ pub fn handle_usb(app: &mut MeshApp, usb_msg: UsbMsg) -> Task<Message> {
 /// - Global suggestions second (tinted background row, no playlist tag)
 pub fn handle_suggestions_ready(
     app: &mut MeshApp,
+    query: u64,
     result: Arc<Result<SplitSuggestions, String>>,
 ) -> Task<Message> {
+    if query != app.suggestion_query {
+        return Task::none(); // A newer one is on its way
+    }
     match result.as_ref() {
         Ok(split) => {
             let capacity = split.playlist_suggestions.len() + split.global_suggestions.len();
@@ -242,10 +246,13 @@ pub fn handle_suggestions_ready(
             app.collection_browser.apply_suggestion_results(tracks, paths, contexts);
 
             // Update graph highlighting with suggestion data
-            // Resolve seed track IDs via DB path lookup (before mutable graph borrow)
+            // Resolve seed track IDs via DB path lookup (before mutable graph borrow),
+            // only when there is a graph: this is the UI thread
             let seed_paths_for_graph = app.seed_tracker.active_paths();
             let db = app.collection_browser.db_service_arc();
+            let has_graph = app.collection_browser.canvas_state.graph.is_some();
             let seed_ids: Vec<i64> = seed_paths_for_graph.iter()
+                .filter(|_| has_graph)
                 .filter_map(|p| {
                     db.get_track_by_path(p).ok().flatten().and_then(|t| t.id)
                 })
@@ -482,105 +489,115 @@ pub fn trigger_suggestion_query(app: &mut MeshApp) -> Task<Message> {
     let playlist_paths = app.collection_browser.playlist_track_paths().map(|(p, _)| p);
     let playlist_split = app.config.display.suggestion_playlist_split;
 
-    Task::perform(
-        async move {
-            use mesh_core::suggestions::query::CandidateFilter;
+    app.suggestion_query = app.suggestion_query.wrapping_add(1);
+    let query = app.suggestion_query;
 
-            // Run two separate scoring passes when playlist split is enabled:
-            // one restricted to the playlist's tracks (so the playlist bucket
-            // shows the best of those 26-ish tracks), and one excluding them
-            // (so the global bucket shows the best of the rest). This avoids
-            // the broken post-filter behaviour where the geometric-mean
-            // scoring would crush playlist tracks against the full library
-            // and leave the playlist bucket nearly empty.
-            //
-            // When playlist_split is off (or no playlist context is active),
-            // we run a single unfiltered pass and put everything in the
-            // global bucket.
-            const PLAYLIST_LIMIT: usize = 15;
-            const GLOBAL_LIMIT: usize = 35;
+    let work = move || -> Result<SplitSuggestions, String> {
+        use mesh_core::suggestions::query::CandidateFilter;
+        let _running = mesh_core::activity::begin(mesh_core::activity::Activity::Suggestions);
 
-            let (mut playlist_suggestions, mut global_suggestions) =
-                if playlist_split && playlist_paths.as_ref().map_or(false, |p| !p.is_empty()) {
-                    let pl_paths = playlist_paths.as_ref().expect("checked above");
-                    let playlist = query_suggestions(
-                        &sources, seed_paths.clone(), biases, roll, key_model,
-                        suggestion_config, 10_000, PLAYLIST_LIMIT, &played,
-                        Some(pl_paths),
-                        Some(CandidateFilter::Include(pl_paths)),
-                        false,
-                    )?;
-                    let global = query_suggestions(
-                        &sources, seed_paths, biases, roll, key_model,
-                        suggestion_config, 10_000, GLOBAL_LIMIT, &played,
-                        None,
-                        Some(CandidateFilter::Exclude(pl_paths)),
-                        false,
-                    )?;
-                    (playlist, global)
-                } else {
-                    let global = query_suggestions(
-                        &sources, seed_paths, biases, roll, key_model,
-                        suggestion_config, 10_000, GLOBAL_LIMIT + PLAYLIST_LIMIT, &played,
-                        playlist_paths.as_ref(),
-                        None,
-                        false,
-                    )?;
-                    (Vec::new(), global)
-                };
+        // Run two separate scoring passes when playlist split is enabled:
+        // one restricted to the playlist's tracks (so the playlist bucket
+        // shows the best of those 26-ish tracks), and one excluding them
+        // (so the global bucket shows the best of the rest). This avoids
+        // the broken post-filter behaviour where the geometric-mean
+        // scoring would crush playlist tracks against the full library
+        // and leave the playlist bucket nearly empty. The library is read
+        // once for both.
+        //
+        // When playlist_split is off (or no playlist context or deck is active),
+        // we run a single unfiltered pass and put everything in the
+        // global bucket.
+        const PLAYLIST_LIMIT: usize = 15;
+        const GLOBAL_LIMIT: usize = 35;
 
-            // Attach per-track playlist memberships.
-            //
-            // Fetch each source's memberships once (1 query per source).
-            // First pass: claim suggestions whose path lives under a source's
-            // collection_root and that source has memberships for the id.
-            // Second pass (fallback): for any suggestion still without
-            // memberships, look it up by id across all sources and take the
-            // first match. Needed because the path-filter alone fails on some
-            // setups (e.g., USB-only embedded mode) where path canonicalisation
-            // between query_suggestions and this loop diverges in subtle ways.
-            // Cross-source ID collisions are essentially nonexistent in
-            // practice (track ids are timestamp/hash-based, not autoincrement),
-            // so the fallback is safe.
-            let source_memberships: Vec<HashMap<i64, Vec<String>>> = sources.iter()
-                .map(|src| match src.db.get_all_playlist_memberships() {
-                    Ok(m) => m,
-                    Err(e) => {
-                        log::warn!("Failed to load playlist memberships from '{}': {}", src.name, e);
-                        HashMap::new()
-                    }
-                })
-                .collect();
+        let split_paths = playlist_paths.as_ref().filter(|p| playlist_split && !p.is_empty());
+        let (mut playlist_suggestions, mut global_suggestions) =
+            if let (Some(pl_paths), false) = (split_paths, seed_paths.is_empty()) {
+                let pool = SuggestionPool::load(
+                    &sources, &seed_paths, biases, key_model, suggestion_config, &played,
+                );
+                pool.map_or_else(Default::default, |pool| (
+                    pool.suggest(roll, PLAYLIST_LIMIT, Some(pl_paths), Some(CandidateFilter::Include(pl_paths)), false),
+                    pool.suggest(roll, GLOBAL_LIMIT, None, Some(CandidateFilter::Exclude(pl_paths)), false),
+                ))
+            } else {
+                let global = query_suggestions(
+                    &sources, seed_paths, biases, roll, key_model,
+                    suggestion_config, 10_000, GLOBAL_LIMIT + PLAYLIST_LIMIT, &played,
+                    playlist_paths.as_ref(),
+                    None,
+                    false,
+                )?;
+                (Vec::new(), global)
+            };
 
-            let attach = |suggestions: &mut Vec<SuggestedTrack>| {
-                for s in suggestions.iter_mut() {
-                    let Some(id) = s.track.id else { continue };
-                    let mut matched = false;
-                    for (idx, src) in sources.iter().enumerate() {
-                        if s.track.path.starts_with(&src.collection_root) {
-                            if let Some(names) = source_memberships[idx].get(&id) {
-                                s.playlists = names.clone();
-                                matched = true;
-                                break;
-                            }
-                        }
-                    }
-                    if !matched {
-                        for mems in &source_memberships {
-                            if let Some(names) = mems.get(&id) {
-                                s.playlists = names.clone();
-                                break;
-                            }
+        // Attach per-track playlist memberships.
+        //
+        // Fetch each source's memberships once (1 query per source).
+        // First pass: claim suggestions whose path lives under a source's
+        // collection_root and that source has memberships for the id.
+        // Second pass (fallback): for any suggestion still without
+        // memberships, look it up by id across all sources and take the
+        // first match. Needed because the path-filter alone fails on some
+        // setups (e.g., USB-only embedded mode) where path canonicalisation
+        // between query_suggestions and this loop diverges in subtle ways.
+        // Cross-source ID collisions are essentially nonexistent in
+        // practice (track ids are timestamp/hash-based, not autoincrement),
+        // so the fallback is safe.
+        let source_memberships: Vec<HashMap<i64, Vec<String>>> = sources.iter()
+            .map(|src| match src.db.get_all_playlist_memberships() {
+                Ok(m) => m,
+                Err(e) => {
+                    log::warn!("Failed to load playlist memberships from '{}': {}", src.name, e);
+                    HashMap::new()
+                }
+            })
+            .collect();
+
+        let attach = |suggestions: &mut Vec<SuggestedTrack>| {
+            for s in suggestions.iter_mut() {
+                let Some(id) = s.track.id else { continue };
+                let mut matched = false;
+                for (idx, src) in sources.iter().enumerate() {
+                    if s.track.path.starts_with(&src.collection_root) {
+                        if let Some(names) = source_memberships[idx].get(&id) {
+                            s.playlists = names.clone();
+                            matched = true;
+                            break;
                         }
                     }
                 }
-            };
-            attach(&mut playlist_suggestions);
-            attach(&mut global_suggestions);
+                if !matched {
+                    for mems in &source_memberships {
+                        if let Some(names) = mems.get(&id) {
+                            s.playlists = names.clone();
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+        attach(&mut playlist_suggestions);
+        attach(&mut global_suggestions);
 
-            Ok(SplitSuggestions { playlist_suggestions, global_suggestions })
+        Ok(SplitSuggestions { playlist_suggestions, global_suggestions })
+    };
+
+    // On its own thread, away from the UI and the audio
+    Task::perform(
+        async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::Builder::new()
+                .name("suggestions".into())
+                .spawn(move || {
+                    mesh_core::rt::setup_query_thread();
+                    let _ = tx.send(work());
+                })
+                .map_err(|e| e.to_string())?;
+            rx.await.unwrap_or_else(|_| Err("the query stopped early".into()))
         },
-        |result| Message::SuggestionsReady(Arc::new(result)),
+        move |result| Message::SuggestionsReady(query, Arc::new(result)),
     )
 }
 

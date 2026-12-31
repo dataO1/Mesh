@@ -238,6 +238,7 @@ fn loader_thread(
             .name(format!("track-load-{}", deck_idx))
             .spawn(move || {
                 mesh_core::rt::pin_to_big_cores();
+                let _running = mesh_core::activity::begin(mesh_core::activity::Activity::TrackLoad);
                 handle_track_load(request, tx, rate, pool);
             })
         {

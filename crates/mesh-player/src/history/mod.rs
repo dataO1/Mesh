@@ -441,6 +441,7 @@ impl HistoryManager {
             .collect();
         std::thread::spawn(move || {
             mesh_core::rt::pin_to_big_cores();
+            let _running = mesh_core::activity::begin(mesh_core::activity::Activity::HistoryWrite);
             for db in &targets {
                 f(db);
             }

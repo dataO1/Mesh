@@ -29,7 +29,7 @@ use crate::plugin_gui::PluginGuiManager;
 use mesh_midi::{ControllerManager, MidiMessage as MidiMsg, MidiEvent, MidiInputEvent, DeckAction as MidiDeckAction, MixerAction as MidiMixerAction, BrowserAction as MidiBrowserAction};
 use mesh_core::engine::{DeckAtomics, LevelAtomics, LinkedStemAtomics, SlicerAtomics};
 use mesh_core::types::NUM_DECKS;
-use mesh_widgets::{mpsc_subscription, multiband_editor, MultibandEditorState, SliceEditorState, sz};
+use mesh_widgets::{event_subscription, mpsc_subscription, multiband_editor, MultibandEditorState, SliceEditorState, sz};
 use mesh_widgets::keyboard::{KeyboardState, KeyboardEvent, keyboard_view, keyboard_handle};
 
 use super::collection_browser::{CollectionBrowserState, CollectionBrowserMessage};
@@ -160,6 +160,10 @@ pub struct MeshApp {
     pub(crate) suggestion_refresh_pending: bool,
     /// Generation counter for suggestion slot debounce (trailing-edge: only the last timer fires)
     pub(crate) slot_debounce_gen: u64,
+    /// Number of the newest suggestion query, results of older ones are dropped
+    pub(crate) suggestion_query: u64,
+    /// Decks starting and stopping, as events from the engine (None in offline mode)
+    pub(crate) play_states: Option<Arc<std::sync::Mutex<mesh_core::engine::PlayStateReceiver>>>,
     /// Which decks count as active suggestion seeds (join/leave rules incl. 16-bar silence)
     pub(crate) seed_tracker: super::seed_tracker::ActiveSeedTracker,
     /// Random offset seed for suggestions. Redrawn when the active track set changes.
@@ -400,6 +404,8 @@ impl MeshApp {
             browser_hide_countdown: 0,
             suggestion_refresh_pending: false,
             slot_debounce_gen: 0,
+            suggestion_query: 0,
+            play_states: None,
             seed_tracker: Default::default(),
             suggestion_roll: super::handlers::browser::new_suggestion_roll(),
             audio_client_name,
@@ -477,6 +483,7 @@ impl MeshApp {
             Message::LoadTrack(deck_idx, path, suggestion_ctx) => {
                 // Streaming track loading: create skeleton immediately, load audio in background
                 if deck_idx < 4 {
+                    let _running = mesh_core::activity::begin(mesh_core::activity::Activity::TrackLoad);
                     match self.domain.create_skeleton_and_load(deck_idx, path.into(), 0, self.monitor_width) {
                         Ok(skeleton) => {
                             // Apply skeleton waveform (loading state with beat/cue markers)
@@ -616,8 +623,13 @@ impl MeshApp {
                 Task::none()
             }
 
-            Message::SuggestionsReady(result) => {
-                super::handlers::browser::handle_suggestions_ready(self, result)
+            Message::SuggestionsReady(query, result) => {
+                super::handlers::browser::handle_suggestions_ready(self, query, result)
+            }
+
+            Message::DeckPlayState(change) => {
+                self.deck_views[change.deck].sync_play_state(change.state);
+                super::handlers::browser::schedule_suggestion_refresh(self)
             }
 
             Message::ScheduleSuggestionRefresh => {
@@ -1121,7 +1133,7 @@ impl MeshApp {
                 };
 
                 if let Some(dm) = deck_msg {
-                    let _ = self.update(Message::Deck(deck, dm));
+                    return self.update(Message::Deck(deck, dm));
                 }
             }
 
@@ -1137,7 +1149,7 @@ impl MeshApp {
                 };
 
                 if let Some(mm) = mixer_msg {
-                    let _ = self.update(Message::Mixer(mm));
+                    return self.update(Message::Mixer(mm));
                 }
             }
 
@@ -1579,6 +1591,12 @@ impl MeshApp {
             Subscription::none()
         };
 
+        // Decks that start or stop
+        let play_state_sub = match &self.play_states {
+            Some(receiver) => event_subscription(receiver.clone()).map(Message::DeckPlayState),
+            None => Subscription::none(),
+        };
+
         // USB manager subscription (event-driven device detection)
         let usb_sub = mpsc_subscription(self.domain.usb_message_receiver())
             .map(Message::Usb);
@@ -1658,6 +1676,7 @@ impl MeshApp {
                 ))),
             // Background linked stem load results (from engine's loader)
             linked_stem_sub,
+            play_state_sub,
             // USB device events (connect, disconnect, mount complete)
             usb_sub,
             // Global mouse capture for smooth knob dragging

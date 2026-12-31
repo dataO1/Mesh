@@ -63,6 +63,7 @@ pub(crate) fn try_recycle_stems(buf: &mut StemBuffers) -> bool {
         return false;
     }
 
+    let _running = crate::activity::begin(crate::activity::Activity::BufferReturn);
     IN_STEM_RECYCLE.with(|c| c.set(true));
 
     // Extract the allocations before they'd be deallocated

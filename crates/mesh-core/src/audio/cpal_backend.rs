@@ -177,11 +177,12 @@ fn start_master_only(
     );
 
     // Create engine and extract atomics
-    let engine = AudioEngine::new(db_service);
+    let mut engine = AudioEngine::new(db_service);
     let deck_atomics = engine.deck_atomics();
     let slicer_atomics = engine.slicer_atomics();
     let linked_stem_atomics = engine.linked_stem_atomics();
     let linked_stem_receiver = engine.linked_stem_result_receiver();
+    let play_states = engine.take_play_state_receiver();
     let clip_indicator = engine.clip_indicator();
     let level_atomics = engine.level_atomics();
     let output_latency_samples = engine.output_latency_samples();
@@ -223,6 +224,7 @@ fn start_master_only(
         slicer_atomics,
         linked_stem_atomics,
         linked_stem_receiver,
+        play_states,
         clip_indicator,
         level_atomics,
         sample_rate: SAMPLE_RATE,
@@ -308,11 +310,12 @@ fn start_master_and_cue(
     );
 
     // Create engine and extract atomics
-    let engine = AudioEngine::new(db_service);
+    let mut engine = AudioEngine::new(db_service);
     let deck_atomics = engine.deck_atomics();
     let slicer_atomics = engine.slicer_atomics();
     let linked_stem_atomics = engine.linked_stem_atomics();
     let linked_stem_receiver = engine.linked_stem_result_receiver();
+    let play_states = engine.take_play_state_receiver();
     let clip_indicator = engine.clip_indicator();
     let level_atomics = engine.level_atomics();
     let output_latency_samples = engine.output_latency_samples();
@@ -375,6 +378,7 @@ fn start_master_and_cue(
         slicer_atomics,
         linked_stem_atomics,
         linked_stem_receiver,
+        play_states,
         clip_indicator,
         level_atomics,
         sample_rate: SAMPLE_RATE,

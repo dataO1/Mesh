@@ -36,15 +36,12 @@ pub fn handle(app: &mut MeshApp, deck_idx: usize, deck_msg: DeckMessage) -> Task
                 let volumes: [f32; 4] = std::array::from_fn(|i| app.mixer_view.channel_volume(i));
                 app.history.on_play_started(deck_idx, position, &volumes);
             }
-            return Task::done(Message::ScheduleSuggestionRefresh);
         }
         CuePressed => {
             app.domain.cue_press(deck_idx);
-            return Task::done(Message::ScheduleSuggestionRefresh);
         }
         CueReleased => {
             app.domain.cue_release(deck_idx);
-            return Task::done(Message::ScheduleSuggestionRefresh);
         }
         SetCue => {
             app.domain.set_cue_point(deck_idx);

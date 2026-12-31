@@ -10,7 +10,8 @@ use crate::music::semitones_to_match;
 use crate::types::{DeckId, PlayState, Stem, StereoBuffer, StereoSample, NUM_DECKS, NUM_STEMS, SAMPLE_RATE};
 
 use super::audio_pool::AudioPool;
-use super::head_filler::{HeadFiller, Moment};
+use super::callback_report::{CallbackWatch, Parts};
+use super::head_filler::{HeadFiller, Moment, PlayStateChange, PlayStateReceiver};
 use super::slicer::SlicerPreset;
 use super::{Deck, DeckAtomics, EngineCommand, LatencyCompensator, Mixer, PreparedTrack};
 
@@ -98,6 +99,14 @@ pub struct AudioEngine {
     // ─────────────────────────────────────────────────────────────
     // Set Recording
     // ─────────────────────────────────────────────────────────────
+    /// Play states the UI knows about
+    told_play_states: [PlayState; NUM_DECKS],
+    /// For the UI, until it takes it
+    play_state_receiver: Option<PlayStateReceiver>,
+    /// Times of the current callback, and the watch that reports slow ones
+    parts: Parts,
+    callback_watch: CallbackWatch,
+
     /// Active recording producers — master samples are pushed to each one.
     /// Backends call `retain_mut` to drop abandoned producers automatically.
     pub(crate) recording_producers: Vec<rtrb::Producer<StereoSample>>,
@@ -109,13 +118,14 @@ impl AudioEngine {
     /// The engine always runs at 48 kHz ([`SAMPLE_RATE`]). The audio backend
     /// converts at the output if the sound card needs another rate.
     pub fn new(db_service: Arc<DatabaseService>) -> Self {
+        let (play_states, play_state_receiver) = tokio::sync::mpsc::unbounded_channel();
         Self {
             decks: std::array::from_fn(|i| Deck::new(DeckId::new(i))),
             global_bpm: DEFAULT_BPM,
             mixer: Mixer::new(),
             latency_compensator: LatencyCompensator::new(),
             pool: AudioPool::new(crate::rt::audio_threads().min(NUM_DECKS)),
-            filler: HeadFiller::spawn(),
+            filler: HeadFiller::spawn(play_states),
             clock: 0,
             applied_gain: [1.0; NUM_DECKS],
             latency_counts: [false; NUM_DECKS],
@@ -144,6 +154,10 @@ impl AudioEngine {
             // Output latency measurement (shared with UI)
             output_latency_samples: Arc::new(AtomicU64::new(0)),
             internal_latency_samples: Arc::new(AtomicU32::new(0)),
+            told_play_states: [PlayState::Stopped; NUM_DECKS],
+            play_state_receiver: Some(play_state_receiver),
+            parts: Parts::default(),
+            callback_watch: CallbackWatch::default(),
             // Set recording
             recording_producers: Vec::new(),
         }
@@ -205,6 +219,21 @@ impl AudioEngine {
     /// This provides a clonable receiver that can be used with iced subscriptions.
     pub fn linked_stem_result_receiver(&self) -> LinkedStemResultReceiver {
         self.linked_stem_loader.result_receiver()
+    }
+
+    /// Play state changes of the decks, as events for the UI. Works once.
+    pub fn take_play_state_receiver(&mut self) -> Option<PlayStateReceiver> {
+        self.play_state_receiver.take()
+    }
+
+    /// Call at the very end of the audio callback. `allowed`: length of its buffer.
+    pub(crate) fn end_callback(&mut self, begin: std::time::Instant, allowed: std::time::Duration) {
+        self.filler.note_callback(begin.elapsed());
+        let playing = self.decks.iter().filter(|d| d.state() != PlayState::Stopped).count();
+        let parts = std::mem::take(&mut self.parts);
+        if let Some(slow) = self.callback_watch.check(begin, allowed, parts, playing) {
+            self.filler.report_slow(slow);
+        }
     }
 
     /// Get the master clipper's clip indicator atomic (for UI)
@@ -572,11 +601,13 @@ impl AudioEngine {
     /// - Each command dispatch is a direct method call (no allocations)
     /// - Empty queue returns immediately (no spinning or blocking)
     pub fn process_commands(&mut self, consumer: &mut rtrb::Consumer<EngineCommand>) {
+        let begin = std::time::Instant::now();
         while let Ok(cmd) = consumer.pop() {
             match cmd {
                 // Track Management
                 EngineCommand::LoadTrack { deck, track } => {
                     self.load_track_fast(deck, *track);
+                    self.parts.new_track = true;
                 }
                 EngineCommand::UnloadTrack { deck } => {
                     self.unload_track(deck);
@@ -1289,6 +1320,7 @@ impl AudioEngine {
                 }
             }
         }
+        self.parts.commands += begin.elapsed();
     }
 
     /// Process one buffer of audio into the master and cue outputs
@@ -1328,11 +1360,16 @@ impl AudioEngine {
 
         self.pool.for_each(&mut self.decks, |deck| deck.render(frames));
 
+        let stretched = std::time::Instant::now();
+        self.parts.stretch += stretched - begin;
+
         let mut stems = self.decks.iter_mut().flat_map(|deck| deck.stem_jobs());
         let mut jobs: [_; NUM_DECKS * NUM_STEMS] =
             std::array::from_fn(|_| stems.next().expect("four stems per deck"));
         drop(stems);
         self.pool.for_each(&mut jobs, |job| job.state.process(job.buffer, job.target, job.playing));
+        let effects_done = std::time::Instant::now();
+        self.parts.effects += effects_done - stretched;
 
         for (i, deck) in self.decks.iter_mut().enumerate() {
             let out = &mut self.deck_buffers[i];
@@ -1373,7 +1410,14 @@ impl AudioEngine {
 
         // Mix deck outputs to master and cue
         self.mixer.process(&mut self.deck_buffers, master_out, cue_out);
-        self.filler.note_callback(begin.elapsed());
+
+        for (deck, told) in self.told_play_states.iter_mut().enumerate() {
+            let state = self.decks[deck].state();
+            if state != *told && self.filler.tell_play_state(PlayStateChange { deck, state }) {
+                *told = state;
+            }
+        }
+        self.parts.mix += effects_done.elapsed();
     }
 }
 

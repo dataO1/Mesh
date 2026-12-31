@@ -121,7 +121,7 @@ pub use waveform::{PeakBuffer, waveform_shader_overview, waveform_shader_zoomed}
 // Slicer overlay — now handled by GPU shader, canvas functions removed from compilation
 
 // Subscription helpers for message-driven architecture
-pub use subscription::{mpsc_subscription, mpsc_subscription_owned};
+pub use subscription::{event_subscription, mpsc_subscription, mpsc_subscription_owned};
 
 // Multiband effect editor widget
 pub use multiband::{

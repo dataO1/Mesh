@@ -25,7 +25,9 @@ impl Rig {
     fn new(threaded: bool) -> Self {
         let mut engine = test_engine();
         if !threaded {
-            engine.filler = HeadFiller::direct();
+            let (play_states, receiver) = tokio::sync::mpsc::unbounded_channel();
+            engine.filler = HeadFiller::direct(play_states);
+            engine.play_state_receiver = Some(receiver);
         }
         let (commands, queue) = rtrb::RingBuffer::new(64);
         let mut rig = Self { engine, commands, queue, paced: threaded };
@@ -477,4 +479,37 @@ fn a_new_grid_from_the_editor_keeps_its_downbeat() {
     rig.run(1);
     let loaded = &rig.engine.decks[0].track().unwrap().metadata.beat_grid;
     assert_eq!((loaded.beats[0], loaded.first_beat_sample), (700, Some((700 + 30 * BEAT) as u64)));
+}
+
+/// Whatever starts or stops a deck, the UI hears about it. The controller's
+/// buttons do not go through the UI.
+#[test]
+fn the_ui_is_told_when_decks_start_and_stop() {
+    for threaded in [false, true] {
+        let mut rig = Rig::new(threaded);
+        let mut events = rig.engine.take_play_state_receiver().unwrap();
+        let mut told = move || {
+            if threaded {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            std::iter::from_fn(|| events.try_recv().ok()).map(|c| (c.deck, c.state)).collect::<Vec<_>>()
+        };
+        rig.load(1, 174.0, 0, |_| 0.0);
+        rig.run(2);
+        assert_eq!(told(), []);
+        rig.send(EngineCommand::TogglePlay { deck: 1 });
+        rig.run(5);
+        assert_eq!(told(), [(1, PlayState::Playing)]);
+        rig.send(EngineCommand::Seek { deck: 1, position: 300_000 });
+        rig.run(5);
+        assert_eq!(told(), []);
+        rig.send(EngineCommand::TogglePlay { deck: 1 });
+        rig.run(2);
+        assert_eq!(told(), [(1, PlayState::Stopped)]);
+        // The end of the track
+        rig.send(EngineCommand::Seek { deck: 1, position: 48_000 * 40 - 2_000 });
+        rig.send(EngineCommand::Play { deck: 1 });
+        rig.run(60);
+        assert_eq!(told(), [(1, PlayState::Playing), (1, PlayState::Stopped)]);
+    }
 }

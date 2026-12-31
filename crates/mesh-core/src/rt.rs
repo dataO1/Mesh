@@ -107,6 +107,18 @@ pub fn setup_fill_thread() {
     }
 }
 
+/// Set up a thread for a query that nobody waits for with the sound or a
+/// finger on a control. Embedded: the fast cores without the UI's (5-7), where
+/// the preparation of jumps goes first. Everywhere on Linux: low priority.
+pub fn setup_query_thread() {
+    #[cfg(feature = "embedded-rt")]
+    pin_to(5..=7);
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::nice(10);
+    }
+}
+
 /// Pin the audio callback to its own core (embedded: core 0, A55).
 /// Call it from the callback itself. Only the first call does something.
 ///
