@@ -8,6 +8,11 @@ All notable changes to Mesh are documented in this file.
 
 ### Added
 
+- **Eject button in the export window** — Next to the USB device and on the
+  last page of an export. It writes everything to the stick, unmounts it and
+  says when you can unplug it, or that a program still uses it. Works on
+  Linux, macOS and Windows.
+
 - **High quality stem separation** — Settings > Import > Separation
   Quality offers **Normal** (htdemucs, unchanged) and **High quality**
   (BS-Roformer SW, run the way UVR 6 runs it, guitar and piano go into
@@ -178,6 +183,11 @@ All notable changes to Mesh are documented in this file.
 
 ### Changed
 
+- **High quality separation is the default with a graphics card** — The new
+  setting **Automatic** uses High quality if a graphics card works and Normal
+  otherwise. If the card fails or runs out of memory, the rest of the import
+  uses Normal. A config that already names Normal or High quality keeps it.
+
 - **Faster import of mixed tracks** — The graphics card no longer waits for
   the processor during stem separation, and the next track is separated while
   the last one is still being analysed. The stems sound the same.
@@ -324,6 +334,17 @@ All notable changes to Mesh are documented in this file.
   and still highlights proven follow-up rows.
 
 ### Fixed
+
+- **USB export said "done" too early** — The database with the playlists was
+  still in the computer's memory. A stick unplugged then had all tracks but no
+  playlists. The export now ends only when everything is on the stick and was
+  read back, and the old playlists stay until the new ones are complete.
+  Export once more to repair such a stick, the tracks are not copied again.
+
+- **USB export hides no more problems** — A full or removed stick, tracks that
+  could not be copied and an unreadable database are shown. Cancelling really
+  stops the export. Changed beat grids and titles, stem links and the order of
+  playlists now reach the stick.
 
 - **Collections from January and February 2026 open again** — Mesh ended at
   once because their database lacks a newer column. It is now converted
