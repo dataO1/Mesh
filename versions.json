@@ -1,6 +1,12 @@
 {
   "versions": [
     {
+      "tag_name": "v0.9.13-rc.24",
+      "prerelease": true,
+      "commit": "0da1b6d6b333dbb791c40f457bd46def898b2849",
+      "published_at": "2026-12-31T12:44:45Z"
+    },
+    {
       "tag_name": "v0.9.13-rc.23",
       "prerelease": true,
       "commit": "51438c0d33c1696fa80d2adbf47795a6542c1637",
@@ -11,12 +17,6 @@
       "prerelease": true,
       "commit": "6b1d398eea0e0e8f1025a6b6ffe0bbfc84c41c10",
       "published_at": "2026-12-30T23:00:42Z"
-    },
-    {
-      "tag_name": "v0.9.13-rc.20",
-      "prerelease": true,
-      "commit": "e856fd6cf7f53c17eb57d5a90850aa835370da93",
-      "published_at": "2026-12-30T17:40:43Z"
     }
   ]
 }
