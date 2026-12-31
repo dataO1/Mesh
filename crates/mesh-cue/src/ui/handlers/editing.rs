@@ -38,7 +38,7 @@ impl MeshCueApp {
                 update_waveform_beat_grid(state, anchor_idx);
 
                 // Propagate to deck so snapping uses updated grid
-                self.audio.set_beat_grid(state.beat_grid.clone());
+                self.audio.set_beat_grid(state.beat_grid.clone(), state.first_beat_sample);
             }
 
             state.modified = true;
@@ -386,7 +386,7 @@ impl MeshCueApp {
         use super::super::utils::{nudge_beat_grid, BEAT_GRID_NUDGE_SAMPLES};
         if let Some(ref mut state) = self.collection.loaded_track {
             nudge_beat_grid(state, -(BEAT_GRID_NUDGE_SAMPLES as i64));
-            self.audio.set_beat_grid(state.beat_grid.clone());
+            self.audio.set_beat_grid(state.beat_grid.clone(), state.first_beat_sample);
         }
         Task::none()
     }
@@ -396,7 +396,7 @@ impl MeshCueApp {
         use super::super::utils::{nudge_beat_grid, BEAT_GRID_NUDGE_SAMPLES};
         if let Some(ref mut state) = self.collection.loaded_track {
             nudge_beat_grid(state, BEAT_GRID_NUDGE_SAMPLES as i64);
-            self.audio.set_beat_grid(state.beat_grid.clone());
+            self.audio.set_beat_grid(state.beat_grid.clone(), state.first_beat_sample);
         }
         Task::none()
     }
@@ -404,8 +404,7 @@ impl MeshCueApp {
     /// Handle AlignBeatGridToPlayhead message
     ///
     /// Aligns the beat grid so that a downbeat falls on the current playhead position.
-    /// The first beat is placed at the start of the file such that with the current BPM,
-    /// a beat aligns exactly with the playhead. This allows DJs to scrub to where they
+    /// With the current BPM, a beat aligns exactly with the playhead. This allows DJs to scrub to where they
     /// hear the downbeat and align the grid to it, with beats extending from the beginning.
     pub fn handle_align_beat_grid_to_playhead(&mut self) -> Task<Message> {
         if let Some(ref mut state) = self.collection.loaded_track {
@@ -429,7 +428,7 @@ impl MeshCueApp {
             update_waveform_beat_grid(state, anchor_idx);
 
             // Propagate to deck so snapping uses updated grid
-            self.audio.set_beat_grid(state.beat_grid.clone());
+            self.audio.set_beat_grid(state.beat_grid.clone(), state.first_beat_sample);
 
             state.modified = true;
         }

@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use mesh_core::audio::{self, AudioConfig, AudioResult};
-use mesh_core::audio_file::LoadedTrack;
+use mesh_core::audio_file::{BeatGrid, LoadedTrack};
 use mesh_core::db::DatabaseService;
 use mesh_core::engine::{DeckAtomics, EngineCommand, LinkedStemAtomics, PreparedTrack, SlicerAtomics};
 use mesh_core::loader::LinkedStemResultReceiver;
@@ -515,10 +515,10 @@ impl AudioState {
     ///
     /// This propagates beatgrid changes to the engine so snapping operations
     /// use the updated grid immediately without requiring a track reload.
-    pub fn set_beat_grid(&mut self, beats: Vec<u64>) {
+    pub fn set_beat_grid(&mut self, beats: Vec<u64>, downbeat: u64) {
         self.send(EngineCommand::SetBeatGrid {
             deck: PREVIEW_DECK,
-            beats,
+            grid: BeatGrid { beats, first_beat_sample: Some(downbeat) },
         });
     }
 

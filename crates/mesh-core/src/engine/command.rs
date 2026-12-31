@@ -39,7 +39,7 @@
 use super::{LinkedStemData, PreparedTrack};
 use super::scratch::InterpolationMethod;
 use super::slicer::{SlicerPreset, StepSequence};
-use crate::audio_file::StemBuffers;
+use crate::audio_file::{BeatGrid, StemBuffers};
 use crate::types::Stem;
 use basedrop::Shared;
 
@@ -170,7 +170,7 @@ pub enum EngineCommand {
     ///
     /// This allows the beat grid to be updated without reloading the track,
     /// so snapping operations use the updated grid immediately.
-    SetBeatGrid { deck: usize, beats: Vec<u64> },
+    SetBeatGrid { deck: usize, grid: BeatGrid },
 
     // ─────────────────────────────────────────────────────────────
     // Stem Control
@@ -634,7 +634,7 @@ mod tests {
     #[test]
     fn test_command_size() {
         // Ensure EngineCommand stays small for cache efficiency in the ringbuffer.
-        // Largest variants are SetBeatGrid/SetTrackKey (deck + Vec/String = 32 bytes).
+        // Largest variants are SetBeatGrid/SetTrackKey (deck + a few words).
         // Large data like LoadLinkedStemRequest (64 bytes) must be boxed.
         // This still fits comfortably within a 64-byte cache line.
         let size = std::mem::size_of::<EngineCommand>();

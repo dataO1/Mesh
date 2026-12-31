@@ -340,6 +340,7 @@ pub struct SlicerPattern {
     active_from: usize,
     steps: [SliceStep; SLICER_NUM_SLICES],
     bars: u32,
+    /// Start of the first whole window
     first_beat: usize,
     samples_per_beat: f64,
     one_shot: Option<OneShot>,
@@ -491,13 +492,15 @@ pub(super) fn copy_from_source(source: &[StereoSample], from: usize, out: &mut [
 /// Per-stem slicer controls
 pub struct SlicerState {
     pattern: SlicerPattern,
+    /// The "1" of the track, where a window starts
+    downbeat: usize,
     atomics: Arc<SlicerAtomics>,
 }
 
 impl SlicerState {
     /// Create a new slicer state with default configuration
     pub fn new() -> Self {
-        Self { pattern: SlicerPattern::off(), atomics: Arc::new(SlicerAtomics::new()) }
+        Self { pattern: SlicerPattern::off(), downbeat: 0, atomics: Arc::new(SlicerAtomics::new()) }
     }
 
     /// Get a reference to the atomics for lock-free UI access
@@ -516,10 +519,24 @@ impl SlicerState {
         &self.pattern
     }
 
-    /// Set the track's beat grid
-    pub fn set_grid(&mut self, first_beat: usize, samples_per_beat: f64) {
-        self.pattern.first_beat = first_beat;
+    /// Set the track's beat grid. One window starts at `downbeat`, the others
+    /// before and after it.
+    pub fn set_grid(&mut self, downbeat: usize, samples_per_beat: f64) {
+        self.downbeat = downbeat;
         self.pattern.samples_per_beat = samples_per_beat;
+        self.align();
+    }
+
+    /// Find the first window of the track
+    fn align(&mut self) {
+        let len = self.pattern.window_len();
+        self.pattern.first_beat = if len > 0.0 {
+            // Half a sample of tolerance, so that rounding does not skip a window
+            let windows_before = ((self.downbeat as f64 + 0.5) / len).floor();
+            (self.downbeat as f64 - windows_before * len).round().max(0.0) as usize
+        } else {
+            self.downbeat
+        };
     }
 
     /// Switch the slicer on or off.
@@ -557,6 +574,7 @@ impl SlicerState {
     /// Set the buffer size in bars (1, 4, 8, or 16)
     pub fn set_buffer_bars(&mut self, bars: u32) {
         self.pattern.bars = bars.clamp(1, 16);
+        self.align();
     }
 
     /// Get the current buffer size in bars
@@ -685,6 +703,24 @@ mod tests {
         let mut out = vec![StereoSample::silence(); 39_000];
         s.pattern().read(&source, 0, &mut out);
         assert_eq!(out, source[..39_000]);
+    }
+
+    #[test]
+    fn works_before_the_downbeat_and_keeps_it_on_a_window_start() {
+        let source = ramp(200_000);
+        // Windows of 16000 samples, the first whole one starts at 2000
+        let mut s = slicer(2_000 + 5 * 16_000);
+        s.load_preset([1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+        assert_eq!(at(&s, &source, 1_999), 1_999.0);
+        assert_eq!(at(&s, &source, 2_000), 3_000.0);
+        assert_eq!(at(&s, &source, 82_000), 83_000.0);
+        // Two bars: windows of 32000, an odd number of old ones fitted before
+        s.set_buffer_bars(2);
+        assert_eq!(at(&s, &source, 82_000), 84_000.0);
+        assert_eq!(at(&s, &source, 18_000), 20_000.0);
+        assert_eq!(at(&s, &source, 17_999), 17_999.0);
+        s.set_buffer_bars(1);
+        assert_eq!(at(&s, &source, 2_000), 3_000.0);
     }
 
     #[test]

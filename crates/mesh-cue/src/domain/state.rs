@@ -201,26 +201,9 @@ impl LoadedTrackState {
     }
 }
 
-/// Generate beat grid from BPM and first beat position.
-///
-/// Walks backward from `first_beat_sample` to find the effective grid start
-/// (for tracks that start mid-beat), then delegates to mesh-core's
-/// `BeatGrid::regenerate()` which uses f64 accumulation to prevent drift.
+/// Generate beat grid from BPM and the position of the "1"
 fn generate_beat_grid(bpm: f64, first_beat_sample: u64, duration_samples: u64) -> Vec<u64> {
-    if bpm <= 0.0 || duration_samples == 0 {
-        return Vec::new();
-    }
-
-    let samples_per_beat = SAMPLE_RATE as f64 * 60.0 / bpm;
-
-    // Walk backward from first_beat_sample to find effective start (f64 to avoid truncation)
-    let mut start = first_beat_sample as f64;
-    while start > samples_per_beat {
-        start -= samples_per_beat;
-    }
-    let effective_first_beat = start.round() as u64;
-
-    BeatGrid::regenerate(effective_first_beat, bpm, duration_samples).beats
+    BeatGrid::regenerate(first_beat_sample, bpm, duration_samples).beats
 }
 
 #[cfg(test)]

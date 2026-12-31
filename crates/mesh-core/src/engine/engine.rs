@@ -834,9 +834,9 @@ impl AudioEngine {
                         self.decks[deck].beat_jump_backward();
                     }
                 }
-                EngineCommand::SetBeatGrid { deck, beats } => {
+                EngineCommand::SetBeatGrid { deck, grid } => {
                     if let Some(d) = self.decks.get_mut(deck) {
-                        d.set_beat_grid(beats);
+                        d.set_beat_grid(grid);
                     }
                 }
                 // Stem Control

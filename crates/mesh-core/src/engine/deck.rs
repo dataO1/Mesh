@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
-use crate::audio_file::{LoadedTrack, StemBuffers};
+use crate::audio_file::{BeatGrid, LoadedTrack, StemBuffers};
 use basedrop::Shared;
 use crate::effect::{Effect, MultibandHost};
 use crate::types::{
@@ -67,8 +67,8 @@ pub struct PreparedTrack {
     pub track: LoadedTrack,
     /// Pre-computed hot cues (string cloning already done)
     pub hot_cues: [Option<HotCue>; HOT_CUE_SLOTS],
-    /// First beat position for initial cue point
-    pub first_beat: usize,
+    /// Where the track begins: the initial position and cue point
+    pub start: usize,
 }
 
 impl PreparedTrack {
@@ -87,18 +87,12 @@ impl PreparedTrack {
             })
         });
 
-        // Extract first beat position
-        let first_beat = track
-            .metadata
-            .beat_grid
-            .first_beat_sample
-            .map(|b| b as usize)
-            .unwrap_or(0);
+        let start = track.metadata.beat_grid.first_bar() as usize;
 
         Self {
             track,
             hot_cues,
-            first_beat,
+            start,
         }
     }
 }
@@ -660,9 +654,9 @@ impl Deck {
 
         // All these are moves/copies, no allocations
         self.track = Some(prepared.track);
-        self.position = prepared.first_beat;
+        self.position = prepared.start;
         self.state = PlayState::Stopped;
-        self.cue_point = prepared.first_beat;
+        self.cue_point = prepared.start;
         self.hot_cues = prepared.hot_cues;
         self.loop_state = LoopState {
             length_index,
@@ -672,10 +666,8 @@ impl Deck {
         self.hot_cue_preview_return = None;
 
         // Update slicer grid alignment and reset queue for new track
-        let first_beat = prepared.first_beat;
-        let samples_per_beat = self.samples_per_beat();
+        self.align_slicers();
         for slicer in &mut self.slicer_states {
-            slicer.set_grid(first_beat, samples_per_beat);
             slicer.reset_queue();
         }
 
@@ -902,18 +894,21 @@ impl Deck {
     ///
     /// This syncs the deck's internal beat grid with UI changes,
     /// ensuring beat jump operations use the updated grid.
-    pub fn set_beat_grid(&mut self, beats: Vec<u64>) {
+    pub fn set_beat_grid(&mut self, grid: BeatGrid) {
         if let Some(ref mut track) = self.track {
-            track.metadata.beat_grid.first_beat_sample = beats.first().copied();
-            track.metadata.beat_grid.beats = beats;
-        }
-        if let Some(track) = &self.track {
-            let first_beat = track.metadata.beat_grid.first_beat_sample.unwrap_or(0) as usize;
-            let samples_per_beat = track.samples_per_beat();
-            for slicer in &mut self.slicer_states {
-                slicer.set_grid(first_beat, samples_per_beat);
-            }
+            track.metadata.beat_grid = grid;
+            self.align_slicers();
             self.slicer_changed();
+        }
+    }
+
+    /// Count the slicers' bars from the "1" of the track
+    fn align_slicers(&mut self) {
+        let Some(track) = &self.track else { return };
+        let downbeat = track.metadata.beat_grid.first_beat_sample.unwrap_or(0) as usize;
+        let samples_per_beat = track.samples_per_beat();
+        for slicer in &mut self.slicer_states {
+            slicer.set_grid(downbeat, samples_per_beat);
         }
     }
 

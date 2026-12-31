@@ -146,9 +146,10 @@ pub struct SavedLoop {
 /// Beat grid information
 #[derive(Debug, Clone)]
 pub struct BeatGrid {
-    /// Sample positions of beats
+    /// Sample positions of all beats, from the start of the track
     pub beats: Vec<u64>,
-    /// First beat sample position (for regeneration from BPM)
+    /// The "1" that bars and phrases are counted from. It can be anywhere in
+    /// the track, for example on the drop.
     pub first_beat_sample: Option<u64>,
 }
 
@@ -174,10 +175,10 @@ impl BeatGrid {
         }
     }
 
-    /// Regenerate beat grid from BPM, first beat position, and duration
+    /// Regenerate beat grid from BPM, the position of the "1", and duration
     ///
-    /// This creates a uniform beat grid based on tempo and first beat,
-    /// which is more efficient than storing all beat positions.
+    /// This creates a uniform beat grid, which is more efficient than storing
+    /// all beat positions. The beats before the "1" are part of it.
     ///
     /// Uses the default SAMPLE_RATE (48kHz). For other sample rates,
     /// use `regenerate_with_rate()` instead.
@@ -200,13 +201,14 @@ impl BeatGrid {
             return Self::new();
         }
 
-        let num_beats = ((duration_samples.saturating_sub(first_beat_sample)) as f64 / samples_per_beat) as usize;
+        let num_beats = ((duration_samples.saturating_sub(first_beat_sample)) as f64 / samples_per_beat) as i64;
+        let beats_before = (first_beat_sample as f64 / samples_per_beat) as i64;
 
         // Use f64 accumulation to prevent truncation drift.
         // Integer cast of samples_per_beat loses the fractional part (e.g. 16551.724 → 16551
         // at 174 BPM), which accumulates to ~7.5ms over 500 beats. Computing each position
         // from the f64 formula limits error to ±0.5 samples regardless of beat count.
-        let beats: Vec<u64> = (0..=num_beats)
+        let beats: Vec<u64> = (-beats_before..=num_beats)
             .map(|i| (first_beat_sample as f64 + i as f64 * samples_per_beat).round() as u64)
             .collect();
 
@@ -214,6 +216,17 @@ impl BeatGrid {
             beats,
             first_beat_sample: Some(first_beat_sample),
         }
+    }
+
+    /// Index of the "1" in `beats`
+    pub fn downbeat_index(&self) -> usize {
+        let Some(downbeat) = self.first_beat_sample else { return 0 };
+        self.beats.partition_point(|&b| b < downbeat).min(self.beats.len().saturating_sub(1))
+    }
+
+    /// Start of the first whole bar, where a track begins when it is loaded
+    pub fn first_bar(&self) -> u64 {
+        self.beats.get(self.downbeat_index() % 4).copied().unwrap_or(0)
     }
 
     /// Scale all sample positions by a ratio (for sample rate conversion)
@@ -1671,6 +1684,37 @@ mod tests {
         assert_eq!(grid.beats.len(), 4);
         assert_eq!(grid.beat_at_sample(10000), Some(0));
         assert_eq!(grid.beat_at_sample(30000), Some(1));
+    }
+
+    #[test]
+    fn beats_reach_back_to_the_start_of_the_track() {
+        // 24000 samples per beat, the "1" on beat 41 of a grid that starts at 500
+        let downbeat = 500 + 41 * 24_000;
+        let grid = BeatGrid::regenerate(downbeat, 120.0, 60 * 48_000);
+        assert_eq!(grid.beats[..2], [500, 24_500]);
+        assert_eq!(grid.first_beat_sample, Some(downbeat));
+        assert_eq!((grid.downbeat_index(), grid.beats[41]), (41, downbeat));
+        // Beat 1 has the same place in its bar as beat 41
+        assert_eq!(grid.first_bar(), 24_500);
+        assert_eq!(*grid.beats.last().unwrap(), 500 + 119 * 24_000);
+    }
+
+    #[test]
+    fn the_downbeat_stays_exact_at_odd_tempos() {
+        for bpm in [172.99, 173.9973, 87.5] {
+            for downbeat in [0, 1, 4_315_201, 2_116_800] {
+                let grid = BeatGrid::regenerate(downbeat, bpm, 300 * 48_000);
+                assert_eq!(grid.beats[grid.downbeat_index()], downbeat, "{bpm}");
+                assert!((grid.beats[0] as f64) < 48_000.0 * 60.0 / bpm);
+                assert!(grid.beats.is_sorted());
+            }
+        }
+    }
+
+    #[test]
+    fn a_downbeat_in_the_first_bar_is_where_the_track_begins() {
+        assert_eq!(BeatGrid::regenerate(60_000, 120.0, 60 * 48_000).first_bar(), 60_000);
+        assert_eq!(BeatGrid::new().first_bar(), 0);
     }
 
     #[test]

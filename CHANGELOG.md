@@ -335,6 +335,12 @@ All notable changes to Mesh are documented in this file.
 
 ### Fixed
 
+- **Beat jump works before the "1" again** — With the beat grid set on the
+  drop, a loaded track had no beats before it. Jumping back from the drop did
+  nothing, loops before it moved to the drop, the slicer was off until then,
+  and the track began at the drop. Beats now reach back to the start of the
+  track, and it begins in its first bar. No grid has to be set again.
+
 - **USB export said "done" too early** — The database with the playlists was
   still in the computer's memory. A stick unplugged then had all tracks but no
   playlists. The export now ends only when everything is on the stick and was

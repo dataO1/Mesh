@@ -8,9 +8,6 @@ use mesh_core::audio_file::BeatGrid;
 /// Nudge amount in samples (~2.5ms at 48kHz for fine-grained control)
 pub const BEAT_GRID_NUDGE_SAMPLES: i64 = 120;
 
-/// Sample rate constant (matches mesh_core::types::SAMPLE_RATE)
-const SAMPLE_RATE_F64: f64 = mesh_core::types::SAMPLE_RATE as f64;
-
 /// Nudge the beat grid by a delta amount of samples
 ///
 /// The grid is shifted by moving the first beat position, then regenerating
@@ -46,31 +43,13 @@ pub fn nudge_beat_grid(state: &mut LoadedTrackState, delta_samples: i64) {
 
 /// Regenerate beat grid from an anchor downbeat, BPM, and track duration.
 ///
-/// Backfills beats before the anchor so `beats[0]` lies in `[0, samples_per_beat)`.
-/// This lets beat-jump and snap reach pre-anchor positions. Returns
-/// `(beats, anchor_idx)` where `anchor_idx` is the position of the user's
-/// chosen downbeat within the returned Vec.
-///
-/// Uses f64 accumulation to prevent truncation drift (±0.5 samples max error
-/// regardless of beat count).
+/// The same grid as when the track is loaded. Returns `(beats, anchor_idx)`
+/// where `anchor_idx` is the position of the user's chosen downbeat within the
+/// returned Vec.
 pub fn regenerate_beat_grid(anchor_sample: u64, bpm: f64, duration_samples: u64) -> (Vec<u64>, usize) {
-    if bpm <= 0.0 || duration_samples == 0 {
-        return (Vec::new(), 0);
-    }
-    let spb = SAMPLE_RATE_F64 * 60.0 / bpm;
-    if spb <= 0.0 {
-        return (Vec::new(), 0);
-    }
-    // Walk backward from the anchor by whole beats until in [0, spb).
-    let mut start = anchor_sample as f64;
-    let mut anchor_idx: usize = 0;
-    while start > spb {
-        start -= spb;
-        anchor_idx += 1;
-    }
-    let effective_first_beat = start.round() as u64;
-    let beats = BeatGrid::regenerate(effective_first_beat, bpm, duration_samples).beats;
-    (beats, anchor_idx)
+    let grid = BeatGrid::regenerate(anchor_sample, bpm, duration_samples);
+    let anchor_idx = grid.downbeat_index();
+    (grid.beats, anchor_idx)
 }
 
 /// Update waveform beat grid markers after grid modification.

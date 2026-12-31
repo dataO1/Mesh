@@ -406,3 +406,75 @@ fn engine_load() {
     times.sort();
     println!("median {:.2?}, 99 % {:.2?}, longest {:.2?}", times[1_000], times[1_980], times[1_999]);
 }
+
+/// The "1" is on the drop, as set with the grid button in mesh-cue
+const DROP_BEAT: usize = 64;
+const BEAT: usize = 24_000; // 120 BPM
+
+fn deck_with_the_downbeat_on_the_drop() -> Rig {
+    let mut rig = Rig::new(false);
+    rig.load(0, 120.0, (500 + DROP_BEAT * BEAT) as u64, |_| 0.0);
+    rig.send(EngineCommand::SetGlobalBpm(120.0));
+    rig.send(EngineCommand::SetHotCue { deck: 0, slot: 0, position: 500 + DROP_BEAT * BEAT });
+    // 4 beats
+    rig.send(EngineCommand::SetLoopLengthIndex { deck: 0, index: 5 });
+    rig.run(1);
+    assert_eq!(rig.engine.decks[0].beat_jump_size(), 4);
+    rig
+}
+
+#[test]
+fn beat_jumps_go_back_from_a_downbeat_on_the_drop() {
+    let mut rig = deck_with_the_downbeat_on_the_drop();
+    let drop = 500 + DROP_BEAT * BEAT;
+    rig.send(EngineCommand::HotCuePress { deck: 0, slot: 0 });
+    rig.send(EngineCommand::HotCueRelease { deck: 0 });
+    rig.run(1);
+    rig.send(EngineCommand::Seek { deck: 0, position: drop });
+    for jumps in 1..=16 {
+        rig.send(EngineCommand::BeatJumpBackward { deck: 0 });
+        rig.run(1);
+        assert_eq!(rig.position(0), drop - jumps * 4 * BEAT);
+    }
+    // The start of the track is the end
+    rig.send(EngineCommand::BeatJumpBackward { deck: 0 });
+    rig.send(EngineCommand::BeatJumpForward { deck: 0 });
+    rig.run(1);
+    assert_eq!(rig.position(0), 500 + 4 * BEAT);
+}
+
+#[test]
+fn a_track_begins_in_its_first_bar_wherever_the_downbeat_is() {
+    let rig = deck_with_the_downbeat_on_the_drop();
+    assert_eq!(rig.position(0), 500);
+    assert_eq!(rig.engine.decks[0].cue_point(), 500);
+
+    // Three beats of upbeat
+    let mut rig = Rig::new(false);
+    rig.load(0, 120.0, (500 + 67 * BEAT) as u64, |_| 0.0);
+    rig.run(1);
+    assert_eq!(rig.position(0), 500 + 3 * BEAT);
+}
+
+#[test]
+fn loops_before_the_downbeat_stay_where_they_are() {
+    let mut rig = deck_with_the_downbeat_on_the_drop();
+    rig.send(EngineCommand::Seek { deck: 0, position: 500 + 10 * BEAT + 3_000 });
+    rig.send(EngineCommand::ToggleLoop { deck: 0 });
+    rig.run(1);
+    assert_eq!(rig.engine.decks[0].loop_bounds(), (500 + 10 * BEAT, 500 + 14 * BEAT));
+    rig.send(EngineCommand::BeatJumpBackward { deck: 0 });
+    rig.run(1);
+    assert_eq!(rig.engine.decks[0].loop_bounds(), (500 + 6 * BEAT, 500 + 10 * BEAT));
+}
+
+#[test]
+fn a_new_grid_from_the_editor_keeps_its_downbeat() {
+    let mut rig = Rig::new(false);
+    rig.load(0, 120.0, 0, |_| 0.0);
+    let grid = BeatGrid::regenerate((700 + 30 * BEAT) as u64, 120.0, 48_000 * 40);
+    rig.send(EngineCommand::SetBeatGrid { deck: 0, grid });
+    rig.run(1);
+    let loaded = &rig.engine.decks[0].track().unwrap().metadata.beat_grid;
+    assert_eq!((loaded.beats[0], loaded.first_beat_sample), (700, Some((700 + 30 * BEAT) as u64)));
+}
