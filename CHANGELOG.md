@@ -6,6 +6,10 @@ All notable changes to Mesh are documented in this file.
 
 ## [Unreleased]
 
+---
+
+## [0.9.13]
+
 ### Added
 
 - **Eject button in the export window** — Next to the USB device and on the
@@ -181,6 +185,59 @@ All notable changes to Mesh are documented in this file.
   added externally. "Restart Aggression Calibration" still clears the
   snapshot.
 
+- **Suggestion graph view** — Both apps now show an interactive similarity
+  graph of your entire library. Tracks appear as cluster-colored nodes
+  positioned by spectral similarity (t-SNE). Selecting a track in the
+  suggestion list highlights its node and draws an edge from the seed,
+  showing where you'd "land" in the library. In mesh-cue this is a full
+  interactive tab with seed navigation, intent slider, and set plan export.
+  In mesh-player it's a compact read-only panel beside the track list.
+
+- **Energy arc ribbon** — A flowing ribbon in the collection browser
+  visualises set flow across three dimensions: vertical position shows
+  energy/aggression, width shows spectral jump size between tracks, and
+  color shows key transition quality (green = compatible, amber = moderate,
+  red = difficult). Available in both mesh-cue and mesh-player.
+
+- **Reward-based suggestion scoring** — The scoring algorithm now produces
+  0-100% match scores (higher = better) with clear component breakdown:
+  intensity (33%), key compatibility (30%), vector similarity (30%), co-play
+  history (7%). Brute-force scoring across all tracks replaces the
+  approximate nearest-neighbour search, giving every track a meaningful score.
+
+- **Browser Analytics panel** — Energy arc and similarity graph share a
+  single panel to the right of the track list. Togglable via Settings >
+  Display > Browser > "Browser Analytics" (default on).
+
+- **Blend Mode and Transition Reach settings** — New controls replace the
+  old Sound Target/Focus settings. Blend Mode (Layering/Balanced/Transition)
+  sets when the intent slider flips from similarity to diversity. Transition
+  Reach (Tight/Medium/Open) controls how far transitions reach at the
+  extremes.
+
+- **Set plan export** — Build a set by navigating seeds in the graph view,
+  then export the seed history as a playlist playable in mesh-player.
+
+- **UMAP graph layout** — Alternative to t-SNE for the similarity graph,
+  selectable via a button in the mesh-cue graph view header. UMAP preserves
+  both local and global structure — similar communities appear close
+  together. Toggle between t-SNE and UMAP to compare.
+
+- **Weight tuner** — Three sliders (S/K/I) in mesh-cue's graph view let you
+  tune the balance between Similarity, Key, and Intensity in the suggestion
+  scoring formula. Weights auto-normalize to sum 1.0. Re-queries instantly.
+
+- **Key filter toggle (mesh-cue)** — "Key" button in the graph view cycles
+  Strict / Relaxed / Off for harmonic filtering during graph suggestions.
+
+- **Match score column** — The suggestion list shows match percentage
+  (e.g., "78%") instead of rank number. Tells you how confident the
+  algorithm is in each suggestion.
+
+- **Dynamic result count** — Suggestions are filtered to tracks above 45%
+  match score instead of a fixed 30-track limit. Unusual seeds show fewer
+  results; well-connected seeds show more.
+
 ### Changed
 
 - **High quality separation is the default with a graphics card** — The new
@@ -323,6 +380,72 @@ All notable changes to Mesh are documented in this file.
   underruns on PipeWire-ALSA bridge with concurrent streams on newer Intel
   ACE-style audio chips.
 
+- **Intensity scoring v2** — Complete redesign of the intensity/aggression
+  system. 10 audio components (spectral flux, flatness, centroid, dissonance,
+  crest factor, energy variance, harmonic complexity, spectral rolloff,
+  centroid variance, flux variance) are stored per track and combined at query
+  time with tunable weights. Full-track FFT analysis (~4,650 frames for a
+  4-minute track) replaces the old 20-frame subsample. Raw values stored
+  without artificial scaling — percentile-rank normalization at query time
+  ensures every component contributes equally regardless of absolute scale.
+  Replaces the old binary ML classifiers which couldn't distinguish sub-styles.
+
+- **Intensity component tags** — Per-track tags (Choppy/Smooth, Gritty/Clean,
+  Dense/Punchy, Bright/Dark) derived from 4 audio characteristic groups.
+  Tags only appear for top/bottom 20% outliers — in suggestions relative to
+  other candidates, in the browser relative to the whole library. Max 2 tags
+  per track, displayed in the "Other" stem color from the active theme.
+
+- **Percentile-rank normalization** — Vector similarity and intensity scores
+  use percentile-rank normalization instead of pool-max + genre z-score.
+  Guarantees uniform [0, 1] spread regardless of how narrow the raw distance
+  distribution is. Fixes "everything scores 88-91%" compression.
+
+- **Deviation-rank transition scoring** — At extreme slider positions, the
+  vector component uses percentile-rank of deviation from target distance
+  instead of a Gaussian bell curve. Every track gets a unique score — no
+  flat zone near the peak where 160 tracks all scored 96-100%.
+
+- **Dynamic community thresholds** — Tight/Medium/Open reach thresholds
+  adapt to the library's actual cluster structure. Computed from percentile
+  ranks of intra- and inter-community distances after t-SNE clustering.
+
+- **Multi-source graph** — The similarity graph merges tracks from local
+  collection and all mounted USB sticks. Deduplicates by artist-title.
+  Rebuilds automatically on USB plug/unplug.
+
+- **Smart suggestions v3** — PCA-128 similarity index with dynamic
+  dimensionality (auto-detects optimal components via 95% variance
+  threshold). Dual-deck context awareness seeds from the staying deck.
+  Opener mode suggests candidates when no deck is loaded. Co-play bonus
+  rewards tracks with proven transition history. Genre-normalized distances
+  prevent tight genres from monopolizing results.
+
+- **Deterministic graph layout** — The t-SNE graph looks consistent across
+  restarts. Cluster colors are derived from spatial position (not random)
+  so communities keep their colors as the library grows.
+
+- **Suggestion tag pills** — Tags now show the raw musical relationship
+  (key transition name, similarity level, energy direction) with
+  theme-aware colors matching the energy arc ribbon encoding.
+
+- **Stable track IDs** — Track identifiers use relative file paths instead
+  of auto-incrementing integers. Play history, cue points, and all per-track
+  data survive collection folder moves.
+
+- **Configurable suggestion algorithm** — Settings expose Key Filter
+  (Strict/Relaxed/Off), Stem Complement toggle, Playlist Split toggle,
+  and Key Scoring Model (Camelot/Krumhansl).
+
+- **Browser search** — Fuzzy artist + title matching with on-screen
+  keyboard support for the embedded device.
+
+- **OTA updates** — Live progress display with spinner, elapsed time, and
+  streaming journal output.
+
+- **Auto headphones cue** — Logarithmic volume curve for more musical
+  crossfader-to-cue transitions.
+
 ### Removed
 
 - **Demucs 4-stem Fine-tuned** — Configs that selected it load as Normal.
@@ -333,7 +456,44 @@ All notable changes to Mesh are documented in this file.
 - **Co-play bonus in suggestion scores** — Play history is still recorded
   and still highlights proven follow-up rows.
 
+- **16-dim HNSW audio feature vector** — The handcrafted 16-dimensional feature
+  vector (BPM, key, spectral centroid, etc.) and its CozoDB HNSW index have been
+  removed. Similarity search now exclusively uses EffNet PCA embeddings with
+  brute-force cosine distance, which produces better clustering and more
+  meaningful suggestions. The `audio_features` and `track_dissonance` database
+  relations are no longer created or queried.
+
+- **Binary mood classifiers** — The five binary mood models (Happy, Aggressive,
+  Relaxed, Sad, Party) have been removed from the ML inference pipeline. These
+  ~502 KB ONNX heads were only used for the legacy `composite_intensity()`
+  formula. Intensity scoring now uses `composite_intensity_v2()` which relies on
+  pure audio measurements (spectral flux, crest factor, etc.) from multi-frame
+  analysis. The Jamendo 56-class mood/theme model remains for mood tagging.
+
+- **Beat This! ML beat detection** — The Beat This! ONNX model (~10 MB) and its
+  Advanced/Simple backend toggle have been removed. BPM detection now always uses
+  Essentia's RhythmExtractor2013 with onset-weighted phase refinement. The
+  Settings panel no longer shows a beat detection method selector.
+
+- **Legacy intensity scoring** — `composite_intensity()`, `normalize_intensity_by_genre()`,
+  and the `batch_get_flatness`/`batch_get_dissonance` methods have been removed.
+  All intensity computation goes through `composite_intensity_v2()` using the
+  7-component `IntensityComponents` stored per track. Tracks without v2 data
+  default to neutral (0.5).
+
 ### Fixed
+
+- **Intro suggestions while a track was playing** — Play, cue and faders on a
+  controller did not reach the suggestions, only loading a track did. They now
+  hear from the engine when a deck starts or stops.
+
+- **Suggestions no longer hold up the display** — They are looked up on their
+  own thread, away from the display and the sound, and in half the time.
+
+- **Intro suggestions were listed twice** when a playlist was open.
+
+- **The log says why the sound was late** — Each slow audio callback is logged
+  with what took the time and what else was running.
 
 - **Beat jump works before the "1" again** — With the beat grid set on the
   drop, a loaded track had no beats before it. Jumping back from the drop did
@@ -821,162 +981,6 @@ All notable changes to Mesh are documented in this file.
   instead of reading from the cargo registry, fixing the chicken-and-egg
   problem where `cargo fetch` requires the patches but the patches needed
   `cargo fetch`.
-
----
-
-## [0.9.13]
-
-### Added
-
-- **Suggestion graph view** — Both apps now show an interactive similarity
-  graph of your entire library. Tracks appear as cluster-colored nodes
-  positioned by spectral similarity (t-SNE). Selecting a track in the
-  suggestion list highlights its node and draws an edge from the seed,
-  showing where you'd "land" in the library. In mesh-cue this is a full
-  interactive tab with seed navigation, intent slider, and set plan export.
-  In mesh-player it's a compact read-only panel beside the track list.
-
-- **Energy arc ribbon** — A flowing ribbon in the collection browser
-  visualises set flow across three dimensions: vertical position shows
-  energy/aggression, width shows spectral jump size between tracks, and
-  color shows key transition quality (green = compatible, amber = moderate,
-  red = difficult). Available in both mesh-cue and mesh-player.
-
-- **Reward-based suggestion scoring** — The scoring algorithm now produces
-  0-100% match scores (higher = better) with clear component breakdown:
-  intensity (33%), key compatibility (30%), vector similarity (30%), co-play
-  history (7%). Brute-force scoring across all tracks replaces the
-  approximate nearest-neighbour search, giving every track a meaningful score.
-
-- **Browser Analytics panel** — Energy arc and similarity graph share a
-  single panel to the right of the track list. Togglable via Settings >
-  Display > Browser > "Browser Analytics" (default on).
-
-- **Blend Mode and Transition Reach settings** — New controls replace the
-  old Sound Target/Focus settings. Blend Mode (Layering/Balanced/Transition)
-  sets when the intent slider flips from similarity to diversity. Transition
-  Reach (Tight/Medium/Open) controls how far transitions reach at the
-  extremes.
-
-- **Set plan export** — Build a set by navigating seeds in the graph view,
-  then export the seed history as a playlist playable in mesh-player.
-
-- **UMAP graph layout** — Alternative to t-SNE for the similarity graph,
-  selectable via a button in the mesh-cue graph view header. UMAP preserves
-  both local and global structure — similar communities appear close
-  together. Toggle between t-SNE and UMAP to compare.
-
-- **Weight tuner** — Three sliders (S/K/I) in mesh-cue's graph view let you
-  tune the balance between Similarity, Key, and Intensity in the suggestion
-  scoring formula. Weights auto-normalize to sum 1.0. Re-queries instantly.
-
-- **Key filter toggle (mesh-cue)** — "Key" button in the graph view cycles
-  Strict / Relaxed / Off for harmonic filtering during graph suggestions.
-
-- **Match score column** — The suggestion list shows match percentage
-  (e.g., "78%") instead of rank number. Tells you how confident the
-  algorithm is in each suggestion.
-
-- **Dynamic result count** — Suggestions are filtered to tracks above 45%
-  match score instead of a fixed 30-track limit. Unusual seeds show fewer
-  results; well-connected seeds show more.
-
-### Changed
-
-- **Intensity scoring v2** — Complete redesign of the intensity/aggression
-  system. 10 audio components (spectral flux, flatness, centroid, dissonance,
-  crest factor, energy variance, harmonic complexity, spectral rolloff,
-  centroid variance, flux variance) are stored per track and combined at query
-  time with tunable weights. Full-track FFT analysis (~4,650 frames for a
-  4-minute track) replaces the old 20-frame subsample. Raw values stored
-  without artificial scaling — percentile-rank normalization at query time
-  ensures every component contributes equally regardless of absolute scale.
-  Replaces the old binary ML classifiers which couldn't distinguish sub-styles.
-
-- **Intensity component tags** — Per-track tags (Choppy/Smooth, Gritty/Clean,
-  Dense/Punchy, Bright/Dark) derived from 4 audio characteristic groups.
-  Tags only appear for top/bottom 20% outliers — in suggestions relative to
-  other candidates, in the browser relative to the whole library. Max 2 tags
-  per track, displayed in the "Other" stem color from the active theme.
-
-- **Percentile-rank normalization** — Vector similarity and intensity scores
-  use percentile-rank normalization instead of pool-max + genre z-score.
-  Guarantees uniform [0, 1] spread regardless of how narrow the raw distance
-  distribution is. Fixes "everything scores 88-91%" compression.
-
-- **Deviation-rank transition scoring** — At extreme slider positions, the
-  vector component uses percentile-rank of deviation from target distance
-  instead of a Gaussian bell curve. Every track gets a unique score — no
-  flat zone near the peak where 160 tracks all scored 96-100%.
-
-- **Dynamic community thresholds** — Tight/Medium/Open reach thresholds
-  adapt to the library's actual cluster structure. Computed from percentile
-  ranks of intra- and inter-community distances after t-SNE clustering.
-
-- **Multi-source graph** — The similarity graph merges tracks from local
-  collection and all mounted USB sticks. Deduplicates by artist-title.
-  Rebuilds automatically on USB plug/unplug.
-
-- **Smart suggestions v3** — PCA-128 similarity index with dynamic
-  dimensionality (auto-detects optimal components via 95% variance
-  threshold). Dual-deck context awareness seeds from the staying deck.
-  Opener mode suggests candidates when no deck is loaded. Co-play bonus
-  rewards tracks with proven transition history. Genre-normalized distances
-  prevent tight genres from monopolizing results.
-
-- **Deterministic graph layout** — The t-SNE graph looks consistent across
-  restarts. Cluster colors are derived from spatial position (not random)
-  so communities keep their colors as the library grows.
-
-- **Suggestion tag pills** — Tags now show the raw musical relationship
-  (key transition name, similarity level, energy direction) with
-  theme-aware colors matching the energy arc ribbon encoding.
-
-- **Stable track IDs** — Track identifiers use relative file paths instead
-  of auto-incrementing integers. Play history, cue points, and all per-track
-  data survive collection folder moves.
-
-- **Configurable suggestion algorithm** — Settings expose Key Filter
-  (Strict/Relaxed/Off), Stem Complement toggle, Playlist Split toggle,
-  and Key Scoring Model (Camelot/Krumhansl).
-
-- **Browser search** — Fuzzy artist + title matching with on-screen
-  keyboard support for the embedded device.
-
-- **OTA updates** — Live progress display with spinner, elapsed time, and
-  streaming journal output.
-
-- **Auto headphones cue** — Logarithmic volume curve for more musical
-  crossfader-to-cue transitions.
-
-### Removed
-
-- **16-dim HNSW audio feature vector** — The handcrafted 16-dimensional feature
-  vector (BPM, key, spectral centroid, etc.) and its CozoDB HNSW index have been
-  removed. Similarity search now exclusively uses EffNet PCA embeddings with
-  brute-force cosine distance, which produces better clustering and more
-  meaningful suggestions. The `audio_features` and `track_dissonance` database
-  relations are no longer created or queried.
-
-- **Binary mood classifiers** — The five binary mood models (Happy, Aggressive,
-  Relaxed, Sad, Party) have been removed from the ML inference pipeline. These
-  ~502 KB ONNX heads were only used for the legacy `composite_intensity()`
-  formula. Intensity scoring now uses `composite_intensity_v2()` which relies on
-  pure audio measurements (spectral flux, crest factor, etc.) from multi-frame
-  analysis. The Jamendo 56-class mood/theme model remains for mood tagging.
-
-- **Beat This! ML beat detection** — The Beat This! ONNX model (~10 MB) and its
-  Advanced/Simple backend toggle have been removed. BPM detection now always uses
-  Essentia's RhythmExtractor2013 with onset-weighted phase refinement. The
-  Settings panel no longer shows a beat detection method selector.
-
-- **Legacy intensity scoring** — `composite_intensity()`, `normalize_intensity_by_genre()`,
-  and the `batch_get_flatness`/`batch_get_dissonance` methods have been removed.
-  All intensity computation goes through `composite_intensity_v2()` using the
-  7-component `IntensityComponents` stored per track. Tracks without v2 data
-  default to neutral (0.5).
-
-### Fixed
 
 - **Energy arc not updating on playlist switch** — Stale suggestion state
   caused the arc to render old data when switching playlists.
