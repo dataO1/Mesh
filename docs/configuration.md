@@ -173,7 +173,7 @@ These settings control stem separation when importing audio in Mixed Audio mode.
 
 | Setting | Description |
 |---------|-------------|
-| Separation Quality | **Normal** (default) -- htdemucs. Fast, works on any computer, uses the GPU when one works and the CPU otherwise. **High quality** -- BS-Roformer SW. Best separation, requires a graphics card (AMD, NVIDIA or Intel) with about 4 GB of free memory and takes longer. It never falls back to the CPU: without a working GPU it is greyed out, and a GPU failure during import fails that track with a message. Old configs with `model: demucs4-stems` or `demucs4-stems-ft` load as Normal. |
+| Separation Quality | **Automatic** (default) -- High quality if a graphics card works, otherwise Normal. If the card runs out of memory, the rest of the import uses Normal. **Normal** -- htdemucs. Fast, works on any computer, uses the GPU when one works and the CPU otherwise. **High quality** -- BS-Roformer SW. Best separation, requires a graphics card (AMD, NVIDIA or Intel) with about 4 GB of free memory and takes longer. It never falls back to the CPU: without a working GPU it is greyed out, and a GPU failure during import fails that track with a message. Old configs with `model: demucs4-stems` or `demucs4-stems-ft` load as Automatic. |
 | GPU Acceleration | Only in the config file (`use_gpu`, default `true`). `false` makes Normal always use the processor. |
 | Shifts | Normal only. Number of offset passes for improved separation quality. **Off** (1x), **Low** (2x), **Medium** (3x), **High** (4x), **Maximum** (5x). More shifts produce cleaner stems but take proportionally longer. |
 

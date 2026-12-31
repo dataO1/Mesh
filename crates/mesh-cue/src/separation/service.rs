@@ -14,7 +14,7 @@ use super::decode::load_stereo;
 use super::engine::probe_gpu;
 use super::error::{Result, SeparationError};
 use super::model::ModelManager;
-use super::splitter::{splitter, ModelCache, SplitContext, Splitter};
+use super::splitter::{automatic_splitter, splitter, ModelCache, SplitContext, Splitter, AUTO_SPLITTER};
 use super::stems::StemData;
 
 /// Progress stage during separation
@@ -60,6 +60,8 @@ pub struct SeparationService {
     config: SeparationConfig,
     /// Models stay open between tracks of a batch
     models: ModelCache,
+    /// "Automatic" only: the graphics card failed in this batch
+    gpu_failed: bool,
 }
 
 impl SeparationService {
@@ -75,6 +77,7 @@ impl SeparationService {
             model_manager: ModelManager::new()?,
             config,
             models: ModelCache::new(),
+            gpu_failed: false,
         })
     }
 
@@ -83,8 +86,17 @@ impl SeparationService {
         &self.config
     }
 
-    /// The configured splitter
+    fn is_automatic(&self) -> bool {
+        self.config.splitter == AUTO_SPLITTER
+    }
+
+    /// The configured splitter. For "Automatic" this checks the graphics
+    /// card, which takes a few seconds the first time.
     pub fn splitter(&self) -> Result<&'static dyn Splitter> {
+        if self.is_automatic() {
+            let gpu_works = self.config.use_gpu && !self.gpu_failed && probe_gpu().is_ok();
+            return Ok(automatic_splitter(gpu_works));
+        }
         splitter(&self.config.splitter).ok_or_else(|| {
             SeparationError::InvalidConfig(format!("unknown splitter \"{}\"", self.config.splitter))
         })
@@ -101,7 +113,8 @@ impl SeparationService {
     ///
     /// Returns the four stems in float at the splitter's rate. A splitter that
     /// requires a GPU fails without one, it never falls back to the CPU or to
-    /// another splitter.
+    /// another splitter. Only "Automatic" goes on with Normal, for the rest of
+    /// the batch, if the graphics card turns out to be too small.
     pub fn separate(
         &mut self,
         input_path: impl AsRef<Path>,
@@ -109,7 +122,16 @@ impl SeparationService {
         cancel: Option<&AtomicBool>,
     ) -> Result<StemData> {
         let splitter = self.splitter()?;
-        self.separate_with(splitter, input_path.as_ref(), progress, cancel)
+        let result = self.separate_with(splitter, input_path.as_ref(), progress.clone(), cancel);
+        match result {
+            Err(e) if self.is_automatic() && splitter.info().requires_gpu && e.is_gpu_failure() => {
+                log::warn!("{e} Using Normal quality for this import instead.");
+                self.gpu_failed = true;
+                self.models.clear();
+                self.separate_with(self.splitter()?, input_path.as_ref(), progress, cancel)
+            }
+            other => other,
+        }
     }
 
     /// Separate with a given splitter (the shared stage around `split`)
@@ -282,6 +304,25 @@ mod tests {
         assert_eq!(stems.samples_per_channel(), 44100);
         assert!(stems.drums.chunks_exact(2).all(|f| f[0] == f[1]));
         assert!(stems.vocals.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn automatic_uses_high_quality_only_with_a_working_graphics_card() {
+        assert_eq!(automatic_splitter(true).info().id, "bs-roformer-sw");
+        assert_eq!(automatic_splitter(false).info().id, "htdemucs");
+
+        let id = |service: &SeparationService| service.splitter().unwrap().info().id;
+        let mut service = SeparationService::new().unwrap();
+        assert_eq!(id(&service) == "bs-roformer-sw", probe_gpu().is_ok());
+        // The card turned out to be too small
+        service.gpu_failed = true;
+        assert_eq!(id(&service), "htdemucs");
+        // Turned off in the settings
+        let config = SeparationConfig { use_gpu: false, ..Default::default() };
+        assert_eq!(id(&SeparationService::with_config(config).unwrap()), "htdemucs");
+        // An explicit choice does not depend on any of this
+        let config = SeparationConfig { splitter: "htdemucs".into(), ..Default::default() };
+        assert_eq!(id(&SeparationService::with_config(config).unwrap()), "htdemucs");
     }
 
     #[test]

@@ -38,5 +38,8 @@ pub use engine::{gpu_status, probe_gpu};
 pub use error::SeparationError;
 pub use model::ModelManager;
 pub use service::{SeparationProgress, SeparationService, SeparationStage};
-pub use splitter::{splitter, splitters, ModelFile, SplitContext, Splitter, SplitterInfo, StereoAudio, DEFAULT_SPLITTER};
+pub use splitter::{
+    automatic_splitter, splitter, splitters, ModelFile, SplitContext, Splitter, SplitterInfo, StereoAudio,
+    AUTO_SPLITTER, DEFAULT_SPLITTER,
+};
 pub use stems::StemData;

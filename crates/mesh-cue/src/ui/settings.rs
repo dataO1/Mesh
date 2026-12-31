@@ -430,7 +430,25 @@ fn view_track_name_format_section(state: &SettingsState) -> Element<'_, Message>
         .size(sz(12.0));
 
     let gpu_status = crate::separation::gpu_status();
-    let quality_buttons: Vec<Element<Message>> = crate::separation::splitters()
+    // "Automatic" is not a splitter of its own, it chooses one
+    let is_automatic = state.draft_separation_splitter == crate::separation::AUTO_SPLITTER;
+    let automatic_text = match &gpu_status {
+        Some(Ok(_)) => "High quality, because this computer has a graphics card that works.",
+        Some(Err(_)) => "Normal quality, because no usable graphics card was found.",
+        None => "High quality with a graphics card that works, otherwise Normal.",
+    };
+    let automatic_button: Element<Message> = tooltip(
+        button(text("Automatic").size(sz(11.0)))
+            .style(if is_automatic { iced::widget::button::primary } else { iced::widget::button::secondary })
+            .width(Length::Fixed(130.0))
+            .on_press(Message::UpdateSettingsSeparationSplitter(crate::separation::AUTO_SPLITTER.to_string())),
+        container(text(automatic_text).size(sz(12.0)))
+            .padding(6)
+            .style(container::rounded_box),
+        tooltip::Position::Bottom,
+    )
+    .into();
+    let splitter_buttons = crate::separation::splitters()
         .iter()
         .map(|splitter| {
             let info = splitter.info();
@@ -467,8 +485,8 @@ fn view_track_name_format_section(state: &SettingsState) -> Element<'_, Message>
                 tooltip::Position::Bottom,
             )
             .into()
-        })
-        .collect();
+        });
+    let quality_buttons: Vec<Element<Message>> = std::iter::once(automatic_button).chain(splitter_buttons).collect();
 
     let quality_label = text("Quality:").size(sz(14.0));
     let quality_row = row![
@@ -480,14 +498,18 @@ fn view_track_name_format_section(state: &SettingsState) -> Element<'_, Message>
 
     // Description line: the selected splitter's tooltip, plus why it can't run
     let selected = crate::separation::splitter(&state.draft_separation_splitter);
-    let mut quality_text = selected.map(|s| s.info().tooltip.to_string()).unwrap_or_default();
+    let mut quality_text = match selected {
+        Some(splitter) => splitter.info().tooltip.to_string(),
+        None => automatic_text.to_string(),
+    };
     if selected.map_or(false, |s| s.info().requires_gpu) {
         if let Some(Err(reason)) = &gpu_status {
             quality_text.push_str(&format!(" No usable graphics card: {}", reason));
         }
     }
     let quality_description = text(quality_text).size(sz(12.0));
-    let shifts_supported = selected.map_or(false, |s| s.info().supports_shifts);
+    // Automatic may end up with Normal, which has them
+    let shifts_supported = selected.is_none_or(|s| s.info().supports_shifts);
 
     // Shift augmentation subsection
     let shifts_title = text("Shift Augmentation").size(sz(14.0));

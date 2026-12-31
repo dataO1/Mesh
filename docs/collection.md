@@ -50,7 +50,7 @@ Import happens in mesh-cue. Place your audio files in the `import/` folder, then
 | CPU only | 2-5 minutes |
 | Graphics card (AMD, NVIDIA, Intel) | Depends on the card, usually well under a minute |
 
-Choose the **Separation Quality** in Settings > Import: **Normal** (htdemucs, fast, works on any computer) or **High quality** (BS-Roformer SW, best separation, needs a graphics card with about 4 GB of free memory). Shift Augmentation (1-5 passes) applies to Normal only. The High quality model (350 MB) is downloaded on first use.
+Choose the **Separation Quality** in Settings > Import: **Automatic** (default, High quality if a graphics card works, otherwise Normal), **Normal** (htdemucs, fast, works on any computer) or **High quality** (BS-Roformer SW, best separation, needs a graphics card with about 4 GB of free memory). Shift Augmentation (1-5 passes) applies to Normal only. The High quality model (350 MB) is downloaded on first use.
 
 **Stems mode** is for tracks you have already separated outside of mesh. Files must follow this naming convention:
 

@@ -178,8 +178,17 @@ impl<'a> SplitContext<'a> {
     }
 }
 
-/// Id of the default splitter ("Normal")
+/// Id of the splitter that runs on every computer ("Normal")
 pub const DEFAULT_SPLITTER: &str = "htdemucs";
+
+/// Setting for the best splitter this computer can run ("Automatic")
+pub const AUTO_SPLITTER: &str = "auto";
+
+/// What "Automatic" stands for: High quality with a working graphics card,
+/// otherwise Normal
+pub fn automatic_splitter(gpu_works: bool) -> &'static dyn Splitter {
+    if gpu_works { &super::roformer::BS_ROFORMER_SW } else { &super::htdemucs::HTDEMUCS }
+}
 
 /// All splitters, in the order the settings show them
 pub fn splitters() -> &'static [&'static dyn Splitter] {

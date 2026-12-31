@@ -2,14 +2,15 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::splitter::{splitter, DEFAULT_SPLITTER};
+use super::splitter::{splitter, AUTO_SPLITTER, DEFAULT_SPLITTER};
 
 /// Configuration for audio stem separation
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeparationConfig {
-    /// Id of the splitter to use (see `splitter::splitters`). Old configs
-    /// stored `model: demucs4-stems` or `demucs4-stems-ft`, which load as
-    /// Normal. Unknown values also load as Normal, with a warning.
+    /// Id of the splitter to use (see `splitter::splitters`), or "auto".
+    /// Old configs stored `model: demucs4-stems` or `demucs4-stems-ft`. High
+    /// quality did not exist yet, so nobody decided against it: they load as
+    /// Automatic. Unknown values load as Normal, with a warning.
     #[serde(alias = "model", default = "default_splitter", deserialize_with = "deserialize_splitter")]
     pub splitter: String,
 
@@ -31,15 +32,15 @@ fn default_shifts() -> u8 {
 }
 
 fn default_splitter() -> String {
-    DEFAULT_SPLITTER.to_string()
+    AUTO_SPLITTER.to_string()
 }
 
 /// Map a stored splitter id to a known one
 pub fn resolve_splitter_id(stored: &str) -> String {
     match stored {
         // Before splitters: htdemucs, and the removed fine-tuned htdemucs
-        "demucs4-stems" | "demucs4-stems-ft" => DEFAULT_SPLITTER.to_string(),
-        id if splitter(id).is_some() => id.to_string(),
+        "demucs4-stems" | "demucs4-stems-ft" => AUTO_SPLITTER.to_string(),
+        id if id == AUTO_SPLITTER || splitter(id).is_some() => id.to_string(),
         unknown => {
             log::warn!("Unknown separation splitter \"{}\" in config, using Normal", unknown);
             DEFAULT_SPLITTER.to_string()
@@ -111,9 +112,9 @@ mod tests {
     }
 
     #[test]
-    fn old_model_values_load_as_normal() {
-        assert_eq!(load("model: demucs4-stems").splitter, "htdemucs");
-        assert_eq!(load("model: demucs4-stems-ft").splitter, "htdemucs");
+    fn old_model_values_load_as_automatic() {
+        assert_eq!(load("model: demucs4-stems").splitter, "auto");
+        assert_eq!(load("model: demucs4-stems-ft").splitter, "auto");
     }
 
     #[test]
@@ -123,14 +124,16 @@ mod tests {
     }
 
     #[test]
-    fn missing_value_is_normal_and_known_value_is_kept() {
-        assert_eq!(load("").splitter, "htdemucs");
+    fn missing_value_is_automatic_and_a_choice_is_kept() {
+        assert_eq!(load("").splitter, "auto");
+        assert_eq!(load("splitter: auto").splitter, "auto");
+        assert_eq!(load("splitter: bs-roformer-sw").splitter, "bs-roformer-sw");
         assert_eq!(load("splitter: htdemucs").splitter, "htdemucs");
     }
 
     #[test]
     fn roundtrip_writes_splitter() {
         let yaml = serde_yaml::to_string(&SeparationConfig::default()).unwrap();
-        assert!(yaml.contains("splitter: htdemucs"), "{yaml}");
+        assert!(yaml.contains("splitter: auto"), "{yaml}");
     }
 }

@@ -52,3 +52,10 @@ pub enum SeparationError {
 }
 
 pub type Result<T> = std::result::Result<T, SeparationError>;
+
+impl SeparationError {
+    /// The graphics card is the problem, not the track
+    pub fn is_gpu_failure(&self) -> bool {
+        matches!(self, Self::GpuUnavailable(_) | Self::GpuOutOfMemory(_))
+    }
+}
