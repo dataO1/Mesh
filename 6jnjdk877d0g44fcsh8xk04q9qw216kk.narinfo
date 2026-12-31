@@ -1,0 +1,10 @@
+StorePath: /nix/store/6jnjdk877d0g44fcsh8xk04q9qw216kk-mesh-player-wrapper
+URL: nar/11zsayy45lqqi3gbzj7wv6p7j8il27ygba59p9zywhcacp47p2lz.nar.xz
+Compression: xz
+FileHash: sha256:11zsayy45lqqi3gbzj7wv6p7j8il27ygba59p9zywhcacp47p2lz
+FileSize: 1584
+NarHash: sha256:1i28vbs5bywcrrmmp91qws40v84yydabpppvpfyfzymkp6h7k6vi
+NarSize: 2832
+References: 3jdzs8l3mgwl7y15frpfyq5799xckjx4-libglvnd-1.7.0 3p9jfv0skjn2r5f9vfs0cdlcy7wz40jq-wlr-randr-0.5.0 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 6xxmikasj225051rajvjf2bjqj2nbsn8-vulkan-loader-1.4.363.0 a6grasfix17bhci3hfz58vwzhcj0i3rn-mesh-player-0.9.13 fhwhg96ywamrz73izx0jn2hcm1m674zv-wayland-1.26.0 mv0nh10wqvl4qv7hkhk0k7gn0w5rmlmj-pipewire-1.6.12 mwcsb6byym2vjz1vy8996ii7pf7hnfds-bash-5.3p20 qr8g8990m21axa52sv0bk57z886i577d-libxkbcommon-1.13.2 ybw7aqlvz0lmxbikkigci3s512m2yvhj-pipewire-1.6.12-jack
+Deriver: rvq42kqdvrf3qkshim24g531bjfpys1c-mesh-player-wrapper.drv
+Sig: mesh-embedded:hzymX5W63M68ITCeRBXzngboBO0SsAV5mEnZu0KdHzmbeqK0XN72bhTV2eXwEenqj3TDPSt5KvxGdrid+ATmAw==
