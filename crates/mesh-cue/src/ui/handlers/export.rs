@@ -342,10 +342,10 @@ impl MeshCueApp {
                 }
             }
             UsbMsg::ExportPresetsCopied => {
-                // Don't transition phase — presets are already copied at this point.
+                // Don't transition phase — effects and settings are already copied.
                 // Staying in Exporting ensures subsequent TrackStarted/TrackComplete
                 // messages can update progress correctly.
-                log::info!("Presets copied to USB");
+                log::info!("Effects and settings copied to USB");
             }
             UsbMsg::ExportCancelled => {
                 self.export_state.phase = ExportPhase::SelectDevice;

@@ -23,7 +23,6 @@ mod direct_dispatch;
 mod domain;
 mod history;
 mod loader;
-mod plugin_gui;
 mod suggestions;
 mod ui;
 

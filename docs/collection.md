@@ -13,10 +13,8 @@ mesh-collection/
 ├── import/          # Drop files here for import
 ├── tracks/          # Stem library (8-channel FLAC files)
 ├── playlists/       # Playlist folders (nested)
-├── presets/         # Effect presets
-│   ├── stems/       # Per-stem effect presets (YAML)
-│   └── decks/       # Deck-level presets (YAML, references stem presets)
-├── effects/         # Pure Data effect patches and CLAP plugins
+├── fx/              # Effect chains (YAML), knob settings, impulse responses, filter tables
+├── effects/         # Pure Data patches, only for builds with them
 ├── waveforms/       # Cached peak data for waveform display
 ├── mesh.db          # CozoDB database (track metadata, playlists, history)
 ├── config.yaml      # mesh-cue application settings
@@ -154,7 +152,7 @@ USB Root/
 │   ├── tracks/              # Stem FLAC files
 │   ├── playlists/           # Playlist metadata
 │   ├── mesh.db              # Full database copy
-│   └── presets/             # Effect presets
+│   └── fx/                  # Effect chains and knob settings
 └── mesh-recordings/         # Set recordings (WAV + tracklist TXT)
 ```
 

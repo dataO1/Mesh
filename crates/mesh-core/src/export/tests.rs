@@ -550,14 +550,39 @@ fn entries_with_other_paths_are_replaced() {
 }
 
 #[test]
-fn settings_and_presets_are_exported() {
+fn settings_and_effects_are_exported() {
     let s = Setup::new();
-    fs::create_dir_all(s.local.path().join("presets/stems/sub")).unwrap();
-    fs::write(s.local.path().join("presets/stems/sub/a.yaml"), "a: 1").unwrap();
+    let library = crate::fx::Library::open(s.local.path());
+    let mut settings = library.settings();
+    settings.mode = crate::fx::Mode::Deck;
+    settings.knobs[1] = Some(crate::fx::Neutral::Zero);
+    settings.global[2] = Some("mine".into());
+    library.save_settings(&settings).unwrap();
+    library.save("mine", &library.load("build-up").unwrap()).unwrap();
+    for folder in ["tables", "impulses"] {
+        fs::create_dir_all(library.root().join(folder)).unwrap();
+        fs::write(library.root().join(folder).join("own.wav"), folder).unwrap();
+    }
     fs::write(s.local.path().join("slicer-presets.yaml"), "b: 1").unwrap();
     let config = Some(ExportableConfig::default());
     s.run(s.plan(&["Set"]), |r| r.config = config.clone(), false).complete();
-    assert_eq!(fs::read_to_string(s.on_stick("presets/stems/sub/a.yaml")).unwrap(), "a: 1");
+    // The player finds everything as it was defined
+    let on_stick = crate::fx::Library::existing(s.on_stick("").as_path()).unwrap();
+    assert_eq!(on_stick.settings(), settings);
+    assert_eq!(on_stick.files(), library.files());
+    for file in library.files() {
+        assert_eq!(on_stick.load(&file).unwrap(), library.load(&file).unwrap());
+    }
+    for folder in ["tables", "impulses"] {
+        assert_eq!(fs::read_to_string(on_stick.root().join(folder).join("own.wav")).unwrap(), folder);
+    }
+
+    // Deleted chains are deleted on the stick too
+    library.delete("mine").unwrap();
+    fs::remove_dir_all(library.root().join("tables")).unwrap();
+    s.run(s.plan(&["Set"]), |r| r.config = config.clone(), false).complete();
+    assert_eq!(on_stick.files(), library.files());
+    assert!(!on_stick.root().join("tables").exists() && on_stick.root().join("impulses/own.wav").exists());
     ExportableConfig::load(&s.on_stick("player-config.yaml")).unwrap();
 
     // If they cannot be written, the user hears about it

@@ -1,0 +1,58 @@
+name: Neuro Phaser
+about: 'Bass and synths above 150 Hz, the sub stays clean. Right: deep synced phaser. Left: talking formants.'
+beats: 1
+tails: ring
+parts:
+- stems: [bass, other]
+  split: [150]
+  bands:
+  - []
+  - - use: filter_table
+      id: talk
+      mix: 0
+      table: vowels
+      cutoff: 900
+      position: 0
+      amount: 0.8
+      gain: 3
+    - use: phaser
+      id: phaser
+      mix: 0
+      notches: 6
+      center: 900
+      spacing: 3.5
+      sharpness: 1.2
+      feedback: 0.3
+      rate: 1x
+      depth: 1
+      stereo: 0.15
+    - use: saturator
+      id: grit
+      mix: 0
+      curve: tube
+      drive: 14
+knob:
+  left:
+  - set: talk.mix
+    to: 1
+    range: [0, 0.2]
+  - set: talk.position
+    to: 1
+  - set: talk.cutoff
+    from: 800
+    to: 1500
+  - set: grit.mix
+    to: 0.7
+  right:
+  - set: phaser.mix
+    to: 0.5
+    range: [0, 0.25]
+  - set: phaser.depth
+    to: 2.4
+  - set: phaser.sharpness
+    to: 2.2
+  - set: phaser.feedback
+    to: 0.85
+  - set: grit.mix
+    to: 0.8
+    range: [0.2, 1]

@@ -134,7 +134,7 @@ The `embedded-rt` build includes:
 - **No mesh-cue:** Only mesh-player runs on embedded. Prepare tracks on a desktop/laptop first.
 - **No local collection:** All tracks loaded from USB sticks. SD card is for the OS only.
 - **USB 2.0 is slower:** Use the USB 3.0 port (blue) for music. USB 2.0 works but loading takes longer.
-- **Heavy CLAP plugins:** Some CPU-intensive plugins may cause frame drops. Lighter plugins and native effects work well.
+- **Effects:** The player has the same native effects as the PC version. CLAP plugins and Pure Data patches are not included.
 - **No stem separation:** Cannot run Demucs on-device. Prepare tracks with mesh-cue first.
 - **WiFi range:** Onboard antenna has limited range. Stay within reasonable distance for OTA updates.
 
@@ -162,7 +162,7 @@ The `embedded-rt` build includes:
 
 - Check CPU temperature (throttling at 85C). Ensure adequate ventilation or a heatsink.
 - Reduce the number of active effects
-- Disable PD effects if CPU-limited
+- Use fewer reverbs in a chain, they need the most CPU
 
 ### Update fails
 

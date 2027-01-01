@@ -190,12 +190,11 @@ pub enum HighlightTarget {
     BrowserEncoderDeck(usize),
     BrowserSelectDeck(usize),
 
-    // FX preset browsing
-    FxEncoder,
-    FxSelect,
+    // Beat length of the FX knob moved last
+    FxLength,
 
-    // FX macro knobs (deck_index, macro_index 0-3)
-    DeckFxMacro(usize, usize),
+    // FX knob of a deck
+    DeckFx(usize),
 
     // Deck load buttons
     DeckLoad(usize),
@@ -299,12 +298,9 @@ impl HighlightTarget {
                 let side = if *d == 0 { "LEFT" } else { "RIGHT" };
                 format!("Press the {} deck BROWSE select button", side)
             }
-            HighlightTarget::FxEncoder => "Turn the FX SCROLL encoder (or skip)".to_string(),
-            HighlightTarget::FxSelect => {
-                "Press the FX encoder to SELECT (or skip)".to_string()
-            }
-            HighlightTarget::DeckFxMacro(d, m) => {
-                format!("Turn FX MACRO {} knob on deck {}", m + 1, d + 1)
+            HighlightTarget::FxLength => "Turn an encoder for the FX BEAT LENGTH (or skip)".to_string(),
+            HighlightTarget::DeckFx(d) => {
+                format!("Turn the FX knob of deck {}", d + 1)
             }
             HighlightTarget::DeckLoad(d) => {
                 format!("Press the LOAD button for deck {}", d + 1)
@@ -370,11 +366,8 @@ pub fn highlight_for_mapping(
         }
         ("browser.scroll", _, _) => Some(HighlightTarget::BrowserEncoder),
         ("browser.select", _, _) => Some(HighlightTarget::BrowserSelect),
-        ("global.fx_scroll", _, _) => Some(HighlightTarget::FxEncoder),
-        ("global.fx_select", _, _) => Some(HighlightTarget::FxSelect),
-        ("deck.fx_macro", Some("macro"), Some(m)) => {
-            Some(HighlightTarget::DeckFxMacro(d, m))
-        }
+        ("global.fx_length", _, _) => Some(HighlightTarget::FxLength),
+        ("deck.fx_macro", _, _) => Some(HighlightTarget::DeckFx(d)),
         ("deck.load_selected", _, _) => Some(HighlightTarget::DeckLoad(d)),
         ("global.suggestion_slot", Some("slot"), Some(s)) => Some(HighlightTarget::SuggestionSlot(s)),
         ("global.settings_toggle", _, _) => Some(HighlightTarget::SettingsButton),

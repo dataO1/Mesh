@@ -41,11 +41,9 @@ Most DJ software treats stems as an afterthought — mute or solo, maybe a basic
 
 <!-- TODO: GIF — muting/unmuting individual stems during a live mix, showing the waveform change -->
 
-**Per-stem effect chains** — Route each stem through its own multiband effect chain with up to 8 frequency bands and 8 effects per band. Reverb on vocals, compression on drums, filter sweeps on bass — simultaneously. 4 macro knobs per deck map parameters across stems for one-knob control of complex transformations. Rekordbox, Serato, and Traktor offer basic stem filtering; mesh gives you full effect routing.
+**Effect chains on one knob** — Each FX knob controls a whole chain: several effects, on the stems and frequency bands you choose, in time with the beat. A hall on the vocals, drum hits that hang in the air, a phaser on the bass that leaves the sub alone. Build chains in an editor that shows what every effect does to the sound, or as text files with a command line tool that AI agents can use as well.
 
-**CLAP plugin hosting** — Load professional studio plugins ([LSP](https://lsp-plug.in/), [Dragonfly Reverb](https://michaelwillis.github.io/dragonfly-reverb/), [Airwindows](https://www.airwindows.com/)) as stem effects. No other DJ software hosts CLAP plugins.
-
-**Pure Data custom effects** — Write visual audio patches that run as live stem effects with up to 8 mapped parameters. Includes support for [RAVE](https://github.com/acids-ircam/RAVE) neural audio synthesis via the nn~ external.
+**20 native effects without latency** — Echo, four reverbs, convolution, grain shifter, phaser, barber pole, filter tables, multiband compression, build-up generators and more. CLAP plugins and Pure Data patches (with [RAVE](https://github.com/acids-ircam/RAVE) neural audio) are available in builds with their features.
 
 **ML-powered library** — During import, neural networks classify genre (400 Discogs categories), detect vocal presence (96% accuracy), and extract audio fingerprints for similarity search. Beat detection uses the [Beat This!](https://github.com/CPJKU/beat_this) model (ISMIR 2024) — eliminates half-tempo errors common with DnB and fast tempos.
 
@@ -64,9 +62,9 @@ Most DJ software treats stems as an afterthought — mute or solo, maybe a basic
 |---------|:----:|:---------:|:------:|:-------:|:-----:|
 | Stem separation | Built-in (Demucs) | Built-in | Built-in | Built-in (iZotope) | In development |
 | Per-stem effect chains | Yes | No | No | No | No |
-| CLAP plugin hosting | Yes | No | No | No | No |
-| Custom PD effects | Yes | No | No | No | No |
-| Neural audio effects (RAVE) | Yes | No | No | No | No |
+| CLAP plugin hosting | Optional build | No | No | No | No |
+| Custom PD effects | Optional build | No | No | No | No |
+| Neural audio effects (RAVE) | Optional build | No | No | No | No |
 | ML genre/mood tagging | Yes | No | No | No | No |
 | Audio fingerprint suggestions | Yes | No | No | No | No |
 | Perceptual key matching | Yes | No | No | No | No |
@@ -224,17 +222,18 @@ Launch **mesh-player**, browse your collection, and load tracks onto the 4 decks
 
 <br>
 
-- **Multiband effect container** — Split each stem into up to 8 frequency bands with Linkwitz-Riley crossovers. Each band has its own effect chain (up to 8 effects per band)
-- **4 macro knobs per deck** — Map parameters across multiple stems and effects for one-knob control of complex transformations
-- **CLAP plugin hosting** — Load any CLAP audio plugin as a stem effect. Plugin discovery from `~/.clap/` and `/usr/lib/clap/`. Tested with LSP, Dragonfly Reverb, Airwindows, BYOD, ChowTapeModel
-- **Pure Data effects** — Custom PD patches with up to 8 mapped parameters per effect. RAVE neural audio synthesis supported via nn~ external
-- **Built-in effects** — Sweepable DJ filter (HP/LP), delay (with feedback), reverb, gain
-- **Automatic latency compensation** — Delay-line alignment across stems, bands, and effect chains. Dynamic re-compensation when plugins change latency
-- **Deck presets** — Save and recall complete effect configurations across all 4 stems. Reference stem presets by name for reuse
+- **Chains** — Up to 32 effects for any choice of stems, split into up to 8 frequency bands (Linkwitz-Riley)
+- **Two modes** — Global: four chains for everything you hear, one per knob, on master and cue. Per deck: one chain and knob for each deck
+- **Two-sided knobs** — The left and right half move different parameters, each with its own range and curve. Neutral in the middle or at zero
+- **Beat sync** — Lengths from 1/32 to 16 beats with triplets and dotted values, adjustable while playing
+- **Editor with live pictures** — Filter curves, echoes, grains, gain reduction and spectrum of every effect
+- **Chain files and `mesh-fx`** — Readable YAML, and a tool that renders, measures and draws spectrograms
+- **USB export** — Chains, impulse responses, filter tables and knob settings go to the stick
+- **CLAP and Pure Data** — In builds with the features `clap-effects` and `pd-effects`, with latency compensation
 
-See [docs/effects.md](docs/effects.md) for details on creating PD patches, CLAP plugin setup, and preset management.
+See [docs/effects.md](docs/effects.md) for everything about chains, and [docs/fx-plugin-dev-guide.md](docs/fx-plugin-dev-guide.md) to write effects.
 
-<!-- TODO: Screenshot — multiband effect editor with CLAP effects loaded on multiple bands, macro knobs visible -->
+<!-- TODO: Screenshot — effect editor with a split chain and its knob mappings -->
 
 </details>
 
@@ -287,7 +286,8 @@ Detailed guides for each area of mesh:
 |-------|--------|
 | **[Collection & Import](docs/collection.md)** | Folder structure, import workflows, USB export/sync, database, set recordings |
 | **[MIDI Controllers](docs/midi-controllers.md)** | Learn wizard, deck layers, LED feedback, shift modes, compact 4-deck mapping |
-| **[Effects System](docs/effects.md)** | Multiband container, CLAP plugins, Pure Data patches, RAVE neural effects, presets |
+| **[Effects](docs/effects.md)** | Modes, chain editor, chain files, `mesh-fx` tool, effect list, CLAP and Pure Data builds |
+| **[FX Developer Guide](docs/fx-plugin-dev-guide.md)** | How to write a native effect, DSP notes and sources |
 | **[Smart Suggestions](docs/smart-suggestions.md)** | Suggestion slots, scoring, key matching, transition types, reason tags |
 | **[Intensity Scoring Research](docs/intensity-scoring-research.md)** | How intensity scoring works, model evolution, verification methodology |
 | **[Configuration](docs/configuration.md)** | All settings (player & cue), themes, audio device setup, CLI arguments |
@@ -352,8 +352,7 @@ mesh-collection/
 ├── import/          # Drop files here for import
 ├── tracks/          # Stem library (8-channel FLAC)
 ├── playlists/       # Playlist folders
-├── presets/         # Effect presets (stems/ and decks/)
-├── effects/         # Pure Data effect patches
+├── fx/              # Effect chains, impulse responses, filter tables
 ├── config.yaml      # Application settings
 └── theme.yaml       # Color theme
 ```

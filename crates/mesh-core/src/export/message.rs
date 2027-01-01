@@ -130,7 +130,7 @@ impl ExportProgress {
             Self::UpdatingDatabase { completed, total } => {
                 format!("Updating database: {}/{}", completed, total)
             }
-            Self::PresetsCopied => "Presets copied".to_string(),
+            Self::PresetsCopied => "Effects and settings copied".to_string(),
         }
     }
 

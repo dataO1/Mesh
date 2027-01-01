@@ -31,6 +31,8 @@ let
       # Assets: fonts (.ttf) and images (.png) for compile-time include_bytes!()
       pkgs.lib.hasSuffix ".ttf" baseName ||
       pkgs.lib.hasSuffix ".png" baseName ||
+      # FX chains that come with Mesh (include_str! in mesh-core/src/fx/library.rs)
+      pkgs.lib.hasSuffix ".yaml" baseName ||
       # models/muq-mulan-aggression-axis.json — the binary-embedded V18.X
       # intensity axis (include_bytes! in mesh-core/src/intensity_axis.rs).
       # Without .json here, mesh-core fails to compile in the sandbox.

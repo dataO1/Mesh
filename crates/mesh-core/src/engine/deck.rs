@@ -1,17 +1,15 @@
-//! Deck - Individual track player with stems and multiband effects
+//! Deck - Individual track player with stems and per-stem mute and solo
 
 use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use crate::audio_file::{BeatGrid, LoadedTrack, StemBuffers};
 use basedrop::Shared;
-use crate::effect::{Effect, MultibandHost};
 use crate::types::{
     DeckId, PlayState, Stem, StereoBuffer, TransportPosition,
     NUM_STEMS, SAMPLE_RATE,
 };
 
-use super::fx_chain::FxChain;
 use super::head_filler::{FilledHead, HeadFiller, Moment};
 use super::playback::{rise, Playback, Speed};
 use super::timeline::{LinkedSource, Timeline};
@@ -342,14 +340,8 @@ impl LoopState {
     }
 }
 
-/// Per-stem state including mute/solo and multiband effect container
-///
-/// Each stem has a MultibandHost that is always present (defaults to single-band
-/// passthrough mode). Effects are added INTO the bands of the multiband container,
-/// not alongside it.
+/// Mute and solo of a stem
 pub struct StemState {
-    /// Effects of this stem. They play out when the input stops.
-    fx: FxChain,
     /// Whether this stem is muted (the *intent* — changes instantly on toggle)
     pub muted: bool,
     /// Whether this stem is soloed
@@ -373,25 +365,13 @@ impl StemState {
     /// Create a new stem state with default buffer size
     pub fn new() -> Self {
         Self {
-            // Use MAX_BUFFER_SIZE for consistency with deck stem buffers
-            fx: FxChain::new(super::MAX_BUFFER_SIZE),
             muted: false,
             soloed: false,
             fade_gain: 1.0, // Start fully audible
         }
     }
 
-    /// The effect container of this stem. Defaults to one band without effects.
-    pub fn multiband(&self) -> &MultibandHost {
-        self.fx.host()
-    }
-
-    /// Whether the effects still sound without input
-    pub fn is_ringing(&self) -> bool {
-        self.fx.is_ringing()
-    }
-
-    /// Fade to `target` (mute/solo) and run the effects.
+    /// Fade to `target` (mute/solo).
     ///
     /// `playing` is false when the deck puts out nothing at all.
     pub(crate) fn process(&mut self, buffer: &mut StereoBuffer, target: f32, playing: bool) {
@@ -399,8 +379,7 @@ impl StemState {
             // Nothing to fade, be ready for the next start
             self.fade_gain = target;
         }
-        let has_input = playing && (self.fade_gain > 0.0 || target > 0.0);
-        if playing && !has_input {
+        if playing && self.fade_gain <= 0.0 && target <= 0.0 {
             buffer.fill_silence();
         } else if self.fade_gain != target {
             let step = if target > self.fade_gain { STEM_FADE_STEP } else { -STEM_FADE_STEP };
@@ -411,7 +390,6 @@ impl StemState {
             }
             self.fade_gain = gain;
         }
-        self.fx.process(buffer, has_input);
     }
 }
 
@@ -1557,42 +1535,6 @@ impl Deck {
         state.soloed = soloed;
     }
 
-    /// Get a reference to a stem's multiband container by index
-    pub fn stem_multiband(&self, index: usize) -> Option<&MultibandHost> {
-        self.stems.get(index).map(|s| s.fx.host())
-    }
-
-    /// Get a mutable reference to a stem's multiband container by index
-    pub fn stem_multiband_mut(&mut self, index: usize) -> Option<&mut MultibandHost> {
-        self.stems.get_mut(index).map(|s| s.fx.host_mut())
-    }
-
-    /// Reset a stem's multiband host to default state (single band, no effects)
-    ///
-    /// Used when disabling audio preview in mesh-cue to return the stem to a clean
-    /// processing state with no effects applied.
-    pub fn reset_multiband(&mut self, stem: Stem) {
-        self.swap_multiband(stem, Box::new(MultibandHost::new(MAX_BUFFER_SIZE)));
-    }
-
-    /// Replace a stem's effects with a fully built chain.
-    ///
-    /// This is the receiving end of the PresetLoader's background building.
-    /// The old chain plays out and is then freed outside of the audio thread.
-    pub fn swap_multiband(&mut self, stem: Stem, multiband: Box<MultibandHost>) {
-        self.stems[stem as usize].fx.swap(multiband);
-    }
-
-    /// Take an effect chain that has played out and can be freed
-    pub fn take_finished_chain(&mut self) -> Option<Box<MultibandHost>> {
-        self.stems.iter_mut().find_map(|s| s.fx.take_finished())
-    }
-
-    /// Whether effects still sound without input
-    pub fn is_ringing(&self) -> bool {
-        self.stems.iter().any(StemState::is_ringing)
-    }
-
     /// Trigger hot cue (for UI compatibility)
     pub fn trigger_hot_cue(&mut self, slot: usize) {
         self.hot_cue_press(slot);
@@ -1827,13 +1769,17 @@ impl Deck {
         &mut self.stem_buffers
     }
 
-    /// Get the maximum latency across all stem multiband containers
-    pub fn max_stem_latency(&self) -> u32 {
-        self.stems
-            .iter()
-            .map(|s| s.fx.host().latency_samples())
-            .max()
-            .unwrap_or(0)
+    /// Beats since the "1", with fractions. None without a track or grid.
+    pub(crate) fn beat_position(&self) -> Option<f64> {
+        let grid = &self.track.as_ref()?.metadata.beat_grid;
+        let position = self.position as u64;
+        let next = grid.beats.partition_point(|&b| b <= position);
+        let (from, index) = match next.checked_sub(1) {
+            Some(i) => (*grid.beats.get(i)?, i as f64),
+            None => (*grid.beats.first()?, 0.0),
+        };
+        let part = (position as f64 - from as f64) / self.samples_per_beat().max(1.0);
+        Some(index + part - grid.downbeat_index() as f64)
     }
 
     // ────────────────────────────────────────────────────────────────────────────────

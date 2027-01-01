@@ -54,6 +54,13 @@ These options appear only when Mesh is running on a NixOS-based embedded device.
 | Automatic Beat Sync (Phase Sync) | Toggle automatic phase alignment when pressing play. When enabled, tracks snap to the global beat grid so that beats stay locked across decks. |
 | Default Loop Length | Choose the default loop size when activating a loop. Options: 1/8, 1/4, 1/2, 1, 2, 4, 8, 16, 32, 64, 128, 256 beats. |
 
+### Effects
+
+| Setting | Description |
+|---------|-------------|
+| Mode | **Global**: four chains for everything you hear. **Per deck**: one chain for each deck. The default is global. |
+| Chains | The chain of each knob or deck. See [Effects](effects.md). |
+
 ### Display
 
 | Setting | Description |

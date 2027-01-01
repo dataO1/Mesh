@@ -26,16 +26,12 @@
 
 pub mod browser_canvas;
 pub mod button_styles;
-pub mod deck_preset;
 pub mod energy_arc;
 pub mod font;
 pub mod graph_view;
 pub mod keyboard;
-pub mod knob;
-pub mod multiband;
 pub mod playlist_browser;
 pub mod slice_editor;
-pub mod stem_preset;
 pub mod subscription;
 pub mod theme;
 pub mod track_table;
@@ -50,12 +46,6 @@ pub use theme::{WaveformConfig, CUE_COLORS, STEM_COLORS, STEM_NAMES, STEM_NAMES_
 pub use button_styles::{
     colored_style, colored_toggle_style, press_release_style, toggle_style,
     ACTIVE_BG, DEFAULT_BG,
-};
-
-// Shader-based knob widget with modulation indicators
-pub use knob::{
-    Knob, KnobEvent, ModulationRange,
-    colors as knob_colors, DEFAULT_SENSITIVITY,
 };
 
 // Peak generation utilities
@@ -122,25 +112,6 @@ pub use waveform::{PeakBuffer, waveform_shader_overview, waveform_shader_zoomed}
 
 // Subscription helpers for message-driven architecture
 pub use subscription::{event_subscription, mpsc_subscription, mpsc_subscription_owned};
-
-// Multiband effect editor widget
-pub use multiband::{
-    multiband_editor, multiband_editor_content, preset_browser_overlay, save_dialog_overlay,
-    BandUiState, EffectUiState, MultibandEditorMessage, MultibandEditorState,
-    FREQ_MAX, FREQ_MIN, NUM_MACROS,
-};
-
-// Stem preset selector widget (legacy, kept for compatibility)
-pub use stem_preset::{
-    stem_preset_view, StemPresetMessage, StemPresetState,
-    NUM_MACROS as STEM_PRESET_NUM_MACROS, DEFAULT_MACRO_NAMES,
-};
-
-// Deck preset selector widget (replaces per-stem presets with deck-level)
-pub use deck_preset::{
-    deck_preset_view, DeckPresetMessage, DeckPresetState, MacroParamMapping,
-    MacroTargetType, NUM_MACROS as DECK_PRESET_NUM_MACROS,
-};
 
 // On-screen keyboard widget for embedded touchscreen and MIDI encoder
 pub use keyboard::{

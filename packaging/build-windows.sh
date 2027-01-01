@@ -31,6 +31,8 @@ echo "==> mesh-cue"
 # load-dynamic: Microsoft's ONNX Runtime can't be linked with MinGW, so it is
 # loaded when the program runs
 cargo build --release --target $TARGET -p mesh-cue --no-default-features --features "load-dynamic,$CONSOLE"
+echo "==> mesh-fx"
+cargo build --release --target $TARGET -p mesh-core --bin mesh-fx --no-default-features
 
 echo "==> Packages"
 OUT=/dist/windows
@@ -38,6 +40,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/mesh-player" "$OUT/mesh-cue"
 cp "$CARGO_TARGET_DIR/$TARGET/release/mesh-player.exe" "$OUT/mesh-player/"
 cp "$CARGO_TARGET_DIR/$TARGET/release/mesh-cue.exe" "$OUT/mesh-cue/"
+cp "$CARGO_TARGET_DIR/$TARGET/release/mesh-fx.exe" "$OUT/mesh-cue/"
 for dll in libstdc++-6.dll libgcc_s_seh-1.dll libwinpthread-1.dll; do
   cp "$($CROSS-gcc --print-file-name $dll)" "$OUT/mesh-player/"
   cp "$($CROSS-gcc --print-file-name $dll)" "$OUT/mesh-cue/"

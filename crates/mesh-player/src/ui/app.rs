@@ -18,18 +18,17 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use mesh_core::db::DatabaseService;
 use iced::widget::{button, center, column, container, mouse_area, opaque, row, slider, stack, text, Space};
 use iced::{Center as CenterAlign, Color, Element, Fill, Length, Subscription, Task, Theme};
-use iced::{event, mouse, Event};
 use iced::time;
 
 use crate::audio::CommandSender;
 use crate::config::{self, PlayerConfig};
 use crate::domain::MeshDomain;
-use crate::plugin_gui::PluginGuiManager;
 
 use mesh_midi::{ControllerManager, MidiMessage as MidiMsg, MidiEvent, MidiInputEvent, DeckAction as MidiDeckAction, MixerAction as MidiMixerAction, BrowserAction as MidiBrowserAction};
 use mesh_core::engine::{DeckAtomics, LevelAtomics, LinkedStemAtomics, SlicerAtomics};
+use mesh_core::fx::{show_beats, FxControl, FxReady, FxResults, KNOBS};
 use mesh_core::types::NUM_DECKS;
-use mesh_widgets::{event_subscription, mpsc_subscription, multiband_editor, MultibandEditorState, SliceEditorState, sz};
+use mesh_widgets::{event_subscription, mpsc_subscription, SliceEditorState, sz};
 use mesh_widgets::keyboard::{KeyboardState, KeyboardEvent, keyboard_view, keyboard_handle};
 
 use super::collection_browser::{CollectionBrowserState, CollectionBrowserMessage};
@@ -41,7 +40,7 @@ use super::settings::SettingsState;
 
 // Re-export extracted modules for use by other UI modules
 pub use super::message::{Message, RecordingMessage, SettingsMessage};
-pub use super::state::{AppMode, LinkedStemLoadedMsg, PresetLoadedMsg, StemLinkState, TrackLoadedMsg};
+pub use super::state::{AppMode, LinkedStemLoadedMsg, StemLinkState, TrackLoadedMsg};
 
 /// UI-side state for an active set recording
 pub struct RecordingState {
@@ -138,18 +137,12 @@ pub struct MeshApp {
     pub(crate) stem_link_state: StemLinkState,
     /// Slice editor state (shared presets and per-stem patterns)
     pub(crate) slice_editor: SliceEditorState,
-    /// Multiband editor modal state
-    pub(crate) multiband_editor: MultibandEditorState,
-    /// Plugin GUI manager for CLAP plugin windows and parameter learning
-    pub(crate) plugin_gui_manager: PluginGuiManager,
-    /// Currently selected global FX preset name (applied to all decks)
-    pub(crate) global_fx_preset: Option<String>,
-    /// Whether the global FX preset picker is open
-    pub(crate) global_fx_picker_open: bool,
-    /// Available deck presets for the global FX dropdown
-    pub(crate) available_deck_presets: Vec<String>,
-    /// Currently hovered preset index for MIDI scroll highlighting
-    pub(crate) global_fx_hover_index: Option<usize>,
+    /// Effect chains and their knobs
+    pub(crate) fx: FxControl,
+    /// Chains that were built
+    pub(crate) fx_results: Arc<std::sync::Mutex<FxResults>>,
+    /// The stick with the chains in use was pulled out
+    pub(crate) fx_stick_removed: bool,
     /// Per-side browse mode active state (0=left, 1=right), synced from mapping engine
     pub(crate) browse_mode_active: [bool; 2],
     /// Whether browser overlay is visible (performance mode only)
@@ -291,6 +284,9 @@ impl MeshApp {
             buffer_pool,
         );
 
+        // Effect chains of the collection
+        let (mut fx, fx_results) = FxControl::new(&config.collection_path);
+
         // Initialize audio engine with config (sends initial settings)
         domain.initialize_engine(
             config.audio.global_bpm,
@@ -332,6 +328,13 @@ impl MeshApp {
         ];
         for dv in &mut deck_views {
             dv.sync_loop_length_index(default_loop_idx as u8);
+        }
+
+        for command in fx.reload() {
+            domain.send_command(mesh_core::engine::EngineCommand::Fx(command));
+        }
+        for (i, view) in deck_views.iter_mut().enumerate().take(KNOBS) {
+            view.set_fx(fx.knob(i).clone());
         }
 
         let history = crate::history::HistoryManager::new(
@@ -393,12 +396,9 @@ impl MeshApp {
             midi_learn: MidiLearnState::new(),
             app_mode: if mapping_mode { AppMode::Mapping } else { AppMode::Performance },
             stem_link_state: StemLinkState::Idle,
-            multiband_editor: MultibandEditorState::new(),
-            plugin_gui_manager: PluginGuiManager::new(),
-            global_fx_preset: None,
-            global_fx_picker_open: false,
-            available_deck_presets: Vec::new(),
-            global_fx_hover_index: None,
+            fx,
+            fx_results: Arc::new(std::sync::Mutex::new(fx_results)),
+            fx_stick_removed: false,
             browse_mode_active: [false; 2],
             browser_visible: false,
             browser_hide_countdown: 0,
@@ -598,30 +598,7 @@ impl MeshApp {
 
             Message::Usb(usb_msg) => super::handlers::browser::handle_usb(self, usb_msg),
 
-            Message::PresetLoaded(msg) => super::handlers::deck_controls::handle_preset_loaded(self, msg),
-
-            Message::Multiband(multiband_msg) => {
-                super::handlers::multiband::handle(self, multiband_msg)
-            }
-
-            Message::PluginGuiTick => {
-                // Poll GUI handles for parameter changes when in learning mode
-                super::handlers::multiband::handle_plugin_gui_tick(self)
-            }
-
-            Message::SelectGlobalFxPreset(preset_name) => {
-                super::handlers::deck_controls::handle_global_fx_preset_selection(self, preset_name)
-            }
-
-            Message::ToggleGlobalFxPicker => {
-                super::handlers::deck_controls::handle_toggle_global_fx_picker(self);
-                Task::none()
-            }
-
-            Message::ScrollGlobalFx(delta) => {
-                super::handlers::deck_controls::handle_global_fx_scroll(self, delta);
-                Task::none()
-            }
+            Message::FxReady(ready) => super::handlers::fx::handle_ready(self, ready),
 
             Message::SuggestionsReady(query, result) => {
                 super::handlers::browser::handle_suggestions_ready(self, query, result)
@@ -1105,9 +1082,7 @@ impl MeshApp {
                         None
                     }
                     MidiDeckAction::SetEffectParam { .. } => None, // TODO: Not implemented yet
-                    MidiDeckAction::SetFxMacro { macro_index, value } => {
-                        Some(DeckMessage::DeckPreset(mesh_widgets::DeckPresetMessage::SetMacro { index: macro_index, value }))
-                    }
+                    MidiDeckAction::SetFx(value) => Some(DeckMessage::SetFx(value)),
                     MidiDeckAction::ToggleSlip => Some(DeckMessage::ToggleSlip),
                     MidiDeckAction::ToggleKeyMatch => Some(DeckMessage::ToggleKeyMatch),
                     MidiDeckAction::LoadSelected => {
@@ -1219,20 +1194,7 @@ impl MeshApp {
                     MidiGlobalAction::AdjustBpm(_delta) => {
                         // Relative BPM adjustment — not needed yet
                     }
-                    MidiGlobalAction::FxScroll(delta) => {
-                        return self.update(Message::ScrollGlobalFx(delta));
-                    }
-                    MidiGlobalAction::FxSelect => {
-                        // Select the currently hovered preset
-                        // Hover index: 0 = "No FX", 1..=N = preset at index (i-1)
-                        let preset_name = self
-                            .global_fx_hover_index
-                            .and_then(|i| {
-                                if i == 0 { None }
-                                else { self.available_deck_presets.get(i - 1).cloned() }
-                            });
-                        return self.update(Message::SelectGlobalFxPreset(preset_name));
-                    }
+                    MidiGlobalAction::FxLength(steps) => super::handlers::fx::step_beats(self, steps),
                     MidiGlobalAction::SetSuggestionSlot { slot, value } => {
                         return self.update(Message::CollectionBrowser(
                             CollectionBrowserMessage::SetSuggestionSlot(slot, value),
@@ -1601,37 +1563,6 @@ impl MeshApp {
         let usb_sub = mpsc_subscription(self.domain.usb_message_receiver())
             .map(Message::Usb);
 
-        // Global mouse event subscription for knob drag capture
-        // Only active when a knob is being dragged (to avoid overhead otherwise)
-        let mouse_capture_sub = if self.multiband_editor.is_any_knob_dragging() {
-            event::listen_with(|event, _status, _id| {
-                match event {
-                    Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                        Some(Message::Multiband(
-                            mesh_widgets::MultibandEditorMessage::GlobalMouseMoved(position)
-                        ))
-                    }
-                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                        Some(Message::Multiband(
-                            mesh_widgets::MultibandEditorMessage::GlobalMouseReleased
-                        ))
-                    }
-                    _ => None,
-                }
-            })
-        } else {
-            Subscription::none()
-        };
-
-        // Plugin GUI polling subscription for parameter learning
-        // Only active when in learning mode (to avoid overhead otherwise)
-        let plugin_gui_sub = if self.multiband_editor.is_learning() {
-            // Poll at 30fps for responsive learning detection
-            time::every(std::time::Duration::from_millis(33)).map(|_| Message::PluginGuiTick)
-        } else {
-            Subscription::none()
-        };
-
         // LED feedback subscription — 30Hz timer, only when controller is connected
         let led_sub = if self.controller.is_some() {
             time::every(std::time::Duration::from_millis(33)).map(|_| Message::UpdateLeds)
@@ -1669,20 +1600,14 @@ impl MeshApp {
             // Background track load results (delivered as messages, no polling needed)
             mpsc_subscription(self.domain.track_loader_result_receiver())
                 .map(|result| Message::TrackLoaded(TrackLoadedMsg(Arc::new(result)))),
-            // Background preset load results (MultibandHost built on loader thread)
-            mpsc_subscription(self.domain.preset_loader_result_receiver())
-                .map(|result| Message::PresetLoaded(PresetLoadedMsg(
-                    Arc::new(std::sync::Mutex::new(Some(result)))
-                ))),
+            // FX chains built on the loader thread
+            event_subscription(self.fx_results.clone())
+                .map(|result| Message::FxReady(FxReady::new(result))),
             // Background linked stem load results (from engine's loader)
             linked_stem_sub,
             play_state_sub,
             // USB device events (connect, disconnect, mount complete)
             usb_sub,
-            // Global mouse capture for smooth knob dragging
-            mouse_capture_sub,
-            // Plugin GUI parameter learning polling
-            plugin_gui_sub,
             // OTA update journal polling (2s interval, only during install)
             journal_poll_sub,
             // LED feedback evaluation (30Hz timer, only when controller connected)
@@ -1867,32 +1792,6 @@ impl MeshApp {
             with_drawer
         };
 
-        // Overlay FX dropdown list when open (above content, below modals)
-        let with_fx_dropdown: Element<'a, Message> = if self.global_fx_picker_open {
-            // Transparent backdrop to close dropdown on click-away
-            let backdrop = mouse_area(
-                container(Space::new())
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            )
-            .on_press(Message::ToggleGlobalFxPicker);
-
-            // The dropdown list, positioned near the top
-            // Use a column with a spacer to push the list below the header
-            let dropdown_list = column![
-                Space::new().height(50),
-                container(self.view_global_fx_list())
-                    .width(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Center),
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill);
-
-            stack![with_browser, backdrop, dropdown_list].into()
-        } else {
-            with_browser
-        };
-
         // Overlay settings modal if open
         let with_modal: Element<'a, Message> = if self.settings.is_open {
             let backdrop = mouse_area(
@@ -1910,17 +1809,9 @@ impl MeshApp {
                 .width(Length::Fill)
                 .height(Length::Fill);
 
-            stack![with_fx_dropdown, backdrop, modal].into()
-        } else if self.multiband_editor.is_open {
-            // Overlay multiband editor modal
-            if let Some(editor_view) = multiband_editor(&self.multiband_editor) {
-                let multiband_modal = editor_view.map(Message::Multiband);
-                stack![with_fx_dropdown, multiband_modal].into()
-            } else {
-                with_fx_dropdown
-            }
+            stack![with_browser, backdrop, modal].into()
         } else {
-            with_fx_dropdown
+            with_browser
         };
 
         // On-screen keyboard overlay (topmost — can appear above settings for WiFi password)
@@ -1959,8 +1850,7 @@ impl MeshApp {
         let global_bpm = self.domain.global_bpm();
         let bpm_label = text(format!("{} BPM", global_bpm as i32)).size(sz(16.0));
 
-        // Global FX preset selector
-        let fx_element = self.view_global_fx_dropdown();
+        let fx_element = self.view_fx_knobs();
 
         // Master output peak meter — replaces the old green/red dot + "Audio Connected" text.
         // Grays out automatically when audio is disconnected (active=false).
@@ -2012,7 +1902,7 @@ impl MeshApp {
             .size(sz(11.0))
             .color(Color::from_rgb(0.5, 0.5, 0.5));
 
-        // Center group: FX selector + BPM (+ slider in mapping mode)
+        // Center group: FX knobs + BPM (+ slider in mapping mode)
         let center_group: Element<'_, Message> = if self.app_mode == AppMode::Mapping {
             let bpm_slider = slider(30.0..=200.0, global_bpm, Message::SetGlobalBpm)
                 .step(1.0)
@@ -2093,89 +1983,40 @@ impl MeshApp {
             .into()
     }
 
-    /// View for the global FX preset button in the header (list is overlaid separately)
-    fn view_global_fx_dropdown(&self) -> Element<'_, Message> {
-        // When open and hovering via MIDI, show the hovered preset name
-        // Hover index: 0 = "No FX", 1..=N = preset at index (i-1)
-        let label = if self.global_fx_picker_open {
-            if let Some(idx) = self.global_fx_hover_index {
-                if idx == 0 {
-                    "No FX"
-                } else {
-                    self.available_deck_presets
-                        .get(idx - 1)
-                        .map(|s| s.as_str())
-                        .unwrap_or("No FX")
-                }
-            } else {
-                self.global_fx_preset.as_deref().unwrap_or("No FX")
-            }
-        } else {
-            self.global_fx_preset.as_deref().unwrap_or("No FX")
+    /// The FX knobs: chain, beat length and position. The knob moved last,
+    /// whose beat length can be changed, has a brighter frame.
+    fn view_fx_knobs(&self) -> Element<'_, Message> {
+        let knob = |i: usize| -> Element<'_, Message> {
+            let state = self.fx.knob(i);
+            let active = i == self.fx.last_knob() && state.chain.is_some();
+            let colour = match (&state.problem, active) {
+                (Some(_), _) => Color::from_rgb(0.9, 0.4, 0.3),
+                (None, true) => Color::WHITE,
+                (None, false) => Color::from_rgb(0.65, 0.65, 0.65),
+            };
+            let beats = if state.chain.is_some() { show_beats(state.beats) } else { String::new() };
+            let labels = row![
+                text(state.label()).size(sz(10.0)).color(colour).wrapping(text::Wrapping::None).width(Fill),
+                text(beats).size(sz(10.0)).color(colour),
+            ]
+            .spacing(4);
+            let position = iced::widget::progress_bar(0.0..=1.0, state.value).girth(3.0);
+            container(column![labels, position].spacing(3))
+                .clip(true)
+                .padding([3, 6])
+                .width(Length::Fixed(112.0))
+                .style(move |_| container::Style {
+                    background: Some(Color::from_rgb(0.12, 0.12, 0.14).into()),
+                    border: iced::Border {
+                        color: if active { Color::from_rgb(0.5, 0.5, 0.65) } else { Color::from_rgb(0.22, 0.22, 0.25) },
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .into()
         };
-
-        let arrow = if self.global_fx_picker_open { "▴" } else { "▾" };
-
-        button(
-            row![text(label).size(sz(11.0)), Space::new().width(Fill), text(arrow).size(sz(11.0))]
-                .spacing(4)
-                .align_y(CenterAlign),
-        )
-        .on_press(Message::ToggleGlobalFxPicker)
-        .padding([4, 8])
-        .width(Length::Fixed(140.0))
-        .into()
-    }
-
-    /// Render the FX preset dropdown list (called from apply_overlays when open)
-    fn view_global_fx_list(&self) -> Element<'_, Message> {
-        use iced::widget::scrollable;
-
-        let mut items: Vec<Element<'_, Message>> = Vec::new();
-
-        // "No FX" option (hover index 0)
-        let no_fx_selected = self.global_fx_preset.is_none();
-        let no_fx_hovered = self.global_fx_hover_index == Some(0);
-        items.push(
-            button(text("(No FX)").size(sz(10.0)))
-                .on_press(Message::SelectGlobalFxPreset(None))
-                .padding([3, 8])
-                .width(Fill)
-                .style(if no_fx_selected || no_fx_hovered { button::primary } else { button::secondary })
-                .into(),
-        );
-
-        // Available presets (hover index 1..=N maps to preset index i-1)
-        for (i, preset_name) in self.available_deck_presets.iter().enumerate() {
-            let is_selected = self.global_fx_preset.as_ref() == Some(preset_name);
-            let is_hovered = self.global_fx_hover_index == Some(i + 1);
-            let name = preset_name.clone();
-            items.push(
-                button(text(preset_name).size(sz(10.0)))
-                    .on_press(Message::SelectGlobalFxPreset(Some(name)))
-                    .padding([3, 8])
-                    .width(Fill)
-                    .style(if is_selected || is_hovered { button::primary } else { button::secondary })
-                    .into(),
-            );
-        }
-
-        let list = scrollable(column(items).spacing(1).width(Fill))
-            .height(Length::Fixed(200.0));
-
-        container(list)
-            .width(Length::Fixed(160.0))
-            .style(|_theme| container::Style {
-                background: Some(Color::from_rgba(0.12, 0.12, 0.16, 0.98).into()),
-                border: iced::Border {
-                    color: Color::from_rgb(0.3, 0.3, 0.5),
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..Default::default()
-            })
-            .padding(4)
-            .into()
+        iced::widget::Row::with_children((0..KNOBS).map(knob)).spacing(4).into()
     }
 
     /// Get the theme

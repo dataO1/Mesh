@@ -21,6 +21,7 @@ impl MeshCueApp {
     /// Called at 60fps to sync UI with audio engine state via atomics.
     /// This is the "render loop" for UI state that depends on playback.
     pub fn handle_tick(&mut self) -> Task<Message> {
+        self.tick_fx_editor();
         // Update UI from audio engine state (atomics)
         if let Some(ref mut state) = self.collection.loaded_track {
             if state.duration_samples > 0 {

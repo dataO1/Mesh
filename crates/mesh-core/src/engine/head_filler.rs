@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use super::callback_report::SlowCallback;
 use super::stretch_head::StretchHead;
 use super::timeline::Timeline;
-use crate::effect::MultibandHost;
+use crate::fx::Rack;
 use crate::types::PlayState;
 
 /// Buffers of time kept for handing the head back
@@ -70,7 +70,7 @@ pub struct FilledHead {
 enum Task {
     Fill(FillRequest),
     /// Free an effect chain outside of the audio thread
-    Discard(#[allow(dead_code)] Box<MultibandHost>),
+    Discard(#[allow(dead_code)] Box<Rack>),
     /// Tell the UI. Waking it is not for the audio thread.
     PlayState(PlayStateChange),
     /// Log it
@@ -176,7 +176,7 @@ impl HeadFiller {
     }
 
     /// Free an effect chain on the background thread
-    pub fn discard(&mut self, chain: Box<MultibandHost>) {
+    pub fn discard(&mut self, chain: Box<Rack>) {
         if let Some(worker) = &mut self.worker {
             let _ = worker.tasks.push(Task::Discard(chain));
             worker.thread.unpark();

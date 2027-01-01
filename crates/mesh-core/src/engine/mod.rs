@@ -72,7 +72,7 @@ mod audio_pool;
 mod callback_report;
 mod deck;
 mod engine;
-mod fx_chain;
+
 pub mod gc;
 mod head_filler;
 mod latency;
@@ -85,6 +85,7 @@ mod playback;
 pub mod scratch;
 mod slicer;
 mod stretch_head;
+mod svf;
 mod timeline;
 
 pub use command::*;
@@ -97,5 +98,6 @@ pub use master_clipper::*;
 pub use master_limiter::*;
 pub use channel_strip::ChannelStrip;
 pub use mixer::*;
+pub(crate) use mixer::GlobalFx;
 pub use scratch::{InterpolationMethod, ScratchState};
 pub use slicer::*;

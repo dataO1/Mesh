@@ -162,7 +162,7 @@ impl PdEffect {
 
     /// Send all current parameter values to the patch
     fn send_all_params(&self) -> PdResult<()> {
-        let instance = self.instance.lock().map_err(|_| {
+        let instance = self.instance.try_lock().map_err(|_| {
             PdError::SendFailed {
                 msg_type: "params".to_string(),
                 receiver: "all".to_string(),
@@ -192,7 +192,7 @@ impl PdEffect {
             return Ok(()); // Not open yet, will send on open
         }
 
-        let instance = self.instance.lock().map_err(|_| {
+        let instance = self.instance.try_lock().map_err(|_| {
             PdError::SendFailed {
                 msg_type: "float".to_string(),
                 receiver: format!("param{}", index),
@@ -210,7 +210,7 @@ impl PdEffect {
             return Ok(()); // Not open yet, will send on open
         }
 
-        let instance = self.instance.lock().map_err(|_| {
+        let instance = self.instance.try_lock().map_err(|_| {
             PdError::SendFailed {
                 msg_type: "float".to_string(),
                 receiver: "bypass".to_string(),
@@ -264,7 +264,7 @@ impl Effect for PdEffect {
         self.input_buffer[..interleaved_size].copy_from_slice(&input_slice[..interleaved_size]);
 
         // Process through libpd
-        let instance = match self.instance.lock() {
+        let instance = match self.instance.try_lock() {
             Ok(inst) => inst,
             Err(_) => {
                 log::warn!("Failed to lock PD instance during processing");

@@ -152,11 +152,11 @@ impl Export<'_> {
         }
     }
 
-    /// Presets and settings. A stick also works without them.
+    /// Effect chains and settings. A stick also works without them.
     fn copy_settings(&mut self, root: &Path) {
         let local = self.request.local_db.collection_root().to_path_buf();
-        for name in ["presets/stems", "presets/decks", "slicer-presets.yaml"] {
-            if let Err(e) = copy_if_changed(&local.join(name), &root.join(name)) {
+        for name in [crate::fx::library::FOLDER, "slicer-presets.yaml"] {
+            if let Err(e) = mirror(&local.join(name), &root.join(name)) {
                 self.failed.push((name.to_string(), e.to_string()));
             }
         }
@@ -320,14 +320,26 @@ fn remove_unfinished_files(root: &Path) {
     }
 }
 
-/// Copy a file or folder of small files, if there is one. Files that are
-/// already the same are not written again.
-fn copy_if_changed(source: &Path, destination: &Path) -> Result<(), UsbError> {
+/// Make a file or folder of small files the same as the local one, if there is
+/// one. What is already the same is not written again. Files of a folder that
+/// are gone locally are deleted.
+fn mirror(source: &Path, destination: &Path) -> Result<(), UsbError> {
     if source.is_dir() {
         std::fs::create_dir_all(destination)?;
         for entry in std::fs::read_dir(source)? {
             let entry = entry?;
-            copy_if_changed(&entry.path(), &destination.join(entry.file_name()))?;
+            mirror(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+        for entry in std::fs::read_dir(destination)? {
+            let entry = entry?;
+            if source.join(entry.file_name()).exists() {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+            } else {
+                std::fs::remove_file(entry.path())?;
+            }
         }
     } else if source.exists() && std::fs::read(source).ok() != std::fs::read(destination).ok() {
         durable::replace_with_copy(source, destination, &NOT_CANCELLABLE)?;

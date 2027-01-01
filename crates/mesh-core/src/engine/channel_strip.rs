@@ -10,7 +10,7 @@
 //!
 //! All controls glide, so nothing clicks at buffer borders.
 
-use crate::effect::native::svf::SvfFilter;
+use super::svf::SvfFilter;
 use crate::types::{StereoBuffer, StereoSample, SAMPLE_RATE};
 
 /// A control that glides to its target within a few milliseconds.
@@ -348,6 +348,13 @@ impl ChannelStrip {
     /// Set EQ high band (0.0 = off, 0.5 = flat, 1.0 = +6 dB)
     pub fn set_eq_hi(&mut self, value: f32) {
         self.eq_hi = value.clamp(0.0, 1.0);
+    }
+
+    /// Take over the controls of another strip
+    pub(super) fn follow(&mut self, other: &ChannelStrip) {
+        self.trim = other.trim;
+        [self.eq_lo, self.eq_mid, self.eq_hi] = [other.eq_lo, other.eq_mid, other.eq_hi];
+        self.filter = other.filter;
     }
 
     /// Process audio through the channel strip (trim + EQ + DJ filter)

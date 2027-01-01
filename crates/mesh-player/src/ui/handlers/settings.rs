@@ -27,6 +27,10 @@ pub fn handle(app: &mut MeshApp, msg: SettingsMessage) -> Task<Message> {
             app.settings.network = network;
             app.settings.update = update;
             app.settings.recording_active = recording_active;
+            super::fx::ensure_library(app);
+            app.settings.draft_fx = app.fx.settings().clone();
+            let library = app.fx.library();
+            app.settings.fx_chains = library.files().into_iter().map(|f| { let title = library.title(&f); (f, title) }).collect();
             app.settings.is_open = true;
             app.settings.settings_midi_nav = midi_nav;
             app.settings.take_snapshot();
@@ -91,6 +95,16 @@ pub fn handle(app: &mut MeshApp, msg: SettingsMessage) -> Task<Message> {
         }
         UpdateSlicerBufferBars(bars) => {
             app.settings.draft_slicer_buffer_bars = bars;
+            Task::none()
+        }
+        UpdateFxMode(mode) => {
+            app.settings.draft_fx.mode = mode;
+            Task::none()
+        }
+        UpdateFxChain(knob, index) => {
+            let file = index.checked_sub(1).and_then(|i| app.settings.fx_chains.get(i)).map(|(file, _)| file.clone());
+            let mode = app.settings.draft_fx.mode;
+            app.settings.draft_fx.chains_mut(mode)[knob] = file;
             Task::none()
         }
         UpdateAutoGainEnabled(enabled) => {
@@ -390,6 +404,8 @@ pub fn handle(app: &mut MeshApp, msg: SettingsMessage) -> Task<Message> {
             // Send slicer buffer bars to audio engine for all decks and stems
             let buffer_bars = new_config.slicer.validated_buffer_bars();
             app.domain.apply_slicer_buffer_bars_all(buffer_bars);
+
+            super::fx::apply_settings(app);
 
             // Refresh suggestions if active (picks up any config changes)
             let suggest_task = if app.collection_browser.is_suggestions_enabled() {

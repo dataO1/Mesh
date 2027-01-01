@@ -1,0 +1,105 @@
+name: Build Up
+about: 'Right: tension rises until you let go, and everything stops for the drop. Left: the same build sinks into the dark.'
+beats: 1/2
+tails: cut
+parts:
+- stems: [vocals, drums, bass, other]
+  effects:
+  - use: saturator
+    id: heat
+    mix: 0
+    curve: tape
+    drive: 10
+  - use: filter
+    id: lift
+    mode: highpass
+    cutoff: 20
+    resonance: 0.15
+  - use: filter
+    id: sink
+    mode: lowpass
+    cutoff: 20000
+    resonance: 0.25
+  - use: barberpole
+    id: climb
+    mix: 0
+    shift: 0.4
+    delay: 2.5
+    feedback: 0.75
+  - use: echo
+    id: echo
+    mix: 0
+    mode: pingpong
+    time: 1x
+    feedback: 0.5
+    low_cut: 300
+    high_cut: 9000
+  - use: reverb
+    id: space
+    mix: 0
+    mode: hall
+    decay: 3
+    low_cut: 350
+  - use: riser
+    id: noise
+    mix: 0
+    level: -24
+    cutoff: 600
+    resonance: 0.3
+    pulse: 1x
+  - use: shepard
+    id: siren
+    mix: 0
+    level: -27
+    center: 900
+    rate: 8
+knob:
+  left:
+  - set: sink.cutoff
+    from: 14000
+    to: 320
+  - set: heat.mix
+    to: 0.5
+  - set: echo.mix
+    to: 0.3
+    range: [0.3, 1]
+  - set: space.mix
+    to: 0.6
+  - set: space.decay
+    to: 8
+  right:
+  - set: lift.cutoff
+    to: 520
+    curve: 0.1
+  - set: heat.mix
+    to: 0.7
+  - set: climb.mix
+    to: 0.55
+    range: [0.15, 1]
+  - set: climb.feedback
+    from: 0.5
+    to: 0.9
+  - set: echo.mix
+    to: 0.4
+    range: [0.25, 1]
+  - set: echo.feedback
+    from: 0.3
+    to: 0.75
+  - set: space.mix
+    to: 0.6
+  - set: space.decay
+    to: 7
+  - set: noise.mix
+    to: 0.5
+    range: [0.2, 0.6]
+  - set: noise.level
+    from: -36
+    to: -14
+  - set: noise.cutoff
+    to: 9000
+  - set: noise.pulse_depth
+    to: 0.7
+    range: [0.6, 1]
+  - set: siren.mix
+    to: 0.5
+    range: [0.5, 1]

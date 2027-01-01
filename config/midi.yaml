@@ -28,7 +28,7 @@ devices:
     deck_index: null
     params: {}
     behavior: continuous
-    shift_action: null
+    shift_action: global.fx_length
     encoder_mode: relative
     hardware_type: encoder
     mode: browse
@@ -933,7 +933,7 @@ devices:
       - 0
       - 2
     behavior: continuous
-    shift_action: null
+    shift_action: global.fx_length
     encoder_mode: relative
     hardware_type: encoder
   feedback:
@@ -1529,7 +1529,7 @@ devices:
     deck_index: null
     params: {}
     behavior: continuous
-    shift_action: null
+    shift_action: global.fx_length
     encoder_mode: relative
     hardware_type: encoder
     mode: browse
@@ -2422,7 +2422,7 @@ devices:
       - 1
       - 3
     behavior: continuous
-    shift_action: null
+    shift_action: global.fx_length
     encoder_mode: relative
     hardware_type: encoder
   feedback:

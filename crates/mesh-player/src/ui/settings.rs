@@ -14,6 +14,7 @@ use crate::audio::{get_available_stereo_pairs, StereoPair};
 use crate::config::{AppFont, FontSize, LOOP_LENGTH_OPTIONS, KeyScoringModel, SuggestionDimension, SuggestionKeyFilter, SuggestionTransitionReach, SUGGESTION_SLOT_COUNT, WaveformAbstraction, WaveformLayout};
 use iced::widget::{button, column, container, pick_list, row, scrollable, text, toggler, Id, Space};
 use iced::{Alignment, Color, Element, Length};
+use mesh_core::fx::Mode;
 use mesh_widgets::sz;
 use std::sync::LazyLock;
 
@@ -420,6 +421,22 @@ pub fn build_settings_items(state: &SettingsState) -> Vec<SettingsItem> {
             .button_width(ButtonWidth::Fixed(50.0))
             .below_text(lufs_preset_name(state.draft_target_lufs_index).to_string()),
 
+        // ── Effects ──
+        SettingsItem::new("", SettingsBehavior::ButtonGroup {
+            options: [Mode::Global, Mode::Deck].iter().map(|m| m.name().to_string()).collect(),
+            selected: (state.draft_fx.mode == Mode::Deck) as usize,
+            on_select: |idx| SettingsMessage::UpdateFxMode(if idx == 0 { Mode::Global } else { Mode::Deck }),
+        })
+            .section("Effects")
+            .subsection("Mode")
+            .subsection_hint("Global: four chains for all decks, one per FX knob. Per deck: one chain for each deck")
+            .button_width(ButtonWidth::Fixed(85.0)),
+        fx_chain_item(state, 0, |idx| SettingsMessage::UpdateFxChain(0, idx)),
+        fx_chain_item(state, 1, |idx| SettingsMessage::UpdateFxChain(1, idx)),
+        fx_chain_item(state, 2, |idx| SettingsMessage::UpdateFxChain(2, idx)),
+        fx_chain_item(state, 3, |idx| SettingsMessage::UpdateFxChain(3, idx))
+            .below_text("Edit chains in mesh-cue".into()),
+
         // ── Slicer ──
         SettingsItem::new("", SettingsBehavior::ButtonGroup {
             options: BUFFER_SIZES.iter().map(|s| format!("{} bars", s)).collect(),
@@ -462,6 +479,23 @@ pub fn build_settings_items(state: &SettingsState) -> Vec<SettingsItem> {
     items
 }
 
+/// Chain of one FX knob
+fn fx_chain_item(state: &SettingsState, knob: usize, on_select: fn(usize) -> SettingsMessage) -> SettingsItem {
+    let mode = state.draft_fx.mode;
+    let chosen = &state.draft_fx.chains(mode)[knob];
+    let names = match mode {
+        Mode::Global => ["Knob 1", "Knob 2", "Knob 3", "Knob 4"],
+        Mode::Deck => ["Deck 1", "Deck 2", "Deck 3", "Deck 4"],
+    };
+    SettingsItem::new("", SettingsBehavior::ButtonGroup {
+        options: std::iter::once("No FX".to_string()).chain(state.fx_chains.iter().map(|(_, title)| title.clone())).collect(),
+        selected: state.fx_chains.iter().position(|(file, _)| Some(file) == chosen.as_ref()).map_or(0, |i| i + 1),
+        on_select,
+    })
+        .subsection(names[knob])
+        .wrap_buttons()
+}
+
 // ── Settings State ────────────────────────────────────────────────────────────
 
 /// Settings state for the modal
@@ -485,6 +519,10 @@ pub struct SettingsState {
     pub draft_auto_cue: bool,
     /// Draft slicer buffer bars (1, 4, 8, or 16)
     pub draft_slicer_buffer_bars: u32,
+    /// Draft mode and chains of the FX knobs
+    pub draft_fx: mesh_core::fx::Settings,
+    /// Chains to choose from: file and title
+    pub fx_chains: Vec<(String, String)>,
     /// Draft auto-gain enabled
     pub draft_auto_gain_enabled: bool,
     /// Draft target LUFS (index into preset values)
@@ -552,6 +590,8 @@ impl SettingsState {
             draft_phase_sync: config.audio.phase_sync,
             draft_auto_cue: config.audio.auto_cue,
             draft_slicer_buffer_bars: config.slicer.validated_buffer_bars(),
+            draft_fx: Default::default(),
+            fx_chains: Vec::new(),
             draft_auto_gain_enabled: config.audio.loudness.auto_gain_enabled,
             draft_target_lufs_index: lufs_to_index(config.audio.loudness.target_lufs),
             draft_show_local_collection: config.display.show_local_collection,
@@ -592,6 +632,7 @@ impl SettingsState {
             phase_sync: self.draft_phase_sync,
             auto_cue: self.draft_auto_cue,
             slicer_buffer_bars: self.draft_slicer_buffer_bars,
+            fx: self.draft_fx.clone(),
             auto_gain_enabled: self.draft_auto_gain_enabled,
             target_lufs_index: self.draft_target_lufs_index,
             show_local_collection: self.draft_show_local_collection,
@@ -623,6 +664,7 @@ impl SettingsState {
             || self.draft_phase_sync != snap.phase_sync
             || self.draft_auto_cue != snap.auto_cue
             || self.draft_slicer_buffer_bars != snap.slicer_buffer_bars
+            || self.draft_fx != snap.fx
             || self.draft_auto_gain_enabled != snap.auto_gain_enabled
             || self.draft_target_lufs_index != snap.target_lufs_index
             || self.draft_show_local_collection != snap.show_local_collection
@@ -662,6 +704,7 @@ struct SettingsSnapshot {
     phase_sync: bool,
     auto_cue: bool,
     slicer_buffer_bars: u32,
+    fx: mesh_core::fx::Settings,
     auto_gain_enabled: bool,
     target_lufs_index: usize,
     show_local_collection: bool,

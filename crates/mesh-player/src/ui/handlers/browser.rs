@@ -162,6 +162,7 @@ pub fn handle_usb(app: &mut MeshApp, usb_msg: UsbMsg) -> Task<Message> {
             app.history.remove_write_target(&collection_root);
 
             app.collection_browser.remove_usb_device(&device_path);
+            super::fx::stick_removed(app);
             app.status = "USB: Device disconnected".to_string();
             // Rebuild graph without the removed source
             return Task::done(Message::RebuildGraph);
@@ -660,11 +661,13 @@ fn register_usb_history_target(app: &mut MeshApp, device_path: &PathBuf) {
         .iter()
         .find(|(path, _)| path == device_path)
     {
+        let collection = usb_storage.collection_root().clone();
         if let Some(db) = usb_storage.db() {
             app.history.add_write_target(
                 db.clone(),
                 usb_storage.collection_root().clone(),
             );
         }
+        super::fx::use_stick(app, &collection);
     }
 }

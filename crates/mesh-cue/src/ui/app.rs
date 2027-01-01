@@ -9,10 +9,10 @@ use crate::config;
 use crate::domain::MeshCueDomain;
 use crate::keybindings::{self, KeybindingsConfig};
 use iced::widget::{button, checkbox, column, container, mouse_area, opaque, row, stack, text, Space};
-use iced::{Color, Element, Length, Task, Theme};
+use iced::{Element, Length, Task, Theme};
 use super::modals::with_modal_overlay;
 use mesh_core::playlist::NodeId;
-use mesh_widgets::{mpsc_subscription, sz};
+use mesh_widgets::{event_subscription, mpsc_subscription, sz};
 use std::sync::Arc;
 
 // Re-export extracted modules for use by other UI modules
@@ -20,7 +20,7 @@ pub use super::message::Message;
 pub use super::state::{
     BrowserSide, CollectionState, CueTrackLoadedMsg, DragState, ExportPhase, ExportState,
     ImportPhase, ImportState, LinkedStemLoadedMsg, LoadedTrackState,
-    PendingDragState, PresetLoadedMsg, ReanalysisState, SettingsState, StemsLoadResult, View,
+    PendingDragState, ReanalysisState, SettingsState, StemsLoadResult, View,
     DRAG_THRESHOLD,
 };
 pub use super::utils::{
@@ -83,14 +83,12 @@ pub struct MeshCueApp {
     pub(crate) reanalysis_state: ReanalysisState,
     /// USB export UI state
     pub(crate) export_state: ExportState,
-    /// Effects editor modal state
-    pub(crate) effects_editor: super::effects_editor::EffectsEditorState,
+    /// Editor for effect chains
+    pub(crate) fx_editor: super::fx_editor::FxEditor,
+    /// Chains that were built
+    fx_results: Arc<std::sync::Mutex<mesh_core::fx::FxResults>>,
     /// Slicer editor modal state
     pub(crate) slicer_editor: super::slicer_editor::SlicerEditorState,
-    /// Effect picker modal state
-    pub(crate) effect_picker: super::effect_picker::EffectPickerState,
-    /// Plugin GUI manager for CLAP parameter learning
-    pub(crate) plugin_gui_manager: super::plugin_gui::PluginGuiManager,
     /// Loaded themes from theme.yaml
     pub(crate) themes: Vec<mesh_widgets::theme::MeshTheme>,
     /// Active iced theme (rebuilt when theme selection changes)
@@ -215,6 +213,8 @@ impl MeshCueApp {
         // Apply initial config settings to audio engine
         audio.set_scratch_interpolation(settings.draft_scratch_interpolation);
 
+        let (fx_editor, fx_results) = super::fx_editor::FxEditor::new(&collection_root);
+
         let app = Self {
             domain,
             current_view: View::Collection,
@@ -234,10 +234,9 @@ impl MeshCueApp {
             stem_link_selection: None,
             reanalysis_state: ReanalysisState::default(),
             export_state: ExportState::default(),
-            effects_editor: super::effects_editor::EffectsEditorState::new(),
+            fx_editor,
+            fx_results: Arc::new(std::sync::Mutex::new(fx_results)),
             slicer_editor: super::slicer_editor::SlicerEditorState::new(),
-            effect_picker: super::effect_picker::EffectPickerState::new(),
-            plugin_gui_manager: super::plugin_gui::PluginGuiManager::new(),
             themes,
             iced_theme,
             track_loader: crate::loader::CueTrackLoader::spawn(),
@@ -548,100 +547,11 @@ impl MeshCueApp {
             Message::CancelReanalysis => return self.handle_cancel_reanalysis(),
             Message::StartRenamePlaylist(playlist_id) => return self.handle_start_rename_playlist(playlist_id),
 
-            // Effects Editor
-            Message::OpenEffectsEditor => {
-                return self.handle_open_effects_editor();
-            }
-            Message::CloseEffectsEditor => {
-                return self.handle_close_effects_editor();
-            }
-            Message::EffectsEditor(editor_msg) => {
-                // Delegate to effects editor handler
-                return self.handle_effects_editor(editor_msg);
-            }
-            Message::EffectsEditorNewPreset => {
-                return self.handle_effects_editor_new_preset();
-            }
-
-            // Stem preset operations
-            Message::EffectsEditorOpenStemPresetBrowser => {
-                return self.handle_open_stem_preset_browser();
-            }
-            Message::EffectsEditorCloseStemPresetBrowser => {
-                self.effects_editor.close_preset_browser();
-            }
-            Message::EffectsEditorLoadStemPreset(name) => {
-                return self.handle_load_stem_preset(name);
-            }
-            Message::EffectsEditorSaveStemPreset(name) => {
-                return self.handle_save_stem_preset(name);
-            }
-            Message::EffectsEditorDeleteStemPreset(name) => {
-                return self.handle_delete_stem_preset(name);
-            }
-            Message::EffectsEditorOpenStemSaveDialog => {
-                self.effects_editor.open_stem_save_dialog();
-            }
-            Message::EffectsEditorSetStemPresetNameInput(name) => {
-                self.effects_editor.stem_preset_name_input = name;
-            }
-
-            // Deck preset operations
-            Message::EffectsEditorOpenDeckPresetBrowser => {
-                return self.handle_open_deck_preset_browser();
-            }
-            Message::EffectsEditorCloseDeckPresetBrowser => {
-                self.effects_editor.close_preset_browser();
-            }
-            Message::EffectsEditorLoadDeckPreset(name) => {
-                return self.handle_load_deck_preset(name);
-            }
-            Message::EffectsEditorSaveDeckPreset(name) => {
-                return self.handle_save_deck_preset(name);
-            }
-            Message::EffectsEditorDeleteDeckPreset(name) => {
-                return self.handle_delete_deck_preset(name);
-            }
-            Message::EffectsEditorOpenDeckSaveDialog => {
-                self.effects_editor.open_deck_save_dialog();
-            }
-            Message::EffectsEditorSetDeckPresetNameInput(name) => {
-                self.effects_editor.deck_preset_name_input = name;
-            }
-
-            // Legacy messages (from inner editor widget, map to stem operations)
-            Message::EffectsEditorOpenSaveDialog => {
-                self.effects_editor.open_stem_save_dialog();
-            }
-            Message::EffectsEditorSavePreset(name) => {
-                return self.handle_save_stem_preset(name);
-            }
-            Message::EffectsEditorCloseSaveDialog => {
-                self.effects_editor.close_save_dialog();
-            }
-            Message::EffectsEditorSetPresetName(name) => {
-                self.effects_editor.stem_preset_name_input = name;
-            }
-
-            // Effects Editor Audio Preview
-            Message::EffectsEditorTogglePreview => {
-                return self.handle_effects_editor_toggle_preview();
-            }
-
-            // Effect Picker
-            Message::EffectPicker(picker_msg) => {
-                return self.handle_effect_picker(picker_msg);
-            }
-
-            // Plugin GUI Learning Mode
-            Message::PluginGuiTick => {
-                return self.poll_learning_mode();
-            }
-
-            // Background preset load completed
-            Message::PresetLoaded(msg) => {
-                return self.handle_preset_loaded(msg);
-            }
+            // Effect editor
+            Message::OpenFxEditor => return self.handle_open_fx_editor(),
+            Message::FxEditor(message) => return self.handle_fx_editor(message),
+            Message::FxEditorPlay => self.audio.toggle(),
+            Message::FxReady(ready) => return self.handle_fx_ready(ready),
 
             // Similarity index (PCA build)
             Message::BuildSimilarityIndex => {
@@ -824,44 +734,10 @@ impl MeshCueApp {
                 super::settings::view(&self.settings),
                 Message::CloseSettings,
             )
-        } else if self.effects_editor.is_open {
-            // Effects editor modal
-            if let Some(editor_view) = super::effects_editor::effects_editor_view(&self.effects_editor) {
-                let editor_modal = with_modal_overlay(base, editor_view, Message::CloseEffectsEditor);
-
-                // If effect picker is also open, layer it on top
-                if self.effect_picker.is_open {
-                    use iced::widget::{center, opaque};
-
-                    let picker_backdrop: Element<Message> = mouse_area(
-                        container(Space::new())
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .style(|_theme| container::Style {
-                                background: Some(iced::Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
-                                ..Default::default()
-                            }),
-                    )
-                    .on_press(Message::EffectPicker(super::effect_picker::EffectPickerMessage::Close))
-                    .into();
-
-                    // Get available effects from domain
-                    let pd_effects = self.domain.available_effects();
-                    let clap_plugins = self.domain.available_clap_plugins();
-                    let picker_view = self.effect_picker.view(&pd_effects, &clap_plugins)
-                        .map(Message::EffectPicker);
-
-                    let picker_modal = center(opaque(picker_view))
-                        .width(Length::Fill)
-                        .height(Length::Fill);
-
-                    stack![editor_modal, picker_backdrop, picker_modal].into()
-                } else {
-                    editor_modal
-                }
-            } else {
-                base
-            }
+        } else if self.fx_editor.is_open {
+            let has_track = self.collection.loaded_track.is_some();
+            let editor = super::fx_editor::view(&self.fx_editor, self.audio.is_playing(), has_track, self.collection.stem_colors);
+            container(editor).width(Length::Fill).height(Length::Fill).padding(12).into()
         } else if self.slicer_editor.is_open {
             // Slicer editor modal — ~85% width, ~80% height via FillPortion
             let backdrop = super::modals::build_backdrop(Message::CloseSlicerEditor);
@@ -953,8 +829,7 @@ impl MeshCueApp {
 
     /// Subscription for periodic UI updates and keyboard/mouse events
     pub fn subscription(&self) -> iced::Subscription<Message> {
-        use iced::{event, keyboard, mouse, time, Event};
-        use std::time::Duration;
+        use iced::{event, keyboard, mouse, Event};
 
         // Keyboard events for keybindings and modifier tracking
         let keyboard_sub = keyboard::listen().map(|event| {
@@ -981,30 +856,6 @@ impl MeshCueApp {
             }
         });
 
-        // Mouse capture subscription for smooth knob dragging in effects editor
-        // Only active when a knob is being dragged (to avoid overhead otherwise)
-        let effects_editor_mouse_sub = if self.effects_editor.is_open
-            && self.effects_editor.editor.is_any_knob_dragging()
-        {
-            event::listen_with(|event, _status, _id| {
-                match event {
-                    Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                        Some(Message::EffectsEditor(
-                            mesh_widgets::MultibandEditorMessage::GlobalMouseMoved(position)
-                        ))
-                    }
-                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                        Some(Message::EffectsEditor(
-                            mesh_widgets::MultibandEditorMessage::GlobalMouseReleased
-                        ))
-                    }
-                    _ => None,
-                }
-            })
-        } else {
-            iced::Subscription::none()
-        };
-
         // Linked stem result subscription (engine owns the loader, we receive results)
         let linked_stem_sub = if let Some(receiver) = self.audio.linked_stem_receiver() {
             mpsc_subscription(receiver)
@@ -1022,23 +873,13 @@ impl MeshCueApp {
             iced::Subscription::none()
         };
 
-        // Plugin GUI learning mode polling subscription
-        // Only active when in learning mode (polls at ~20Hz for responsive learning)
-        let learning_sub = if self.plugin_gui_manager.is_learning() {
-            time::every(Duration::from_millis(50)).map(|_| Message::PluginGuiTick)
-        } else {
-            iced::Subscription::none()
-        };
-
         // Progressive track load results (region-based streaming)
         let track_load_sub = mpsc_subscription(self.track_loader.result_receiver())
             .map(|result| Message::CueTrackLoaded(CueTrackLoadedMsg(Arc::new(result))));
 
-        // Background preset load results (MultibandHost built on loader thread)
-        let preset_load_sub = mpsc_subscription(self.domain.preset_loader_result_receiver())
-            .map(|result| Message::PresetLoaded(PresetLoadedMsg(
-                Arc::new(std::sync::Mutex::new(Some(result)))
-            )));
+        // Effect chains built on the loader thread
+        let fx_sub = event_subscription(self.fx_results.clone())
+            .map(|result| Message::FxReady(mesh_core::fx::FxReady::new(result)));
 
         // Update UI capped at 120Hz. Previously iced::window::frames() (vsync-locked),
         // but on >120Hz displays in fullscreen the Tick rate could saturate iced's
@@ -1047,13 +888,11 @@ impl MeshCueApp {
         iced::Subscription::batch([
             keyboard_sub,
             mouse_sub,
-            effects_editor_mouse_sub,
             iced::time::every(std::time::Duration::from_millis(8)).map(|_| Message::Tick),
             linked_stem_sub,
             usb_sub,
-            learning_sub,
             track_load_sub,
-            preset_load_sub,
+            fx_sub,
         ])
     }
 
@@ -1223,9 +1062,8 @@ impl MeshCueApp {
 
     /// View header with app title and settings
     fn view_header(&self) -> Element<'_, Message> {
-        // FX Presets button - simple primary style
-        let fx_btn = button(text("FX Presets").size(sz(14.0)))
-            .on_press(Message::OpenEffectsEditor)
+        let fx_btn = button(text("Effects").size(sz(14.0)))
+            .on_press(Message::OpenFxEditor)
             .padding([8, 16])
             .style(button::primary);
 

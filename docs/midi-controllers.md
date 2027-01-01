@@ -171,17 +171,16 @@ Mixer controls are per virtual deck. With a 2-deck + layer toggle setup, four mi
 
 | Control | Type | Description |
 |---------|------|-------------|
-| FX Macro 1-4 | Knob | Control parameters of the active FX preset |
+| FX Knob | Knob | The chain of this deck, or in global mode chain 1 to 4 for decks 1 to 4 |
 
-FX macros follow layers -- when you switch layers, the macros control the newly targeted deck's FX preset.
+FX knobs follow layers in the same way as the other deck controls.
 
 #### Global Controls
 
 | Control | Type | Description |
 |---------|------|-------------|
 | Crossfader | Fader | Blend between left and right channels |
-| FX Preset Encoder | Encoder | Scroll through available FX presets for all decks |
-| FX Preset Select | Button | Apply the currently highlighted FX preset |
+| FX Beat Length | Encoder | Beat length of the FX knob that was moved last |
 | Master Volume | Fader | Main output level |
 | Cue Volume | Knob | Headphone output level |
 | Cue Mix | Knob | Balance between cue (preview) and master in headphones |
@@ -307,6 +306,7 @@ If a mapping has no `physical_deck` assigned (global controls like FX encoder, m
 | Browse select | Browser back (navigate up) |
 | Hot cue trigger | Set / delete hot cue |
 | Slicer pad | Queue slice for playback |
+| Encoder (Kontrol F1) | Beat length of the FX knob that was moved last |
 
 The specific shift bindings depend on your mapping. During the Learn wizard, after mapping a control's primary action, you can optionally map a shift action for it.
 

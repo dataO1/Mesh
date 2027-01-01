@@ -47,11 +47,7 @@
 //! - **set_param()** - Maps mesh's 8 parameters to plugin params
 //! - **set_bypass()** - Controls plugin bypass state
 //!
-//! # MultibandHost
-//!
-//! For multiband processing, see `crate::effect::MultibandHost` which is
-//! effect-agnostic and can contain any effect type (CLAP, PD, native).
-//!
+
 //! # Example
 //!
 //! ```ignore
@@ -77,7 +73,6 @@ mod error;
 mod discovery;
 mod plugin;
 mod effect;
-// Note: multiband module moved to crate::effect::multiband (effect-agnostic)
 
 // Re-export public API
 pub use error::{ClapError, ClapResult};
@@ -446,41 +441,6 @@ impl ClapManager {
         let bundle = Arc::new(bundle);
         self.bundle_cache.insert(path.clone(), Arc::clone(&bundle));
         Ok(bundle)
-    }
-
-    /// Create a multiband host effect with native LR24 crossover
-    ///
-    /// This creates an effect-agnostic MultibandHost container that can hold
-    /// any effect type (CLAP, PD, native). The MultibandHost now includes a
-    /// built-in Linkwitz-Riley 24dB/oct crossover for frequency band splitting.
-    ///
-    /// # Arguments
-    /// * `_crossover_plugin_id` - Deprecated, ignored. Native crossover is always used.
-    /// * `buffer_size` - Processing buffer size in samples
-    ///
-    /// # Returns
-    /// A MultibandHost effect with native LR24 crossover.
-    pub fn create_multiband(
-        &mut self,
-        _crossover_plugin_id: Option<&str>,
-        buffer_size: usize,
-    ) -> ClapResult<crate::effect::MultibandHost> {
-        use crate::effect::MultibandHost;
-
-        // Create the multiband host with native LR24 crossover
-        let host = MultibandHost::new(buffer_size);
-        log::info!("MultibandHost created with native LR24 crossover");
-
-        Ok(host)
-    }
-
-    /// Create a simple multiband host without a crossover
-    ///
-    /// This creates a MultibandHost that starts in single-band mode.
-    /// Effects are processed in series. Useful for testing or as a
-    /// general effect container that can be expanded to multiband later.
-    pub fn create_multiband_simple(&self, buffer_size: usize) -> crate::effect::MultibandHost {
-        crate::effect::MultibandHost::new(buffer_size)
     }
 
     /// Add a custom search path for plugins

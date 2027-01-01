@@ -3,7 +3,6 @@
 //! All message types that can be dispatched in the mesh-player application.
 
 use std::sync::Arc;
-use mesh_widgets::MultibandEditorMessage;
 
 use crate::config::{AppFont, FontSize, KeyScoringModel, SuggestionDimension, SuggestionKeyFilter, SuggestionTransitionReach, WaveformAbstraction, WaveformLayout};
 use crate::history::SuggestionContext;
@@ -15,7 +14,7 @@ use super::network::NetworkMessage;
 use super::system_update::SystemUpdateMessage;
 use super::midi_learn::MidiLearnMessage;
 use super::mixer_view::MixerMessage;
-use super::state::{LinkedStemLoadedMsg, PresetLoadedMsg, TrackLoadedMsg};
+use super::state::{LinkedStemLoadedMsg, TrackLoadedMsg};
 use mesh_core::usb::UsbMessage;
 
 /// Messages for set recording
@@ -87,6 +86,10 @@ pub enum SettingsMessage {
     UpdateSuggestionKeyFilter(SuggestionKeyFilter),
     /// Toggle stem complement scoring in suggestions
     UpdateSuggestionStemComplement(bool),
+    /// One chain per knob for all decks, or one per deck
+    UpdateFxMode(mesh_core::fx::Mode),
+    /// Chain of a knob (knob, index into the chains, 0 is none)
+    UpdateFxChain(usize, usize),
     /// Show power off confirmation dialog (embedded only)
     PowerOffConfirm,
     /// Cancel power off (dismiss dialog)
@@ -116,8 +119,8 @@ pub enum Message {
     TrackLoaded(TrackLoadedMsg),
     /// Background linked stem load completed
     LinkedStemLoaded(LinkedStemLoadedMsg),
-    /// Background preset load completed (MultibandHost built on loader thread)
-    PresetLoaded(PresetLoadedMsg),
+    /// FX chains were built
+    FxReady(mesh_core::fx::FxReady),
     /// Deck-specific message
     Deck(usize, DeckMessage),
     /// Mixer message
@@ -139,21 +142,8 @@ pub enum Message {
     /// MIDI learn mode message
     MidiLearn(MidiLearnMessage),
 
-    /// Multiband editor message
-    Multiband(MultibandEditorMessage),
-
     /// USB manager message received
     Usb(UsbMessage),
-
-    /// Plugin GUI polling tick (for parameter learning)
-    PluginGuiTick,
-
-    /// Select a global FX preset (applied to all decks)
-    SelectGlobalFxPreset(Option<String>),
-    /// Toggle the global FX preset picker dropdown
-    ToggleGlobalFxPicker,
-    /// Scroll through global FX preset list (from MIDI encoder)
-    ScrollGlobalFx(i32),
 
     /// Smart suggestions query completed
     /// (number of the query, result)

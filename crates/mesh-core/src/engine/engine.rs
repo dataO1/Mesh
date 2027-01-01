@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::config::LoudnessConfig;
-use crate::effect::Effect;
+use crate::fx::{FxSystem, Mode, RackHost};
 use crate::db::DatabaseService;
 use crate::loader::{HostTrackParams, LinkedStemLoader, LinkedStemResultReceiver};
 use crate::music::semitones_to_match;
@@ -13,7 +13,7 @@ use super::audio_pool::AudioPool;
 use super::callback_report::{CallbackWatch, Parts};
 use super::head_filler::{HeadFiller, Moment, PlayStateChange, PlayStateReceiver};
 use super::slicer::SlicerPreset;
-use super::{Deck, DeckAtomics, EngineCommand, LatencyCompensator, Mixer, PreparedTrack};
+use super::{Deck, DeckAtomics, EngineCommand, GlobalFx, LatencyCompensator, Mixer, PreparedTrack};
 
 /// Global BPM range
 pub const MIN_BPM: f64 = 30.0;
@@ -41,6 +41,8 @@ pub struct AudioEngine {
     mixer: Mixer,
     /// Global latency compensator
     latency_compensator: LatencyCompensator,
+    /// Effects of the decks and of the whole mix
+    fx: FxSystem,
     /// Worker threads that only the audio callback uses
     pool: AudioPool,
     /// Prepares jumps in the background
@@ -124,6 +126,7 @@ impl AudioEngine {
             global_bpm: DEFAULT_BPM,
             mixer: Mixer::new(),
             latency_compensator: LatencyCompensator::new(),
+            fx: FxSystem::new(MAX_BUFFER_SIZE),
             pool: AudioPool::new(crate::rt::audio_threads().min(NUM_DECKS)),
             filler: HeadFiller::spawn(play_states),
             clock: 0,
@@ -336,7 +339,7 @@ impl AudioEngine {
         //    Both decks share the same output pipeline, so the sub-beat
         //    audio alignment must use internal engine timing (no compensation).
         let master_pos = master.position() as usize;
-        let output_latency = self.output_latency_samples.load(Ordering::Relaxed) + self.latency_compensator.global_latency() as u64;
+        let output_latency = self.output_latency_samples.load(Ordering::Relaxed) + self.global_latency() as u64;
         let heard_pos = master_pos.saturating_sub((output_latency as f64 * master.stretch_ratio()) as usize);
         let master_nearest_beat = master.snap_to_beat(heard_pos);
         let phase_offset = master_pos as i64 - master_nearest_beat as i64;
@@ -526,7 +529,8 @@ impl AudioEngine {
 
     /// Get the current global latency in samples
     pub fn global_latency(&self) -> u32 {
-        self.latency_compensator.global_latency()
+        let global = if self.fx.mode == Mode::Global { self.fx.master.latency() as u32 } else { 0 };
+        self.latency_compensator.global_latency() + global
     }
 
     /// Get the shared output latency atomic (for passing to audio callbacks and UI)
@@ -566,28 +570,21 @@ impl AudioEngine {
         }
     }
 
-    /// Update latency compensation for a deck's stems
+    /// Update latency compensation for a deck
     ///
-    /// Only effects count: the time stretcher reads ahead by its own latency.
-    /// Empty decks count as 0 once their effects have played out, so they do
-    /// not delay the others.
+    /// Only external effects count: native ones have no latency, and the time
+    /// stretcher reads ahead by its own. Empty decks count as 0 once their
+    /// effects have played out, so they do not delay the others.
     fn update_deck_latencies(&mut self, deck: usize) {
         let Some(d) = self.decks.get(deck) else { return };
-        let counts = d.has_track() || d.is_ringing();
+        let counts = d.has_track() || self.fx.decks[deck].is_ringing();
         self.latency_counts[deck] = counts;
-        for (stem_idx, stem) in Stem::ALL.iter().enumerate() {
-            let latency = if counts { d.stem(*stem).multiband().latency_samples() } else { 0 };
-            self.latency_compensator.set_stem_latency(deck, stem_idx, latency);
+        let latency = if counts && self.fx.mode == Mode::Deck { self.fx.decks[deck].latency() as u32 } else { 0 };
+        for stem in 0..NUM_STEMS {
+            self.latency_compensator.set_stem_latency(deck, stem, latency);
         }
         // Shared with the UI
-        self.internal_latency_samples.store(self.latency_compensator.global_latency(), Ordering::Relaxed);
-    }
-
-    /// Notify the engine that a stem's effect chain has changed
-    ///
-    /// Call this after adding/removing/bypassing effects to update latency compensation.
-    pub fn on_effect_chain_changed(&mut self, deck: usize, _stem: Stem) {
-        self.update_deck_latencies(deck);
+        self.internal_latency_samples.store(self.global_latency(), Ordering::Relaxed);
     }
 
     /// Process all pending commands from the lock-free queue
@@ -986,249 +983,14 @@ impl AudioEngine {
                     }
                 }
 
-                // Multiband Container Control
-                EngineCommand::SetMultibandCrossover { deck, stem, crossover_index, freq } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_crossover_frequency(crossover_index, freq);
-                        }
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::AddMultibandBand { deck, stem } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.add_band();
-                        }
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::RemoveMultibandBand { deck, stem, band_index } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.remove_band(band_index);
-                        }
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::SetMultibandBandMute { deck, stem, band_index, muted } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_band_mute(band_index, muted);
-                        }
-                    }
-                }
-                EngineCommand::SetMultibandBandSolo { deck, stem, band_index, soloed } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_band_solo(band_index, soloed);
-                        }
-                    }
-                }
-                EngineCommand::SetMultibandBandGain { deck, stem, band_index, gain } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_band_gain(band_index, gain);
-                        }
-                    }
-                }
-                EngineCommand::AddMultibandBandEffect { deck, stem, band_index, effect } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.add_effect_to_band(band_index, effect);
-                        }
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::RemoveMultibandBandEffect { deck, stem, band_index, effect_index } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.remove_effect_from_band(band_index, effect_index);
-                        }
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::SetMultibandEffectBypass { deck, stem, band_index, effect_index, bypass } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_effect_bypass(band_index, effect_index, bypass);
-                        }
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::SetMultibandEffectParam { deck, stem, band_index, effect_index, param_index, value } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_effect_param(band_index, effect_index, param_index, value);
-                        }
-                    }
-                }
-                EngineCommand::SetMultibandMacro { deck, stem, macro_index, value } => {
-                    // Macros are exposed as MultibandHost's top-level parameters (indices 0-3)
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            multiband.set_param(macro_index, value);
-                        }
-                    }
-                }
-                EngineCommand::AddMultibandMacroMapping {
-                    deck, stem, macro_index, location, effect_index, param_index, min_value, max_value
-                } => {
-                    // Add a macro mapping to route macro changes to effect parameters
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            use crate::effect::multiband::MacroMapping;
-                            let mapping = MacroMapping {
-                                location: location.clone(),
-                                effect_index,
-                                param_index,
-                                min_value,
-                                max_value,
-                                name: None,
-                            };
-                            let _ = multiband.add_macro_mapping(macro_index, mapping);
-                        }
-                    }
-                }
-                EngineCommand::ClearMultibandMacroMappings { deck, stem, macro_index } => {
-                    // Clear all mappings for a macro
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            multiband.clear_macro_mappings(macro_index);
-                        }
+                EngineCommand::Fx(command) => {
+                    self.fx.run(command);
+                    for deck in 0..NUM_DECKS {
+                        self.update_deck_latencies(deck);
                     }
                 }
 
-                // Pre-FX chain (before multiband split)
-                EngineCommand::AddMultibandPreFx { deck, stem, effect } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.add_pre_fx(effect);
-                        }
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::RemoveMultibandPreFx { deck, stem, effect_index } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.remove_pre_fx(effect_index);
-                        }
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::SetMultibandPreFxBypass { deck, stem, effect_index, bypass } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_pre_fx_bypass(effect_index, bypass);
-                        }
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::SetMultibandPreFxParam { deck, stem, effect_index, param_index, value } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_pre_fx_param(effect_index, param_index, value);
-                        }
-                    }
-                }
-
-                // Post-FX chain (after band summation)
-                EngineCommand::AddMultibandPostFx { deck, stem, effect } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.add_post_fx(effect);
-                        }
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::RemoveMultibandPostFx { deck, stem, effect_index } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.remove_post_fx(effect_index);
-                        }
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::SetMultibandPostFxBypass { deck, stem, effect_index, bypass } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_post_fx_bypass(effect_index, bypass);
-                        }
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::SetMultibandPostFxParam { deck, stem, effect_index, param_index, value } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_post_fx_param(effect_index, param_index, value);
-                        }
-                    }
-                }
-                EngineCommand::ResetMultiband { deck, stem } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        d.reset_multiband(stem);
-                    }
-                    self.update_deck_latencies(deck);
-                }
-                EngineCommand::SwapMultiband { deck, stem, multiband } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        d.swap_multiband(stem, multiband);
-                    }
-                    self.update_deck_latencies(deck);
-                }
-
-                // Multiband Dry/Wet Mix Control
-                EngineCommand::SetMultibandPreFxEffectDryWet { deck, stem, effect_index, mix } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_pre_fx_effect_dry_wet(effect_index, mix);
-                        }
-                    }
-                }
-                EngineCommand::SetMultibandBandEffectDryWet { deck, stem, band_index, effect_index, mix } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_band_effect_dry_wet(band_index, effect_index, mix);
-                        }
-                    }
-                }
-                EngineCommand::SetMultibandPostFxEffectDryWet { deck, stem, effect_index, mix } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_post_fx_effect_dry_wet(effect_index, mix);
-                        }
-                    }
-                }
-                EngineCommand::SetMultibandPreFxChainDryWet { deck, stem, mix } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            multiband.set_pre_fx_chain_dry_wet(mix);
-                        }
-                    }
-                }
-                EngineCommand::SetMultibandBandChainDryWet { deck, stem, band_index, mix } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            let _ = multiband.set_band_chain_dry_wet(band_index, mix);
-                        }
-                    }
-                }
-                EngineCommand::SetMultibandPostFxChainDryWet { deck, stem, mix } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            multiband.set_post_fx_chain_dry_wet(mix);
-                        }
-                    }
-                }
-                EngineCommand::SetMultibandGlobalDryWet { deck, stem, mix } => {
-                    if let Some(d) = self.decks.get_mut(deck) {
-                        if let Some(multiband) = d.stem_multiband_mut(stem as usize) {
-                            multiband.set_global_dry_wet(mix);
-                        }
-                    }
-                }
-
-                // Mixer Control
+                // Mixer
                 EngineCommand::SetVolume { deck, volume } => {
                     if let Some(ch) = self.mixer.channel_mut(deck) {
                         ch.volume = volume;
@@ -1354,6 +1116,8 @@ impl AudioEngine {
         while let Some(filled) = self.filler.poll() {
             self.decks[filled.deck].receive_head(filled);
         }
+        let grid = self.master_deck_id().and_then(|id| self.decks[id].beat_position());
+        let beat = self.fx.advance(frames, self.global_bpm, grid);
         for deck in &mut self.decks {
             deck.prepare(now, &mut self.filler);
         }
@@ -1368,27 +1132,36 @@ impl AudioEngine {
             std::array::from_fn(|_| stems.next().expect("four stems per deck"));
         drop(stems);
         self.pool.for_each(&mut jobs, |job| job.state.process(job.buffer, job.target, job.playing));
+        for (i, deck) in self.decks.iter_mut().enumerate() {
+            let gain = deck.lufs_gain();
+            // A new track brings a new gain while the old one still fades
+            let from = std::mem::replace(&mut self.applied_gain[i], gain);
+            let step = (gain - from) / frames.max(1) as f32;
+            for stem in deck.stem_buffers_mut() {
+                for (n, sample) in stem.iter_mut().enumerate() {
+                    *sample = sample.scale(from + step * (n + 1) as f32);
+                }
+            }
+        }
+        let mut hosts = self.decks.iter_mut().zip(self.fx.decks.iter_mut());
+        let mut jobs: [(&mut [StereoBuffer; NUM_STEMS], &mut RackHost); NUM_DECKS] = std::array::from_fn(|_| {
+            let (deck, host) = hosts.next().expect("a host per deck");
+            (deck.stem_buffers_mut(), host)
+        });
+        drop(hosts);
+        if self.fx.mode == Mode::Deck {
+            self.pool.for_each(&mut jobs, |(stems, host)| host.process(stems, &beat));
+        }
         let effects_done = std::time::Instant::now();
         self.parts.effects += effects_done - stretched;
 
         for (i, deck) in self.decks.iter_mut().enumerate() {
-            let out = &mut self.deck_buffers[i];
-            out.set_len_from_capacity(frames);
-            out.fill_silence();
-            let gain = deck.lufs_gain();
             for (stem, buffer) in deck.stem_buffers_mut().iter_mut().enumerate() {
                 self.latency_compensator.process(i, stem, buffer);
-                out.add_buffer(buffer);
             }
-            // A new track brings a new gain while the old one still fades
-            let from = std::mem::replace(&mut self.applied_gain[i], gain);
-            let step = (gain - from) / frames.max(1) as f32;
-            for (n, sample) in out.iter_mut().enumerate() {
-                *sample = sample.scale(from + step * (n + 1) as f32);
-            }
-            while let Some(chain) = deck.take_finished_chain() {
-                self.filler.discard(chain);
-            }
+        }
+        while let Some(rack) = self.fx.take_finished() {
+            self.filler.discard(rack);
         }
         self.clock += frames as u64;
 
@@ -1400,7 +1173,7 @@ impl AudioEngine {
                 self.deck_play_start[deck_idx] = None;
                 master_changed = true;
             }
-            if self.latency_counts[deck_idx] && !self.decks[deck_idx].has_track() && !self.decks[deck_idx].is_ringing() {
+            if self.latency_counts[deck_idx] && !self.decks[deck_idx].has_track() && !self.fx.decks[deck_idx].is_ringing() {
                 self.update_deck_latencies(deck_idx);
             }
         }
@@ -1409,7 +1182,19 @@ impl AudioEngine {
         }
 
         // Mix deck outputs to master and cue
-        self.mixer.process(&mut self.deck_buffers, master_out, cue_out);
+        let mut decks = self.decks.iter_mut().map(|deck| deck.stem_buffers_mut());
+        let mut decks: [_; NUM_DECKS] = std::array::from_fn(|_| decks.next().expect("four decks"));
+        if self.fx.mode == Mode::Global {
+            let fx = GlobalFx { master: &mut self.fx.master, cue: &mut self.fx.cue, beat, pool: &mut self.pool };
+            self.mixer.process_stems(&mut decks, fx, master_out, cue_out);
+        } else {
+            for (out, stems) in self.deck_buffers.iter_mut().zip(&decks) {
+                out.set_len_from_capacity(frames);
+                out.fill_silence();
+                stems.iter().for_each(|stem| out.add_buffer(stem));
+            }
+            self.mixer.process(&mut self.deck_buffers, master_out, cue_out);
+        }
 
         for (deck, told) in self.told_play_states.iter_mut().enumerate() {
             let state = self.decks[deck].state();

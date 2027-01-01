@@ -6,6 +6,41 @@ All notable changes to Mesh are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **New effects section** — Each FX knob controls a chain of effects on the stems
+  and frequency bands you choose. 20 native effects, all in time with the
+  beat and without latency. Four chains come with Mesh: Reverb Wash, Drum Suspend, Neuro
+  Phaser and Build Up.
+
+- **Global and per-deck mode** — Four chains for everything you hear, on
+  master and cue (default), or one chain per deck.
+
+- **Effect editor in mesh-cue** — Shows live what every effect does to the
+  sound. Each half of a knob has its own mappings. The neutral point of knobs is the middle
+  or zero, for all or for single knobs.
+
+- **Chain files and the `mesh-fx` tool** — Chains are readable YAML files. The tool lists
+  effects, checks chains, renders them and writes measurements and spectrograms, for
+  people and AI agents.
+
+- **Beat length on the Kontrol F1** — Shift and the encoder change the beat
+  length of the FX knob you moved last. An existing `midi.yaml` needs
+  `shift_action: global.fx_length` at the encoder, or a new run of MIDI Learn.
+
+### Changed
+
+- **Effects go to the USB stick** — The export copies chains, filter tables, impulse
+  responses and knob settings, and removes what you deleted.
+
+- **CLAP plugins and Pure Data patches are optional** — They need a build with the
+  features `clap-effects` and `pd-effects`.
+
+### Removed
+
+- **Old effect presets** — Stem and deck presets and the old multiband editor are gone. Their
+  files are not converted.
+
 ---
 
 ## [0.9.13]

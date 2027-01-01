@@ -1,27 +1,7 @@
-//! Effect system - traits, chains, and parameter mapping
-//!
-//! This module provides a unified effect interface for all effect types:
-//! - Native Rust effects
-//! - Pure Data effects (via libpd)
-//! - CLAP plugins (via clack-host)
-//! - Multiband container (holds any effect type)
-
-pub mod multiband;
-pub mod native;
-pub mod play_out;
-
-pub use play_out::PlayOut;
-
-pub use multiband::{
-    BandEffectInfo, BandState, EffectLocation, MacroMapping, MultibandConfig, MultibandError,
-    MultibandHost, MultibandResult, MAX_BANDS, MAX_EFFECTS_PER_BAND, NUM_MACROS,
-};
+//! Interface of external effects (CLAP plugins, Pure Data patches).
+//! Native effects and everything else about effects is in [`crate::fx`].
 
 use crate::types::StereoBuffer;
-
-/// Maximum number of UI knobs for effect control (hardware knob limit)
-/// Note: Effects can have unlimited parameters internally; this is the UI display limit
-pub const MAX_EFFECT_KNOBS: usize = 8;
 
 /// Information about an effect parameter
 #[derive(Debug, Clone)]
@@ -181,17 +161,6 @@ pub trait Effect: Send {
     /// Reset the effect state (called on track load, etc.)
     fn reset(&mut self);
 
-    /// Check for a pending plugin restart and handle it
-    ///
-    /// CLAP plugins may request a restart when their latency changes (e.g.,
-    /// lookahead parameter adjusted). This method performs the
-    /// deactivate → reactivate cycle and returns `Some(new_latency)` if the
-    /// latency changed, or `None` if no restart was pending.
-    ///
-    /// Default implementation returns `None` (no restart support).
-    fn poll_restart(&mut self) -> Option<u32> {
-        None
-    }
 }
 
 /// Base implementation helper for effects
@@ -224,13 +193,6 @@ impl EffectBase {
         &self.info
     }
 
-    /// Get mutable access to the effect info
-    ///
-    /// Used by ClapEffect to update latency_samples after a plugin restart.
-    pub fn info_mut(&mut self) -> &mut EffectInfo {
-        &mut self.info
-    }
-
     /// Get the current parameter values
     pub fn get_params(&self) -> &[ParamValue] {
         &self.params
@@ -261,36 +223,6 @@ impl EffectBase {
     /// Check if bypassed
     pub fn is_bypassed(&self) -> bool {
         self.bypassed
-    }
-}
-
-/// Knob mapping for effect chain controls
-///
-/// Maps a single hardware knob to one or more effect parameters
-/// for live performance control.
-#[derive(Debug, Clone)]
-pub struct KnobMapping {
-    /// Knob name/label
-    pub name: String,
-    /// Targets for this knob (effect index + param index pairs)
-    pub targets: Vec<(usize, usize)>,
-    /// Current value (0.0-1.0)
-    pub value: f32,
-}
-
-impl KnobMapping {
-    /// Create a new knob mapping
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            targets: Vec::new(),
-            value: 0.0,
-        }
-    }
-
-    /// Add a target (effect index, param index)
-    pub fn add_target(&mut self, effect_idx: usize, param_idx: usize) {
-        self.targets.push((effect_idx, param_idx));
     }
 }
 

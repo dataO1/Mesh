@@ -21,7 +21,7 @@ impl MeshCueApp {
         self.ctrl_held = modifiers.control();
 
         // Only handle keybindings in Collection view
-        if self.current_view != View::Collection {
+        if self.current_view != View::Collection || self.fx_editor.is_open {
             return Task::none();
         }
 

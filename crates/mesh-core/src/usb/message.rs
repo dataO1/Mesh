@@ -317,7 +317,7 @@ impl UsbMessage {
             UsbMessage::ExportUpdatingDatabase { completed, total } => {
                 format!("Updating database: {}/{}", completed, total)
             }
-            UsbMessage::ExportPresetsCopied => "Presets copied".to_string(),
+            UsbMessage::ExportPresetsCopied => "Effects and settings copied".to_string(),
             _ => format!("{:?}", self),
         }
     }

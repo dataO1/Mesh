@@ -14,9 +14,8 @@ use crate::analysis::{ReanalysisProgress, ReanalysisScope};
 use crate::batch_import::{ImportProgress, MixedAudioFile, StemGroup};
 use crate::config::BpmSource;
 use mesh_core::usb::UsbMessage;
-use mesh_widgets::MultibandEditorMessage;
 use super::context_menu::ContextMenuKind;
-use super::state::{BrowserSide, BrowserTab, CueTrackLoadedMsg, ImportMode, LinkedStemLoadedMsg, PresetLoadedMsg, StemsLoadResult, View};
+use super::state::{BrowserSide, BrowserTab, CueTrackLoadedMsg, ImportMode, LinkedStemLoadedMsg, StemsLoadResult, View};
 
 /// Application messages
 #[derive(Debug, Clone)]
@@ -316,77 +315,19 @@ pub enum Message {
     /// Dismiss export results
     DismissExportResults,
 
-    // Effects Editor
-    /// Open the effects editor modal
-    OpenEffectsEditor,
-    /// Close the effects editor modal
-    CloseEffectsEditor,
-    /// Message from the multiband editor widget
-    EffectsEditor(MultibandEditorMessage),
-    /// Create a new preset in the effects editor
-    EffectsEditorNewPreset,
-
-    // Stem preset operations
-    /// Open the stem preset browser
-    EffectsEditorOpenStemPresetBrowser,
-    /// Close the stem preset browser
-    EffectsEditorCloseStemPresetBrowser,
-    /// Load a stem preset by name
-    EffectsEditorLoadStemPreset(String),
-    /// Save current stem as a preset
-    EffectsEditorSaveStemPreset(String),
-    /// Delete a stem preset by name
-    EffectsEditorDeleteStemPreset(String),
-    /// Open stem save dialog
-    EffectsEditorOpenStemSaveDialog,
-    /// Update stem preset name input
-    EffectsEditorSetStemPresetNameInput(String),
-
-    // Deck preset operations
-    /// Open the deck preset browser
-    EffectsEditorOpenDeckPresetBrowser,
-    /// Close the deck preset browser
-    EffectsEditorCloseDeckPresetBrowser,
-    /// Load a deck preset by name
-    EffectsEditorLoadDeckPreset(String),
-    /// Save current deck as a preset
-    EffectsEditorSaveDeckPreset(String),
-    /// Delete a deck preset by name
-    EffectsEditorDeleteDeckPreset(String),
-    /// Open deck save dialog
-    EffectsEditorOpenDeckSaveDialog,
-    /// Update deck preset name input
-    EffectsEditorSetDeckPresetNameInput(String),
-
-    // Legacy (forwarded from inner editor widget)
-    /// Open save dialog in the effects editor (legacy, maps to stem save)
-    EffectsEditorOpenSaveDialog,
-    /// Save the current preset with the given name (legacy, maps to stem save)
-    EffectsEditorSavePreset(String),
-    /// Close the save dialog
-    EffectsEditorCloseSaveDialog,
-    /// Update preset name input (legacy, maps to stem name input)
-    EffectsEditorSetPresetName(String),
-
-    // Effect Picker
-    /// Message from the effect picker
-    EffectPicker(super::effect_picker::EffectPickerMessage),
-
-    // Effects Editor Audio Preview
-    /// Toggle audio preview on/off in effects editor
-    EffectsEditorTogglePreview,
-
-    // Plugin GUI Learning Mode
-    /// Poll for parameter learning changes
-    PluginGuiTick,
+    // Effect editor
+    OpenFxEditor,
+    FxEditor(super::fx_editor::FxEditorMessage),
+    /// Play or stop the loaded track
+    FxEditorPlay,
+    /// A chain was built
+    FxReady(mesh_core::fx::FxReady),
 
     // Background Track Loading (progressive / region-based)
     /// Incremental or final track load result from CueTrackLoader
     CueTrackLoaded(CueTrackLoadedMsg),
 
     // Background Preset Loading
-    /// Background preset load completed (MultibandHost built on loader thread)
-    PresetLoaded(PresetLoadedMsg),
 
     // Similarity Index (PCA dimension reduction)
     /// Trigger background PCA build from all ML embeddings in the library

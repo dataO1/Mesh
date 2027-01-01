@@ -102,7 +102,7 @@ impl ClapEffect {
             plugin_id: plugin_info.id,
             process_buffer,
             clap_param_ids,
-            pending_param_changes: Vec::new(),
+            pending_param_changes: Vec::with_capacity(256),
             param_change_receiver,
         })
     }
@@ -217,16 +217,17 @@ impl Effect for ClapEffect {
         self.process_buffer[..interleaved_size].copy_from_slice(&interleaved[..interleaved_size]);
 
         // Drain pending param changes and process through CLAP plugin
-        let param_changes: Vec<(u32, f64)> = self.pending_param_changes.drain(..).collect();
+        let param_changes = &self.pending_param_changes;
         let result = if param_changes.is_empty() {
             wrapper.process(&self.process_buffer[..interleaved_size], interleaved)
         } else {
             wrapper.process_with_params(
                 &self.process_buffer[..interleaved_size],
                 interleaved,
-                &param_changes,
+                param_changes,
             )
         };
+        self.pending_param_changes.clear();
 
         if let Err(e) = result {
             log::warn!("CLAP effect '{}' processing error: {}", self.plugin_id, e);
@@ -254,7 +255,10 @@ impl Effect for ClapEffect {
         if let Some(&param_id) = self.clap_param_ids.get(index) {
             // Get the actual (denormalized) value
             let actual_value = self.base.get_params().get(index).map(|p| p.actual).unwrap_or(value);
-            self.pending_param_changes.push((param_id, actual_value as f64));
+            match self.pending_param_changes.iter_mut().find(|(id, _)| *id == param_id) {
+                Some((_, value)) => *value = actual_value as f64,
+                None => self.pending_param_changes.push((param_id, actual_value as f64)),
+            }
         }
     }
 
@@ -272,18 +276,6 @@ impl Effect for ClapEffect {
         // For now, do nothing - state is maintained
     }
 
-    fn poll_restart(&mut self) -> Option<u32> {
-        // Lock the wrapper — this blocks the audio thread briefly during restart,
-        // but request_restart() is rare (only when plugin config changes)
-        let mut wrapper = self.wrapper.lock().ok()?;
-        if let Some(new_latency) = wrapper.handle_pending_restart() {
-            // Update our EffectInfo so latency_samples() returns the new value
-            self.base.info_mut().latency_samples = new_latency;
-            Some(new_latency)
-        } else {
-            None
-        }
-    }
 }
 
 // Safety: ClapEffect is Send because:

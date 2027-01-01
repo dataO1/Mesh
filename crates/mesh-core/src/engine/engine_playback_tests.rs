@@ -3,8 +3,7 @@
 use super::tests::test_engine;
 use super::*;
 use crate::audio_file::{BeatGrid, LoadedTrack, StemBuffers, TrackMetadata};
-use crate::effect::native::DelayEffect;
-use crate::effect::MultibandHost;
+use crate::fx::{Chain, FxCommand, Mode, Neutral, Rack};
 use crate::engine::gc::gc_handle;
 use crate::engine::StepSequence;
 use basedrop::Shared;
@@ -319,6 +318,37 @@ fn slicer_pad_is_heard_at_once() {
     assert!((on[0] as i64 - LIMITER_DELAY as i64).abs() < 40, "heard after {}", on[0] - LIMITER_DELAY);
 }
 
+/// Echo on the drums, knob 0, already past neutral
+fn echo() -> Box<Rack> {
+    let text = "name: Echo\nparts:\n- stems: [drums]\n  effects:\n  - use: echo\n    time: 200ms\n    feedback: 0.5\nknob:\n  right:\n  - set: echo.mix\n    to: 0.5\n";
+    let mut rack = Rack::single(&Chain::parse(text).unwrap(), Neutral::Zero, std::path::Path::new("")).unwrap();
+    rack.arm();
+    Box::new(rack)
+}
+
+#[test]
+fn global_effects_play_on_behind_the_fader() {
+    let mut rig = Rig::new(false);
+    rig.load(0, 174.0, 0, |p| 0.4 * (p as f32 * 0.05).sin());
+    let level = |audio: &[f32]| audio.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+    rig.send(EngineCommand::Play { deck: 0 });
+    rig.run(50);
+    let plain = level(&rig.run(50));
+    // The way of the stems through the mixer changes nothing by itself
+    rig.send(EngineCommand::Fx(FxCommand::Mode(Mode::Global)));
+    rig.run(50);
+    assert!((level(&rig.run(50)) - plain).abs() < 0.01);
+
+    rig.send(EngineCommand::Fx(FxCommand::Global { master: Some(echo()), cue: Some(echo()) }));
+    rig.send(EngineCommand::Fx(FxCommand::Knob { knob: 0, value: 1.0 }));
+    rig.run(150);
+    rig.send(EngineCommand::SetVolume { deck: 0, volume: 0.0 });
+    rig.run(12);
+    assert!(level(&rig.run(40)) > 0.03, "echo missing");
+    rig.run(2_500);
+    assert!(level(&rig.run(10)) < 1e-4, "does not end");
+}
+
 #[test]
 fn echoes_play_out_after_pause_mute_and_unload() {
     let stops: [fn() -> EngineCommand; 3] = [
@@ -329,11 +359,8 @@ fn echoes_play_out_after_pause_mute_and_unload() {
     for stop in stops {
         let mut rig = Rig::new(false);
         rig.load(0, 174.0, 0, |p| 0.4 * (p as f32 * 0.05).sin());
-        let mut host = Box::new(MultibandHost::new(MAX_BUFFER_SIZE));
-        let mut echo = DelayEffect::new();
-        echo.set_param(0, 0.1);
-        host.add_post_fx(Box::new(echo)).unwrap();
-        rig.send(EngineCommand::SwapMultiband { deck: 0, stem: Stem::Drums, multiband: host });
+        rig.send(EngineCommand::Fx(FxCommand::Deck { deck: 0, rack: Some(echo()) }));
+        rig.send(EngineCommand::Fx(FxCommand::Knob { knob: 0, value: 1.0 }));
         rig.send(EngineCommand::Play { deck: 0 });
         rig.run(150);
         rig.send(stop());
@@ -343,7 +370,7 @@ fn echoes_play_out_after_pause_mute_and_unload() {
         assert!(level(&rig.run(40)) > 0.03, "echo missing");
         rig.run(2_500);
         assert!(level(&rig.run(10)) < 1e-4, "does not end");
-        assert!(!rig.engine.decks[0].stem(Stem::Drums).is_ringing());
+        assert!(!rig.engine.fx.decks[0].is_ringing());
     }
 }
 

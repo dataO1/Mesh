@@ -98,11 +98,10 @@ impl ActionRegistry {
         actions.insert("global.master_volume".to_string(), ActionInfo { deck_targetable: false, value_range: ControlRange::Unit });
         actions.insert("global.cue_volume".to_string(), ActionInfo { deck_targetable: false, value_range: ControlRange::Unit });
         actions.insert("mixer.cue_mix".to_string(), ActionInfo { deck_targetable: false, value_range: ControlRange::Unit });
-        actions.insert("global.fx_scroll".to_string(), ActionInfo { deck_targetable: false, value_range: ControlRange::Unit });
-        actions.insert("global.fx_select".to_string(), ActionInfo { deck_targetable: false, value_range: ControlRange::Unit });
+        actions.insert("global.fx_length".to_string(), ActionInfo { deck_targetable: false, value_range: ControlRange::Unit });
         actions.insert("global.settings_toggle".to_string(), ActionInfo { deck_targetable: false, value_range: ControlRange::Unit });
 
-        // FX macro knobs (per-deck)
+        // FX knob of a deck
         actions.insert("deck.fx_macro".to_string(), ActionInfo { deck_targetable: true, value_range: ControlRange::Unit });
 
         // Side-specific actions (per physical deck / side)
@@ -255,6 +254,10 @@ impl MappingEngine {
         // multiple deck_indices (e.g., one encoder mapped to loop_size for decks 0-3).
         // select_mapping() determined which action/mode to use; now we collect all
         // sibling mappings that share that action+mode and dispatch to each.
+        // Global actions have no deck and run once.
+        if action.starts_with("global.") {
+            return self.action_to_message(action, event, mapping, 0).into_iter().collect();
+        }
         let mut result: Vec<MidiMessage> = mappings.iter()
             .filter(|m| {
                 let m_action = if shift_held {
@@ -838,13 +841,12 @@ impl MappingEngine {
                 if event.value.is_press() { Some(MidiMessage::Browser(BrowserAction::Back)) } else { None }
             }
 
-            // FX macro knobs (per-deck continuous)
-            "deck.fx_macro" => {
-                let macro_idx = mapping.params.get("macro").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            // FX knob of a deck. Older mappings may have macros 1 to 3, which are gone.
+            "deck.fx_macro" if mapping.params.get("macro").and_then(|v| v.as_u64()).unwrap_or(0) == 0 => {
                 let normalized = self.extract_continuous_value(event, action, mapping, None);
                 normalized.map(|v| MidiMessage::Deck {
                     deck,
-                    action: DeckAction::SetFxMacro { macro_index: macro_idx, value: v },
+                    action: DeckAction::SetFx(v),
                 })
             }
 
@@ -878,13 +880,10 @@ impl MappingEngine {
                 normalized.map(|v| MidiMessage::Global(GlobalAction::SetBpm(v as f64)))
             }
 
-            // FX preset browsing
-            "global.fx_scroll" => {
+            // Beat length of the FX knob moved last
+            "global.fx_length" => {
                 let delta = self.extract_encoder_delta(event, mapping);
-                if delta != 0 { Some(MidiMessage::Global(GlobalAction::FxScroll(delta))) } else { None }
-            }
-            "global.fx_select" => {
-                if event.value.is_press() { Some(MidiMessage::Global(GlobalAction::FxSelect)) } else { None }
+                if delta != 0 { Some(MidiMessage::Global(GlobalAction::FxLength(delta))) } else { None }
             }
             "global.settings_toggle" => {
                 if event.value.is_press() { Some(MidiMessage::Global(GlobalAction::SettingsToggle)) } else { None }
@@ -1093,15 +1092,9 @@ pub fn learn_mode_dispatch(
         }
 
         // FX
-        "deck.fx_macro" => {
-            let macro_idx = get_param();
-            Some(MidiMessage::Deck { deck, action: DeckAction::SetFxMacro { macro_index: macro_idx, value: normalized } })
-        }
-        "global.fx_scroll" => {
-            if delta != 0 { Some(MidiMessage::Global(GlobalAction::FxScroll(delta))) } else { None }
-        }
-        "global.fx_select" => {
-            if is_press { Some(MidiMessage::Global(GlobalAction::FxSelect)) } else { None }
+        "deck.fx_macro" if get_param() == 0 => Some(MidiMessage::Deck { deck, action: DeckAction::SetFx(normalized) }),
+        "global.fx_length" => {
+            if delta != 0 { Some(MidiMessage::Global(GlobalAction::FxLength(delta))) } else { None }
         }
 
         // Global
@@ -1173,5 +1166,13 @@ mod tests {
             .filter_map(|m| m.params.get("slot").and_then(|v| v.as_u64()))
             .collect();
         assert_eq!(slots, vec![0, 1]);
+
+        // Every encoder changes the beat length of the effects with shift
+        let encoders: Vec<_> = config.devices.iter()
+            .flat_map(|d| d.mappings.iter())
+            .filter(|m| m.action == "browser.scroll" || m.action == "deck.loop_size")
+            .collect();
+        assert!(!encoders.is_empty());
+        assert!(encoders.iter().all(|m| m.shift_action.as_deref() == Some("global.fx_length")));
     }
 }

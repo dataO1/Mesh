@@ -7,10 +7,12 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
+use super::audio_pool::AudioPool;
 use super::channel_strip::{ChannelStrip, Glide, GAIN_MS};
 use super::master_clipper::MasterClipper;
 use super::master_limiter::MasterLimiter;
-use crate::types::{StereoBuffer, StereoSample, NUM_DECKS};
+use crate::fx::{Clock, RackHost};
+use crate::types::{StereoBuffer, StereoSample, NUM_DECKS, NUM_STEMS};
 
 /// Lock-free peak level atomics exposed to the UI thread for metering.
 ///
@@ -60,10 +62,28 @@ fn auto_cue_weight(volume: f32) -> f32 {
     ((-K * volume).exp() - EXP_NEG_K) / NORM
 }
 
+/// Effects for the sum of all decks
+pub(crate) struct GlobalFx<'a> {
+    pub master: &'a mut RackHost,
+    /// The same chains for the headphones
+    pub cue: &'a mut RackHost,
+    pub beat: Clock,
+    pub pool: &'a mut AudioPool,
+}
+
+/// Stems of all decks after the faders
+struct StemMix {
+    strips: [[ChannelStrip; NUM_STEMS]; NUM_DECKS],
+    master: [StereoBuffer; NUM_STEMS],
+    cue: [StereoBuffer; NUM_STEMS],
+}
+
 /// Main mixer combining all deck outputs
 pub struct Mixer {
     /// Per-deck channel strips
     channels: [ChannelStrip; NUM_DECKS],
+    /// For effects on the whole mix, which need the stems apart
+    stem_mix: StemMix,
     /// Fader and cue send of every deck
     faders: [Glide; NUM_DECKS],
     cue_sends: [Glide; NUM_DECKS],
@@ -93,6 +113,11 @@ impl Mixer {
         let limiter = MasterLimiter::new();
         Self {
             channels: std::array::from_fn(|_| ChannelStrip::new()),
+            stem_mix: StemMix {
+                strips: std::array::from_fn(|_| std::array::from_fn(|_| ChannelStrip::new())),
+                master: std::array::from_fn(|_| StereoBuffer::silence(super::MAX_BUFFER_SIZE)),
+                cue: std::array::from_fn(|_| StereoBuffer::silence(super::MAX_BUFFER_SIZE)),
+            },
             faders: std::array::from_fn(|_| Glide::new(1.0, GAIN_MS)),
             cue_sends: std::array::from_fn(|_| Glide::new(0.0, GAIN_MS)),
             master_volume: Glide::new(1.0, GAIN_MS),
@@ -174,7 +199,6 @@ impl Mixer {
         master_out: &mut StereoBuffer,
         cue_out: &mut StereoBuffer,
     ) {
-        let buffer_len = master_out.len();
         master_out.fill_silence();
         cue_out.fill_silence();
 
@@ -188,13 +212,8 @@ impl Mixer {
         // This is fast O(n) and must be sequential to avoid race conditions
         let mut channel_peaks = [0.0f32; NUM_DECKS];
         for (deck_idx, buffer) in deck_buffers.iter().enumerate() {
-            let channel = &self.channels[deck_idx];
-            // Cue bus: the auto-cue fades a deck into the headphones while its
-            // fader is down, the CUE button sends it completely
-            let auto = if self.auto_cue { auto_cue_weight(channel.volume) } else { 0.0 };
+            self.aim_faders(deck_idx);
             let (fader, cue_send) = (&mut self.faders[deck_idx], &mut self.cue_sends[deck_idx]);
-            cue_send.set(if channel.cue_enabled { 1.0 } else { auto });
-            fader.set(channel.volume);
 
             let mut deck_peak: f32 = 0.0;
             for ((sample, master), cue) in buffer.iter().zip(master_out.iter_mut()).zip(cue_out.iter_mut()) {
@@ -205,7 +224,72 @@ impl Mixer {
             }
             channel_peaks[deck_idx] = deck_peak;
         }
+        self.finish(channel_peaks, master_out, cue_out);
+    }
 
+    /// The same with effects for the sum of all decks. Filters and faders come
+    /// first, so the effects play on when a deck is faded out.
+    pub(crate) fn process_stems(
+        &mut self,
+        decks: &mut [&mut [StereoBuffer; NUM_STEMS]; NUM_DECKS],
+        fx: GlobalFx,
+        master_out: &mut StereoBuffer,
+        cue_out: &mut StereoBuffer,
+    ) {
+        let frames = master_out.len();
+        let mut jobs = decks.iter_mut().zip(self.stem_mix.strips.iter_mut()).zip(&self.channels);
+        let mut jobs: [_; NUM_DECKS] = std::array::from_fn(|_| jobs.next().expect("four decks"));
+        fx.pool.for_each(&mut jobs, |((stems, strips), channel)| {
+            for (stem, strip) in stems.iter_mut().zip(strips.iter_mut()) {
+                strip.follow(channel);
+                strip.process(stem);
+            }
+        });
+
+        for buffer in self.stem_mix.master.iter_mut().chain(&mut self.stem_mix.cue) {
+            buffer.set_len_from_capacity(frames);
+            buffer.fill_silence();
+        }
+        let mut channel_peaks = [0.0f32; NUM_DECKS];
+        for (deck, stems) in decks.iter().enumerate() {
+            self.aim_faders(deck);
+            let (fader, cue_send) = (&mut self.faders[deck], &mut self.cue_sends[deck]);
+            for i in 0..frames {
+                let (fader, cue_send) = (fader.next(), cue_send.next());
+                let mut sum = StereoSample::silence();
+                for (s, stem) in stems.iter().enumerate() {
+                    let out = stem[i] * fader;
+                    sum += out;
+                    self.stem_mix.master[s].as_mut_slice()[i] += out;
+                    self.stem_mix.cue[s].as_mut_slice()[i] += stem[i] * cue_send;
+                }
+                channel_peaks[deck] = channel_peaks[deck].max(sum.peak());
+            }
+        }
+
+        let beat = fx.beat;
+        let mut jobs = [(fx.master, &mut self.stem_mix.master), (fx.cue, &mut self.stem_mix.cue)];
+        fx.pool.for_each(&mut jobs, |(host, stems)| host.process(stems, &beat));
+
+        for (out, stems) in [(&mut *master_out, &self.stem_mix.master), (&mut *cue_out, &self.stem_mix.cue)] {
+            out.fill_silence();
+            stems.iter().for_each(|stem| out.add_buffer(stem));
+        }
+        self.finish(channel_peaks, master_out, cue_out);
+    }
+
+    /// Set targets for the fader and the cue send of a deck
+    fn aim_faders(&mut self, deck: usize) {
+        // Cue bus: the auto-cue fades a deck into the headphones while its
+        // fader is down, the CUE button sends it completely
+        let channel = &self.channels[deck];
+        let auto = if self.auto_cue { auto_cue_weight(channel.volume) } else { 0.0 };
+        self.cue_sends[deck].set(if channel.cue_enabled { 1.0 } else { auto });
+        self.faders[deck].set(channel.volume);
+    }
+
+    /// Master volume, limiter, meters and headphone mix
+    fn finish(&mut self, channel_peaks: [f32; NUM_DECKS], master_out: &mut StereoBuffer, cue_out: &mut StereoBuffer) {
         // Publish per-channel peaks to UI thread (lock-free)
         for i in 0..NUM_DECKS {
             self.level_atomics.channel_peaks[i].store(channel_peaks[i].to_bits(), Ordering::Relaxed);
@@ -228,7 +312,7 @@ impl Mixer {
         self.level_atomics.master_peak.store(master_peak.to_bits(), Ordering::Relaxed);
 
         // Mix cue/master for headphones (cue_out becomes the headphone output)
-        for i in 0..buffer_len {
+        for i in 0..master_out.len() {
             let master = master_out[i];
             let cue = std::mem::replace(&mut self.cue_delay[self.cue_delay_pos], cue_out[i]);
             self.cue_delay_pos = (self.cue_delay_pos + 1) % self.cue_delay.len();

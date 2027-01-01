@@ -16,6 +16,9 @@ echo "==> mesh-cue"
 # ort crate would link needs a newer glibc.
 cargo build --release -p mesh-cue --features load-dynamic
 
+echo "==> mesh-fx"
+cargo build --release -p mesh-core --bin mesh-fx
+
 echo "==> Libraries"
 RELEASE=$CARGO_TARGET_DIR/release
 rm -rf "$RELEASE/bundled" "$RELEASE/stems-cpp" "$CARGO_TARGET_DIR/debian"

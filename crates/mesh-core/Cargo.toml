@@ -6,16 +6,17 @@ edition.workspace = true
 [features]
 # JACK backend is default for Linux pro-audio; on other platforms it's a no-op
 # Use --no-default-features for CPAL-only builds (Windows/macOS cross-compile)
-default = ["jack-backend", "pd-effects"]
+default = ["jack-backend"]
 # Real-time thread pinning for embedded (OrangePi 5 / RK3588 big.LITTLE)
 # Pins background threads to A76 cores, keeping A55 cores free for RT audio
 embedded-rt = []
 # Use native JACK backend on Linux for pro-audio port routing
 # When disabled, uses CPAL (which supports ALSA/PipeWire on Linux)
 jack-backend = ["dep:jack"]
-# Pure Data effect hosting via libpd-rs (requires libffi)
-# Disable for cross-compilation targets where libffi-sys doesn't build (e.g., Windows)
+# Pure Data patches as effects (needs libpd and libffi). Off by default.
 pd-effects = ["dep:libpd-rs"]
+# CLAP plugins as effects. Off by default.
+clap-effects = ["dep:clack-host", "dep:clack-extensions"]
 
 [dependencies]
 mesh-files.workspace = true
@@ -38,14 +39,16 @@ hound = "3.5"           # WAV file writing for set recording
 chrono = { version = "0.4", default-features = false, features = ["clock"] }  # Local timestamps for recording filenames
 bytemuck = { version = "1.25", features = ["derive"] }
 rubato = "5.2"   # High-quality sample rate conversion
+realfft = "3.5"  # Filters and spectra of the effects
+png = "0.18"     # Spectrograms of the mesh-fx tool
 symphonia = { version = "0.6", features = ["flac"] }  # FLAC audio decoding
 log = "0.4"
 env_logger = "0.11"
 thiserror.workspace = true
 
 # CLAP plugin hosting
-clack-host = { git = "https://github.com/prokopyl/clack.git" }
-clack-extensions = { git = "https://github.com/prokopyl/clack.git", features = ["params", "gui", "latency", "clack-host"] }
+clack-host = { git = "https://github.com/prokopyl/clack.git", optional = true }
+clack-extensions = { git = "https://github.com/prokopyl/clack.git", features = ["params", "gui", "latency", "clack-host"], optional = true }
 
 # Cross-platform audio backend
 cpal.workspace = true
@@ -89,5 +92,9 @@ required-features = []
 name = "suggestions-smoke"
 path = "src/bin/suggestions_smoke.rs"
 required-features = []
+
+[[bin]]
+name = "mesh-fx"
+path = "src/bin/mesh_fx.rs"
 
 [dev-dependencies]

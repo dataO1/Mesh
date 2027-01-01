@@ -427,19 +427,13 @@ static MIXER_CHANNELS: SectionDef = SectionDef {
 
 static EFFECTS_MAPPINGS: &[MappingDef] = &[
     MappingDef { param_key: Some("macro"), param_value: Some(0), uses_physical_deck: true,
-        ..knob("fx.macro.0", "FX Macro 1", "Control parameters of the active FX preset.", "deck.fx_macro") },
-    MappingDef { param_key: Some("macro"), param_value: Some(1), uses_physical_deck: true,
-        ..knob("fx.macro.1", "FX Macro 2", "Control parameters of the active FX preset.", "deck.fx_macro") },
-    MappingDef { param_key: Some("macro"), param_value: Some(2), uses_physical_deck: true,
-        ..knob("fx.macro.2", "FX Macro 3", "Control parameters of the active FX preset.", "deck.fx_macro") },
-    MappingDef { param_key: Some("macro"), param_value: Some(3), uses_physical_deck: true,
-        ..knob("fx.macro.3", "FX Macro 4", "Control parameters of the active FX preset.", "deck.fx_macro") },
+        ..knob("fx.macro.0", "FX Knob", "Effect chain of this knob. Chains are chosen in the settings.", "deck.fx_macro") },
 ];
 
 static EFFECTS: SectionDef = SectionDef {
     id: "effects",
     label: "Effects",
-    description: "FX macro knobs that control the active FX preset's parameters.",
+    description: "The FX knob of each deck. In global mode the four knobs belong to the four global chains.",
     repeat_mode: RepeatMode::PerPhysicalDeck,
     visibility: Visibility::Always,
     mappings: EFFECTS_MAPPINGS,
@@ -453,15 +447,9 @@ static GLOBAL_MAPPINGS: &[MappingDef] = &[
     fader("global.crossfader", "Crossfader",
         "Blend between left and right channels.",
         "mixer.crossfader"),
-    encoder("global.fx_encoder", "FX Preset Encoder",
-        "Scroll through available FX presets for all decks.",
-        "global.fx_scroll"),
-    MappingDef {
-        uses_physical_deck: true,
-        ..button("global.fx_select", "FX Preset Select",
-            "Apply the currently highlighted FX preset.",
-            "global.fx_select", None)
-    },
+    encoder("global.fx_encoder", "FX Beat Length",
+        "Sets the beat length of the FX knob you moved last. Works well on a shifted encoder.",
+        "global.fx_length"),
     fader("global.master_volume", "Master Volume",
         "Main output level.",
         "global.master_volume"),
@@ -497,7 +485,7 @@ static GLOBAL_MAPPINGS: &[MappingDef] = &[
 static GLOBAL: SectionDef = SectionDef {
     id: "global",
     label: "Global Controls",
-    description: "Master volume, cue mix, BPM, suggestion slots, FX preset scrolling, and settings.",
+    description: "Master volume, cue mix, BPM, suggestion slots, FX beat length, and settings.",
     repeat_mode: RepeatMode::Once,
     visibility: Visibility::Always,
     mappings: GLOBAL_MAPPINGS,

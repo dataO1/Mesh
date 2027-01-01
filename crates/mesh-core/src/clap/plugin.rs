@@ -255,6 +255,8 @@ pub struct ClapPluginWrapper {
     output_buffer: Vec<f32>,
     /// Output event buffer for capturing plugin parameter changes
     output_event_buffer: EventBuffer,
+    /// Parameter changes for the next buffer
+    input_event_buffer: EventBuffer,
     /// Channel sender for parameter change notifications
     param_change_sender: Sender<ParamChangeEvent>,
     /// Flag set by host when plugin GUI requests a param flush
@@ -335,6 +337,7 @@ impl ClapPluginWrapper {
                 input_buffer: vec![0.0; stereo_buffer_size],
                 output_buffer: vec![0.0; stereo_buffer_size],
                 output_event_buffer: EventBuffer::with_capacity(32),
+                input_event_buffer: EventBuffer::with_capacity(256),
                 param_change_sender: sender,
                 flush_requested,
                 restart_requested,
@@ -1164,7 +1167,8 @@ impl ClapPluginWrapper {
         }));
 
         // Build input events from parameter changes
-        let mut event_buffer = EventBuffer::with_capacity(param_changes.len());
+        let event_buffer = &mut self.input_event_buffer;
+        event_buffer.clear();
         for &(param_id, value) in param_changes {
             // Skip u32::MAX which is invalid in CLAP
             if param_id == u32::MAX {

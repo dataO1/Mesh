@@ -9,12 +9,13 @@
 //!
 //! Note: Waveform display is handled separately in the unified PlayerCanvas
 
-use iced::widget::{button, column, container, mouse_area, row, scrollable, slider, text, Row, Space};
-use iced::{Background, Center, Color, Element, Fill, Length};
+use iced::widget::{button, column, container, mouse_area, row, slider, text, Row, Space};
+use iced::{Background, Center, Color, Element, Fill};
 
 use mesh_core::engine::Deck;
+use mesh_core::fx::{show_beats, KnobState};
 use mesh_core::types::PlayState;
-use mesh_widgets::{sz, CUE_COLORS, DeckPresetState, DeckPresetMessage, DECK_PRESET_NUM_MACROS};
+use mesh_widgets::{sz, CUE_COLORS};
 
 use super::midi_learn::HighlightTarget;
 
@@ -70,8 +71,8 @@ pub struct DeckView {
     key_match_enabled: bool,
     /// Currently selected stem for effect chain view (0-3)
     selected_stem: usize,
-    /// Deck preset state (shared preset + macros across all stems)
-    deck_preset: DeckPresetState,
+    /// FX knob of this deck
+    fx: KnobState,
     /// Current action button mode (HotCue or Slicer)
     action_mode: ActionButtonMode,
     /// Whether slicer is active (synced from atomics)
@@ -137,10 +138,8 @@ pub enum DeckMessage {
     ToggleStemSolo(usize),
     /// Select stem tab for multiband view
     SelectStem(usize),
-    /// Deck preset message (shared macros + preset selector)
-    DeckPreset(DeckPresetMessage),
-    /// Open multiband editor for a stem (stem_idx) - only used in mapping mode
-    OpenMultibandEditor(usize),
+    /// Turn the FX knob
+    SetFx(f32),
     /// Set action button mode (HotCue or Slicer)
     SetActionMode(ActionButtonMode),
     /// Select slicer preset (0-7) - normal click on slicer pad
@@ -178,7 +177,7 @@ impl DeckView {
             slip_enabled: false,
             key_match_enabled: false,
             selected_stem: 0,       // Start with Vocals selected
-            deck_preset: DeckPresetState::new(),
+            fx: KnobState::default(),
             action_mode: ActionButtonMode::default(),
             slicer_active: false,
             slicer_queue: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
@@ -239,7 +238,7 @@ impl DeckView {
             self.hot_cue_positions[i] = deck.hot_cue(i).map(|hc| hc.position as u64);
         }
 
-        // Sync stem states and multiband containers
+        // Sync stem states
         for i in 0..4 {
             let stem = mesh_core::types::Stem::ALL[i];
             let stem_state = deck.stem(stem);
@@ -247,15 +246,6 @@ impl DeckView {
             // Mute/solo is on StemState itself
             self.stem_muted[i] = stem_state.muted;
             self.stem_soloed[i] = stem_state.soloed;
-
-            // Sync macro values from the multiband to the deck preset state
-            // (macros are shared at deck level, but we read them from the engine's per-stem state)
-            if i == 0 {
-                // Only sync from first stem to avoid overwriting - macros are deck-level
-                for k in 0..DECK_PRESET_NUM_MACROS {
-                    self.deck_preset.macro_values[k] = stem_state.multiband().macro_value(k);
-                }
-            }
         }
     }
 
@@ -319,24 +309,9 @@ impl DeckView {
         }
     }
 
-    /// Set a shared macro knob value
-    pub fn set_deck_macro(&mut self, knob_idx: usize, value: f32) {
-        self.deck_preset.set_macro_value(knob_idx, value);
-    }
-
-    /// Get a shared macro knob value
-    pub fn deck_macro_value(&self, knob_idx: usize) -> f32 {
-        self.deck_preset.macro_value(knob_idx)
-    }
-
-    /// Get mutable reference to the deck preset state
-    pub fn deck_preset_mut(&mut self) -> &mut DeckPresetState {
-        &mut self.deck_preset
-    }
-
-    /// Get reference to the deck preset state
-    pub fn deck_preset(&self) -> &DeckPresetState {
-        &self.deck_preset
+    /// Show a state of the FX knob
+    pub fn set_fx(&mut self, fx: KnobState) {
+        self.fx = fx;
     }
 
     /// Check if key matching is enabled
@@ -540,14 +515,7 @@ impl DeckView {
                     self.selected_stem = stem_idx;
                 }
             }
-            DeckMessage::OpenMultibandEditor(_stem_idx) => {
-                // Handled at app level - opens multiband editor modal
-            }
-            DeckMessage::DeckPreset(ref msg) => {
-                // Update local UI state for immediate feedback
-                self.deck_preset.handle_message(msg.clone());
-                // Actual engine update handled at app level
-            }
+            DeckMessage::SetFx(_) => {} // Handled at app level
             DeckMessage::SetActionMode(mode) => {
                 self.action_mode = mode;
             }
@@ -848,8 +816,7 @@ impl DeckView {
         .spacing(5)
         .align_y(Center);
 
-        // Macro knobs (shared across all stems)
-        let knobs = self.view_chain_knobs(stem_idx);
+        let knobs = self.view_fx_knob();
 
         column![
             row![text("STEM FX").size(sz(10.0)), Space::new().width(Fill), tab_row].align_y(Center),
@@ -860,121 +827,17 @@ impl DeckView {
         .into()
     }
 
-    /// View the deck preset selector
-    ///
-    /// Shows a dropdown to select deck preset.
-    fn view_effect_chain(&self, _stem_idx: usize) -> Element<'_, DeckMessage> {
-        let preset = &self.deck_preset;
 
-        // Preset dropdown button
-        let label = preset
-            .loaded_deck_preset
-            .as_deref()
-            .unwrap_or("No Preset");
-
-        let dropdown_btn = button(
-            row![text(label).size(sz(9.0)), Space::new().width(Fill), text("▾").size(sz(9.0))]
-                .spacing(4)
-                .align_y(Center)
-        )
-        .on_press(DeckMessage::DeckPreset(DeckPresetMessage::TogglePicker))
-        .padding([3, 6])
-        .width(Fill);
-
-        if preset.picker_open {
-            // Show dropdown with preset list
-            let picker_list = self.view_preset_picker_list();
-            column![dropdown_btn, picker_list]
-                .spacing(2)
-                .width(Fill)
-                .into()
-        } else {
-            dropdown_btn.into()
-        }
-    }
-
-    /// View the preset picker dropdown list
-    fn view_preset_picker_list(&self) -> Element<'_, DeckMessage> {
-        let preset = &self.deck_preset;
-        let mut items: Vec<Element<'_, DeckMessage>> = Vec::new();
-
-        // "No Preset" option (passthrough)
-        let no_preset_selected = preset.loaded_deck_preset.is_none();
-        items.push(
-            button(text("(No Preset)").size(sz(9.0)))
-                .on_press(DeckMessage::DeckPreset(DeckPresetMessage::SelectDeckPreset(None)))
-                .padding([3, 8])
-                .width(Fill)
-                .style(if no_preset_selected { preset_item_selected_style } else { preset_item_style })
-                .into(),
-        );
-
-        // Available deck presets
-        for preset_name in &preset.available_deck_presets {
-            let is_selected = preset.loaded_deck_preset.as_ref() == Some(preset_name);
-            let name = preset_name.clone();
-            items.push(
-                button(text(preset_name).size(sz(9.0)))
-                    .on_press(DeckMessage::DeckPreset(DeckPresetMessage::SelectDeckPreset(Some(name))))
-                    .padding([3, 8])
-                    .width(Fill)
-                    .style(if is_selected { preset_item_selected_style } else { preset_item_style })
-                    .into(),
-            );
-        }
-
-        let list = scrollable(column(items).spacing(1).width(Fill))
-            .height(Length::Fixed(120.0));
-
-        container(list)
-            .padding(4)
-            .width(Fill)
-            .style(picker_container_style)
-            .into()
-    }
-
-    /// View the shared macro knobs for the deck preset
-    ///
-    /// These are interactive sliders that control the shared macros in real-time
-    /// across all stems.
-    fn view_chain_knobs(&self, _stem_idx: usize) -> Element<'_, DeckMessage> {
-        let preset = &self.deck_preset;
-
-        let knobs: Vec<Element<DeckMessage>> = (0..DECK_PRESET_NUM_MACROS)
-            .map(|k| {
-                let value = preset.macro_values[k];
-                let name = preset.macro_name(k);
-                // Truncate name if too long. Char-based — byte slicing
-                // crashes on multi-byte UTF-8 at the boundary.
-                let display_name = if name.chars().count() > 4 {
-                    let head: String = name.chars().take(3).collect();
-                    format!("{}…", head)
-                } else {
-                    name.to_string()
-                };
-
-                column![
-                    text(display_name).size(sz(7.0)),
-                    slider(0.0..=1.0, value, move |v| DeckMessage::DeckPreset(
-                        DeckPresetMessage::SetMacro { index: k, value: v }
-                    ))
-                    .step(0.01)  // Ensure continuous control with 100 steps
-                    .width(Fill),
-                ]
-                .spacing(1)
-                .width(Fill)
-                .align_x(Center)
-                .into()
-            })
-            .collect();
-
-        row![
-            text("MACROS").size(sz(9.0)),
-            Row::with_children(knobs).spacing(4).width(Fill),
+    /// FX knob: name of its chain, beat length, position
+    fn view_fx_knob(&self) -> Element<'_, DeckMessage> {
+        let name = self.fx.label();
+        let beats = if self.fx.chain.is_some() { show_beats(self.fx.beats) } else { String::new() };
+        column![
+            row![text("FX").size(sz(9.0)), text(name).size(sz(9.0)), Space::new().width(Fill), text(beats).size(sz(9.0))].spacing(5),
+            slider(0.0..=1.0, self.fx.value, DeckMessage::SetFx).step(0.005).width(Fill),
         ]
-        .spacing(5)
+        .spacing(2)
         .width(Fill)
-        .align_y(Center)
         .into()
     }
 
@@ -1465,8 +1328,7 @@ impl DeckView {
         .spacing(2)
         .align_y(Center);
 
-        // Rotary knobs row
-        let knobs = self.view_chain_knobs_compact(stem_idx);
+        let knobs = self.view_fx_knob();
 
         column![top_row, knobs]
             .spacing(6)
@@ -1474,75 +1336,6 @@ impl DeckView {
             .into()
     }
 
-    /// Compact deck preset selector view
-    fn view_effect_chain_compact(&self, _stem_idx: usize) -> Element<'_, DeckMessage> {
-        let preset = &self.deck_preset;
-
-        // Preset dropdown button
-        let label = preset
-            .loaded_deck_preset
-            .as_deref()
-            .unwrap_or("No Preset");
-
-        let dropdown_btn = button(
-            row![text(label).size(sz(9.0)), Space::new().width(Fill), text("▾").size(sz(9.0))]
-                .spacing(2)
-                .align_y(Center)
-        )
-        .on_press(DeckMessage::DeckPreset(DeckPresetMessage::TogglePicker))
-        .padding(2)
-        .width(Fill);
-
-        if preset.picker_open {
-            // Show dropdown with preset list
-            let picker_list = self.view_preset_picker_list();
-            column![dropdown_btn, picker_list]
-                .spacing(2)
-                .width(Fill)
-                .into()
-        } else {
-            dropdown_btn.into()
-        }
-    }
-
-    /// Compact macro sliders for real-time control (shared across all stems)
-    fn view_chain_knobs_compact(&self, _stem_idx: usize) -> Element<'_, DeckMessage> {
-        let preset = &self.deck_preset;
-
-        let knobs: Vec<Element<DeckMessage>> = (0..DECK_PRESET_NUM_MACROS)
-            .map(|k| {
-                let value = preset.macro_values[k];
-                let name = preset.macro_name(k);
-                // Truncate name if too long. Char-based — byte slicing
-                // crashes on multi-byte UTF-8 at the boundary.
-                let display_name = if name.chars().count() > 3 {
-                    let head: String = name.chars().take(2).collect();
-                    format!("{}…", head)
-                } else {
-                    name.to_string()
-                };
-
-                column![
-                    text(display_name).size(sz(6.0)),
-                    slider(0.0..=1.0, value, move |v| DeckMessage::DeckPreset(
-                        DeckPresetMessage::SetMacro { index: k, value: v }
-                    ))
-                    .step(0.01)  // Ensure continuous control with 100 steps
-                    .width(Fill),
-                ]
-                .spacing(1)
-                .width(Fill)
-                .align_x(Center)
-                .into()
-            })
-            .collect();
-
-        Row::with_children(knobs)
-            .spacing(4)
-            .width(Fill)
-            .align_y(Center)
-            .into()
-    }
 
     /// Horizontal control row: Loop/Slip, Loop size, Beat jump
     fn view_control_row_compact(&self) -> Element<'_, DeckMessage> {
@@ -1904,51 +1697,5 @@ fn format_loop_length(beats: f32) -> String {
         format!("1/{:.0}", 1.0 / beats)
     } else {
         format!("{:.0}", beats)
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Preset picker styles
-// ─────────────────────────────────────────────────────────────────────────────
-
-const PICKER_BG_DARK: Color = Color::from_rgb(0.12, 0.12, 0.14);
-const PICKER_BORDER: Color = Color::from_rgb(0.35, 0.35, 0.40);
-const PICKER_ACCENT: Color = Color::from_rgb(0.3, 0.7, 0.9);
-
-fn preset_item_style(_theme: &iced::Theme, _status: iced::widget::button::Status) -> iced::widget::button::Style {
-    iced::widget::button::Style {
-        background: Some(Background::Color(PICKER_BG_DARK)),
-        text_color: Color::from_rgb(0.9, 0.9, 0.9),
-        border: iced::Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 2.0.into(),
-        },
-        ..Default::default()
-    }
-}
-
-fn preset_item_selected_style(_theme: &iced::Theme, _status: iced::widget::button::Status) -> iced::widget::button::Style {
-    iced::widget::button::Style {
-        background: Some(Background::Color(PICKER_ACCENT)),
-        text_color: Color::WHITE,
-        border: iced::Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 2.0.into(),
-        },
-        ..Default::default()
-    }
-}
-
-fn picker_container_style(_theme: &iced::Theme) -> iced::widget::container::Style {
-    iced::widget::container::Style {
-        background: Some(Background::Color(PICKER_BG_DARK)),
-        border: iced::Border {
-            color: PICKER_BORDER,
-            width: 1.0,
-            radius: 3.0.into(),
-        },
-        ..Default::default()
     }
 }
