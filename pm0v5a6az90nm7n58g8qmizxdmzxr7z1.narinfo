@@ -1,0 +1,10 @@
+StorePath: /nix/store/pm0v5a6az90nm7n58g8qmizxdmzxr7z1-X-Restart-Triggers-systemd-tmpfiles-resetup
+URL: nar/17pnl94lh271za8gxn2skxncp98mqq5x7yz15si23hcr4npbz4m4.nar.xz
+Compression: xz
+FileHash: sha256:17pnl94lh271za8gxn2skxncp98mqq5x7yz15si23hcr4npbz4m4
+FileSize: 184
+NarHash: sha256:0z2mzgnavc0p7x3xxjnrnm1sbq018fimqfns4nq6s47kxbyk60kw
+NarSize: 168
+References: adzav9vjjflk6qrq7zpgipbnqpc6y54p-tmpfiles.d
+Deriver: 8lsw238kx2fj45w3vyaylbcaznjfcpsx-X-Restart-Triggers-systemd-tmpfiles-resetup.drv
+Sig: mesh-embedded:zntx1xQJKOIXjskknLplf4i8qYHcq8irZ1EXbqGJe5Z4KJTz65CvlL49ErQ+YWWeitCaDYmYFbehsMgmCFN5Cg==

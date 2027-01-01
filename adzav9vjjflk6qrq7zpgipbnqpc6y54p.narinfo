@@ -1,0 +1,10 @@
+StorePath: /nix/store/adzav9vjjflk6qrq7zpgipbnqpc6y54p-tmpfiles.d
+URL: nar/0pzb5m9py97x0p2j6c29kxi5qdbvxhpw7062gq1qwcd63ir9dlfg.nar.xz
+Compression: xz
+FileHash: sha256:0pzb5m9py97x0p2j6c29kxi5qdbvxhpw7062gq1qwcd63ir9dlfg
+FileSize: 820
+NarHash: sha256:0b8jvmfkjil37y3gx93xjih9nk8yzxq1dycjkc7rcgfzw6xhbq7y
+NarSize: 5640
+References: 6gkfnmdxvjann7bsm2r47dfwv0d1ji4s-systemd-262.2 90zsx2c9jjmgzccypnfsk0qaj0fiw955-util-linux-2.42.4-lastlog b1fimj1kg62f5k44rjdwifs0kbdms4p8-networkmanager.conf kmvx2c7h9pd3bga8rhd4hapcfjdv507v-lvm2-2.03.41 ni9ay47zaczh69k6yfcwfk4lk60k8d6v-nixos-tmpfiles.d pwi32csjzsg3ipkgflwv5gpdfpi2vpzk-graphics-driver.conf wqywv7naic6sa74ir5vmdivx3101qnl1-ssh-root-provision.conf xj5vzvhnfmy46amrqzar265y94gair80-nix-2.35.6+1
+Deriver: hr449k5jnfpiajzp670nf91d4bg11rbh-tmpfiles.d.drv
+Sig: mesh-embedded:710IMOBcrT7PGHnKj8BDDelpSyO3LyDNVHDpGHJgvNn0sgnHnsbl/zBajc/Jb1b0TysQ5lzvZbe/9j3gRs7AAA==
