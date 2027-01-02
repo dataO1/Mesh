@@ -16,6 +16,7 @@ mod multiband;
 mod phaser;
 mod reverb;
 mod riser;
+pub mod sidechain;
 mod transient;
 mod tremolo;
 mod utility;
@@ -23,11 +24,12 @@ mod utility;
 use super::assets::Loaded;
 use super::param::Spec;
 use super::picture::{Picture, PictureIn, METERS};
-use crate::types::StereoSample;
+use super::dsp::TICK;
+use crate::types::{StereoSample, NUM_STEMS};
 
 /// The moment an effect works in
 #[derive(Debug, Clone, Copy)]
-pub struct Ctx {
+pub struct Ctx<'a> {
     pub bpm: f32,
     /// Position in beats at the start of the step. Bar lines are multiples
     /// of 4. Never jumps while effects sound.
@@ -37,9 +39,11 @@ pub struct Ctx {
     pub input: bool,
     /// Dry/wet of this effect, for effects that mix themselves
     pub mix: f32,
+    /// The four stems as they came in, as long as `audio`. None in tests.
+    pub stems: Option<&'a [[StereoSample; TICK]; NUM_STEMS]>,
 }
 
-impl Ctx {
+impl Ctx<'_> {
     pub fn frames(&self, beats: f32) -> f32 {
         (beats as f64 / self.beats_per_frame) as f32
     }
@@ -90,7 +94,7 @@ pub struct EffectKind {
 }
 
 /// All native effects in the order of the editor's menu
-pub static ALL: [&EffectKind; 20] = [
+pub static ALL: [&EffectKind; 21] = [
     &echo::KIND,
     &reverb::KIND,
     &convolution::KIND,
@@ -107,6 +111,7 @@ pub static ALL: [&EffectKind; 20] = [
     &distortion::CLIPPER,
     &compressor::KIND,
     &multiband::KIND,
+    &sidechain::KIND,
     &transient::KIND,
     &utility::KIND,
     &riser::KIND,
@@ -157,7 +162,7 @@ pub(crate) mod testing {
             let mut out: Vec<_> = (0..frames).map(|i| StereoSample::mono(input(i))).collect();
             for part in out.chunks_mut(TICK) {
                 let beats_per_frame = 2.0 / RATE as f64;
-                let ctx = Ctx { bpm: 120.0, beat: self.frame as f64 * beats_per_frame, beats_per_frame, input: true, mix: self.mix };
+                let ctx = Ctx { bpm: 120.0, beat: self.frame as f64 * beats_per_frame, beats_per_frame, input: true, mix: self.mix, stems: None };
                 self.fx.process(&self.p, &ctx, part);
                 self.frame += part.len();
             }

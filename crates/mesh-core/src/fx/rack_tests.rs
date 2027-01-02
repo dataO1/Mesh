@@ -219,3 +219,16 @@ fn the_follower_hears_only_its_stems() {
     let (loud, quiet) = (out(0.2), out(0.01));
     assert!(loud > 0.75 && quiet < 0.25, "{loud} {quiet}");
 }
+
+/// The bass makes room for the drums, also when the drums are not in the chain's part
+#[test]
+fn sidechain_hears_other_stems() {
+    let mut r = rack("parts:\n- stems: [bass]\n  effects:\n  - use: sidechain\n    amount: 12\n", Neutral::Middle);
+    r.turn(0, 0.5);
+    r.turn(0, 1.0);
+    let alone = run(&mut r, [0.0, 0.0, 0.1, 0.0], 400);
+    assert!((alone[2][255].left - 0.1).abs() < 1e-3);
+    let pushed = run(&mut r, [0.0, 0.5, 0.1, 0.0], 400);
+    assert!(pushed[2][255].left < 0.03, "{}", pushed[2][255].left);
+    assert_eq!(pushed[1][255].left, 0.5);
+}

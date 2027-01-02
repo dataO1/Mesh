@@ -263,6 +263,16 @@ cutoff.
 The gain is computed in dB, with a soft knee, and smoothed there. Attack and release
 then work alike at every level [11].
 
+### Sidechain
+
+`ctx.stems` holds all four stems as they came into the rack, so an effect can listen to one it does not
+change. `sidechain` measures the drums in dB below their strong hits of the last seconds. So
+`amount` is the reduction at a strong hit, for quiet and loud tracks alike. The reference moves slowly
+towards louder hits, so that a single peak does not shift it. The release is a length in beats.
+
+Live there is no lookahead, the first 3 ms of a hit overlap. `sidechain::bake` renders it into a whole
+stem ahead of time and starts twice the attack time earlier.
+
 ### Envelope follower
 
 `fx/follower.rs` turns the level of the music into a value from 0 to 1 and sets itself up:

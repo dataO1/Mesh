@@ -43,7 +43,7 @@ Most DJ software treats stems as an afterthought — mute or solo, maybe a basic
 
 **Effect chains on one knob** — Each FX knob controls a whole chain: several effects, on the stems and frequency bands you choose, in time with the beat. A hall on the vocals, drum hits that hang in the air, a phaser on the bass that leaves the sub alone. Build chains in an editor that shows what every effect does to the sound, or as text files with a command line tool that AI agents can use as well.
 
-**20 native effects without latency** — Echo, four reverbs, convolution, grain shifter, phaser, barber pole, filter tables, multiband compression, build-up generators and more. CLAP plugins and Pure Data patches (with [RAVE](https://github.com/acids-ircam/RAVE) neural audio) are available in builds with their features.
+**21 native effects without latency** — Echo, four reverbs, convolution, grain shifter, phaser, barber pole, filter tables, multiband compression, build-up generators and more. CLAP plugins and Pure Data patches (with [RAVE](https://github.com/acids-ircam/RAVE) neural audio) are available in builds with their features.
 
 **ML-powered library** — During import, neural networks classify genre (400 Discogs categories), detect vocal presence (96% accuracy), and extract audio fingerprints for similarity search. Beat detection uses the [Beat This!](https://github.com/CPJKU/beat_this) model (ISMIR 2024) — eliminates half-tempo errors common with DnB and fast tempos.
 

@@ -176,7 +176,7 @@ mod tests {
             let table = Table::builtin(name).unwrap();
             let mut fx = FilterTable::new(Arc::new(table.clone()));
             let p = [0.0, 2_000.0, 0.4, 1.0, 0.0];
-            let ctx = Ctx { bpm: 120.0, beat: 0.0, beats_per_frame: 1e-5, input: true, mix: 1.0 };
+            let ctx = Ctx { bpm: 120.0, beat: 0.0, beats_per_frame: 1e-5, input: true, mix: 1.0, stems: None };
             let mut x = vec![StereoSample::silence(); 8_192];
             x[0] = StereoSample::mono(1.0);
             fx.process(&p, &ctx, &mut x);

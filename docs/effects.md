@@ -233,6 +233,7 @@ Every effect also has `mix`. Parameters are listed with `mesh-fx list EFFECT`.
 | `bitcrush` | Bitcrush | Old sampler, broken digital |
 | `clipper` | Clipper | Cuts off peaks |
 | `compressor` | Compressor | Evens out the level |
+| `sidechain` | Sidechain | Level drops with the hits of another stem, the drums by default. Tunes itself to the track |
 | `multiband` | Multiband Squeeze | Up and down compression in three bands (OTT style) |
 | `transient` | Transient Shaper | More or less punch and tail |
 | `utility` | Utility | Gain, width, pan |

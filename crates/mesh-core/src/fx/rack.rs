@@ -752,14 +752,15 @@ impl Rack {
         }
         let _no_denormals = NoDenormals::new();
         let per_frame = clock.beats_per_frame();
-        let mut ctx = Ctx { bpm: clock.bpm as f32, beat: clock.beat, beats_per_frame: per_frame, input, mix: 1.0 };
+        let ctx = Ctx { bpm: clock.bpm as f32, beat: clock.beat, beats_per_frame: per_frame, input, mix: 1.0, stems: None };
         for start in (0..frames).step_by(TICK) {
             let n = TICK.min(frames - start);
             let mut part = [EMPTY; NUM_STEMS];
             for (p, b) in part.iter_mut().zip(stems.iter()) {
                 p[..n].copy_from_slice(&b.as_slice()[start..start + n]);
             }
-            ctx.beat = clock.beat + per_frame * start as f64;
+            let came_in = part;
+            let ctx = Ctx { beat: clock.beat + per_frame * start as f64, stems: Some(&came_in), ..ctx };
             for c in &mut self.chains {
                 c.tick(&mut part, n, &ctx, &mut self.live);
             }

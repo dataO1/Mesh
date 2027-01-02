@@ -9,7 +9,7 @@ All notable changes to Mesh are documented in this file.
 ### Added
 
 - **New effects section** — Each FX knob controls a chain of effects on the stems
-  and frequency bands you choose. 20 native effects, all in time with the
+  and frequency bands you choose. 21 native effects, all in time with the
   beat and without latency. Four chains come with Mesh: Reverb Wash, Drum Suspend, Mid
   Band and Build Up.
 

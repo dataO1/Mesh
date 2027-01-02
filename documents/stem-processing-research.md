@@ -74,7 +74,7 @@ Five Bring Me the Horizon songs on drum and bass beats.
 - **Cause, two errors in exactly these three.** The drum comparison (`offbeat` in `mix.py`) moved them by 4 to 6 16ths away from the drop marker, and nothing supports that move. Mesh also has a wrong major for one of the two tracks. By Keysh's keys they needed 3, 5 and -3 semitones and got 0, 2 and 0. Throne and Doomed had neither error.
 - The songs were picked by hand, and for four of the seven also the beat, out of the top of the list. So this was no test of an automatic search.
 
-### Automatic links (`link.py`, not heard yet)
+### Automatic links (`link.py`)
 
 Rules as in Mesh: drop on drop, host tempo, no change of pitch, gain by the LUFS of
 both whole tracks. Hard conditions: the same key by Keysh with at least 60 %
@@ -99,6 +99,24 @@ same key pass it too, so it is a first filter and not proof of a good link.
 - 8 random seeds, Mesh's suggestion engine with Keysh's keys on a copy of the database, both sliders in the middle: 180 suggested tracks, 127 with a link above the threshold.
 - Songs outside 160 to 180 BPM on drum and bass beats: 76 found one. Fourth place, found without help: "Can You Feel My Heart" on Current Value, 128 to 177 BPM.
 - Rubber Band's command line turns a file down when its output clips. All mixes before this (T8, T11) had stretched stems that could be too quiet. Fixed in `common.py`.
+
+#### What the first 20 verdicts taught
+
+The user liked 10 of 20 links without reservation. These rules keep all 10 and drop
+every rejected one. They were made from the same 20, so new links have to confirm them.
+
+| Rule | Evidence |
+|---|---|
+| Lows below 150 Hz of a linked "other" stay 12 dB under the rest | liked: -13.8 dB or less. Disliked or not mentioned: -6.5 to -10 dB |
+| A bass link only if the host's "other" has hardly any lows (-15 dB) | The host's own bass was muted, its share in the files is 0.00. But in neuro much of the bass sits in "other", -5 dB, so two basses were heard |
+| The linked stem is at least 2 dB louder than the one it replaces | liked: +2 to +55 dB |
+| No vocals over vocals, and "vocals+other" needs real vocals | host or donor vocals playing in less than half of the time |
+| Vocals only where the host's "other" is quiet | one case out of key, its host had a strong "other" |
+| Never more than 5 % slower, any amount faster | drum and bass at 125 BPM sounded bad, techno at 174 good |
+
+Sidechain: [3 to 6 dB, attack 1 to 5 ms, release 50 to 150 ms](https://www.edmprod.com/sidechain-compression/)
+are common for bass under a kick. Mesh's new effect `sidechain` is rendered into linked stems: bass 6 dB,
+other 4 dB, vocals 1 dB at strong hits of the host's drums.
 
 ## Instant bootleg, how it could work
 
