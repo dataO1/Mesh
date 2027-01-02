@@ -12,7 +12,7 @@ in `~/.cache/mesh-stem-lab`. They only read the collection.
 
 ## Results
 
-Nobody has judged the audio by ear yet. All numbers below are measured.
+All numbers below are measured. Verdicts by ear are marked.
 
 ### Key detection: the best find
 
@@ -45,6 +45,8 @@ audio on an RTX 5090 laptop.
 - The hint does not help the other stems much. Bass notes agree with the original at 0.82 (0.78 without), and transposing would improve the match in 7 of 12 cases (9 of 12 without). So the harmony is often off.
 - Metalcore and neuro drums agree least.
 
+Heard by the user: not liked at all.
+
 ### T8, stem search
 
 COCOLA vectors for 1118 tracks. Test: take a stem away and look for it in the
@@ -60,12 +62,17 @@ name the best one. In the bootleg lists the first 13 beats lie within 0.1, so
 the order there is close to chance. Key, tempo, energy and a pair of ears still
 decide. The search itself costs almost nothing.
 
+Heard by the user: the mix of the journeys is bad. The stems were matched by plain
+RMS to the first track's stem in that slot, not by LUFS.
+
 ### T11, bootlegs
 
 Five Bring Me the Horizon songs on drum and bass beats.
 
 - **Tempo decides first.** 143 to 149 BPM stretched to 174 is 17 to 22 % faster. "Can You Feel My Heart" (128 BPM) has no beat in range at all.
-- **The beat grid of songs is not good enough.** Judged by the drums, "Sleepwalking" is one beat off, "Empire" and "Kingslayer" six 16ths. The drums of the song are compared with those of the beat and the song is moved (`offbeat` in `mix.py`). "Drown" and "And the Snakes Start to Sing" gave no clear answer and were left out.
+- **Heard by the user:** Throne works really well. Sleepwalking, Empire and Kingslayer do not match.
+- **Cause, two errors in exactly these three.** The drum comparison (`offbeat` in `mix.py`) moved them by 4 to 6 16ths away from the drop marker, and nothing supports that move. Mesh also has a wrong major for one of the two tracks. By Keysh's keys they needed 3, 5 and -3 semitones and got 0, 2 and 0. Throne and Doomed had neither error.
+- The songs were picked by hand, and for four of the seven also the beat, out of the top of the list. So this was no test of an automatic search.
 
 ## Instant bootleg, how it could work
 
@@ -84,7 +91,7 @@ and your own verdicts on pairs.
 | | What | Why it is possible | Effort |
 |---|---|---|---|
 | B1 | Key model with confidence | done as a prototype, 146 numbers | small |
-| B2 | Finding the true 1 from the drum stem | kick and snare on the separated drums, the comparison in `mix.py` gave an answer for five of seven songs, not checked by ear | small |
+| B2 | Finding the true 1 from the drum stem | kick and snare on the separated drums, the comparison in `mix.py` made three songs worse, so it needs another way | small |
 | B3 | Attack list per stem | grid plus SuperFlux. Opens chop, stutter, shuffle, drum morph | small |
 | B4 | Fills and repeating bars | bar similarity per stem, a fill is the bar that differs | small |
 | B5 | Notes of vocals against chords of the beat | note shares per bar from B1's first half, compared per bar | medium |
