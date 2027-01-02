@@ -246,6 +246,12 @@
           pkgs = pkgsPinned;
         };
 
+        # Generates stems (CUDA, so unfree packages only for this one)
+        audioCpp = import ./nix/packages/audio-cpp.nix {
+          pkgs = import nixpkgs { inherit system; config.allowUnfree = true; };
+        };
+        stemLab = import ./nix/apps/stem-lab.nix { inherit pkgs; audio-cpp = audioCpp; };
+
         # =======================================================================
         # Development Shell
         # =======================================================================
@@ -272,10 +278,14 @@
           nn-tilde = nnTilde;
           stems-cpp = common.stemsCpp;
           default = meshBuild;
+        } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          # Experiments with stems, see documents/stem-processing-research.md
+          audio-cpp = audioCpp;
         };
 
         devShells.default = devShell;
         devShells.mlspike = mlspikeShell;
+        devShells.stemlab = stemLab.shell;
 
         # For CI/CD or quick checks
         checks = {
@@ -374,6 +384,11 @@
           embedded-flash = {
             type = "app";
             program = "${embeddedFlashApp}/bin/embedded-flash";
+          };
+          # Generated stems, stem search, key tests (x86_64 with an Nvidia card)
+          stem-lab = {
+            type = "app";
+            program = "${stemLab.app}/bin/stem-lab";
           };
           # Export DB, scrape Beatport, generate BPM comparison report
           bpm-report = {
