@@ -74,6 +74,32 @@ Five Bring Me the Horizon songs on drum and bass beats.
 - **Cause, two errors in exactly these three.** The drum comparison (`offbeat` in `mix.py`) moved them by 4 to 6 16ths away from the drop marker, and nothing supports that move. Mesh also has a wrong major for one of the two tracks. By Keysh's keys they needed 3, 5 and -3 semitones and got 0, 2 and 0. Throne and Doomed had neither error.
 - The songs were picked by hand, and for four of the seven also the beat, out of the top of the list. So this was no test of an automatic search.
 
+### Automatic links (`link.py`, not heard yet)
+
+Rules as in Mesh: drop on drop, host tempo, no change of pitch, gain by the LUFS of
+both whole tracks. Hard conditions: the same key by Keysh with at least 60 %
+confidence, energy rank within 0.2, the stems really play at the drop, another
+artist. Tempo is open, slow donors count in double time.
+
+The score learns from the tracks themselves: a track's own stem against stems of
+other tracks in the same key. Share of pairs in which the own stem wins, on hosts
+the model had not seen (50 % is guessing):
+
+| | Hosts | Notes per half beat | Attacks | COCOLA | All |
+|---|---|---|---|---|---|
+| Vocals | 100 | 52 % | 62 % | 63 % | 62 % |
+| Other | 417 | 68 % | 57 % | 64 % | 72 % |
+| Vocals and other | 37 | 77 % | 66 % | 63 % | 79 % |
+| Bass | 678 | 58 % | 64 % | 63 % | 72 % |
+
+Notes per half beat say more than the key alone, except for vocals. The threshold
+is the score that half of the own stems reach. 16 to 38 % of random stems in the
+same key pass it too, so it is a first filter and not proof of a good link.
+
+- 8 random seeds, Mesh's suggestion engine with Keysh's keys on a copy of the database, both sliders in the middle: 180 suggested tracks, 127 with a link above the threshold.
+- Songs outside 160 to 180 BPM on drum and bass beats: 76 found one. Fourth place, found without help: "Can You Feel My Heart" on Current Value, 128 to 177 BPM.
+- Rubber Band's command line turns a file down when its output clips. All mixes before this (T8, T11) had stretched stems that could be too quiet. Fixed in `common.py`.
+
 ## Instant bootleg, how it could work
 
 1. At import: find the parts of each song with strong vocals or melody, their key with confidence, tempo and true 1.

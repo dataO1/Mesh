@@ -7,6 +7,7 @@ COMMANDS = {
     "index": "prepares the library for the stem search",
     "fit": "tests the stem search on the library",
     "fitmodel": "trains and tests our own fit score",
+    "link": "finds stems to link for suggested tracks",
     "mix": "mixes and bootlegs out of the stem search",
     "key": "compares key detection, also on single stems",
     "keymodel": "trains and tests a small key model on stems",

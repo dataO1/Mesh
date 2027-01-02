@@ -19,11 +19,13 @@ def library():
     `export_analysis` (mesh-core) and `dump_track_list` (mesh-cue) write."""
     tracks = json.load(open(CACHE / "analysis.json"))["tracks"]
     with open(CACHE / "tracks.csv") as f:
-        drops = {r["path"]: int(r["drop_marker"]) for r in csv.DictReader(f) if r["drop_marker"]}
+        rows = {r["path"]: r for r in csv.DictReader(f) if r["drop_marker"]}
+    drops = {k: int(r["drop_marker"]) for k, r in rows.items()}
     out = []
     for t in tracks:
         if t.get("bpm") and t.get("key") and t["path"] in drops and os.path.exists(t["path"]):
             t["drop"] = drops[t["path"]]
+            t["track_id"] = int(rows[t["path"]]["track_id"])
             t["bar"] = 240.0 / t["bpm"] * SR
             t["id"] = Path(t["path"]).stem
             out.append(t)
@@ -52,11 +54,14 @@ def stretch(x, ratio=1.0, semitones=0.0):
     if abs(ratio - 1) < 1e-4 and abs(semitones) < 1e-3:
         return x
     import tempfile
+    # Rubber Band turns the whole file down when its output clips, so leave room
+    room = 4 * max(1.0, float(np.abs(x).max()))
     with tempfile.TemporaryDirectory() as d:
-        sf.write(f"{d}/a.wav", x, SR, subtype="FLOAT")
+        sf.write(f"{d}/a.wav", x / room, SR, subtype="FLOAT")
         subprocess.run(["rubberband", "-3", "-q", "-t", str(ratio), "-p", str(semitones), f"{d}/a.wav", f"{d}/b.wav"],
                        check=True, capture_output=True)
         y, _ = sf.read(f"{d}/b.wav", dtype="float32", always_2d=True)
+    y = y * room
     n = int(round(len(x) * ratio))
     return np.pad(y, ((0, max(0, n - len(y))), (0, 0)))[:n]
 
