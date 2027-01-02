@@ -7,9 +7,10 @@
 use std::path::Path;
 
 use super::assets::Assets;
-use super::chain::{kind_of, travel, Chain, Tails};
+use super::chain::{kind_of, travel, Chain, Source, Tails};
 use super::dsp::{Crossover, NoDenormals, Ramp, RATE, TICK};
 use super::effects::{Ctx, Effect, EffectKind, Mix};
+use super::follower::Listener;
 use super::live::LiveSender;
 use super::param::{Kind, Setting};
 use super::settings::Neutral;
@@ -29,7 +30,7 @@ const LONGEST: usize = 30 * QUIET;
 /// Width of the neutral zone on each side
 pub const NEUTRAL_ZONE: f32 = 0.02;
 
-type Frame = [StereoSample; TICK];
+pub(super) type Frame = [StereoSample; TICK];
 const EMPTY: Frame = [StereoSample { left: 0.0, right: 0.0 }; TICK];
 
 /// Time of the current buffer
@@ -57,7 +58,9 @@ pub enum Edit {
     Beats(f32),
     Tails(Tails),
     Neutral(Neutral),
-    Route { right: bool, index: u16, route: Route },
+    Route { source: Source, index: u16, route: Route },
+    /// How the envelope follower listens
+    Follower { low_cut: f32, high_cut: f32, speed: f32 },
 }
 
 /// A checked knob mapping. Small, because it travels through the queue to
@@ -104,6 +107,32 @@ pub fn follow<'a>(routes: impl Iterator<Item = &'a Route>, own: f32, amount: f32
     at.unwrap_or(own)
 }
 
+/// Part of the knob's way after which the envelope follower moves values all the way
+const FULL_SWING: f32 = 1.0 / 3.0;
+
+/// How far the envelope follower may go at this `amount` of the knob. Close
+/// to neutral it starts small, so that nothing jumps.
+pub fn swing_depth(amount: f32) -> f32 {
+    (amount.abs() / FULL_SWING).min(1.0)
+}
+
+/// Where the envelope follower takes a value, on its 0–1 scale. `own` is the
+/// value of the effect, `now` where the knob has it, `out` the follower.
+/// Near an end of the scale the whole way moves inwards (`shift`), so that
+/// the value does not stick to the end.
+pub fn swing<'a>(routes: impl Iterator<Item = &'a Route>, own: f32, now: f32, out: f32, depth: f32, shift: bool, scale: impl Fn(Setting) -> f32) -> f32 {
+    let (mut at, mut low, mut high) = (0.0, 0.0f32, 0.0f32);
+    for r in routes {
+        let from = r.from.map_or(own, &scale) - own;
+        let to = scale(r.to) - own;
+        at += from + (to - from) * travel(out, r.curve, r.range);
+        low += from.min(to);
+        high += from.max(to);
+    }
+    let room = if !shift { 0.0 } else { (1.0 - now - depth * high).min(0.0) + (-now - depth * low).max(0.0) };
+    (now + depth * at + room).clamp(0.0, 1.0)
+}
+
 /// Everything a chain needs to be built
 #[derive(Debug, Clone)]
 pub struct Slot {
@@ -129,7 +158,8 @@ struct Def {
 
 impl Def {
     /// Move towards the targets. `snap` arrives at once.
-    fn update(&mut self, index: usize, routes: &[Route], amount: f32, beats: f32, bpm: f32, snap: bool) {
+    fn update(&mut self, index: usize, routes: &[Route], audio: &[Route], out: f32, amount: f32, beats: f32, bpm: f32, snap: bool) {
+        let depth = swing_depth(amount);
         let real = |s: Setting| match s {
             Setting::Plain(v) => v,
             Setting::Time(t) => t.beats(beats, bpm),
@@ -151,12 +181,21 @@ impl Def {
                 continue;
             }
             let off = target - self.units[p];
-            if off != 0.0 || snap {
+            let mut audio = audio.iter().filter(|r| r.moves(index, Some(p))).peekable();
+            if audio.peek().is_some() {
+                self.units[p] = if snap { target } else { self.units[p] + off * SMOOTH };
+                self.values[p] = spec.from_unit(swing(audio, own, self.units[p], out, depth, true, |s| spec.to_unit(real(s))));
+            } else if off != 0.0 || snap {
                 self.units[p] = if snap || off.abs() < 1e-4 { target } else { self.units[p] + off * SMOOTH };
                 self.values[p] = spec.from_unit(self.units[p]);
             }
         }
-        let mut mix = follow(routes.iter().filter(|r| r.moves(index, None)), self.mix, amount, |s| if let Setting::Plain(v) = s { v } else { 0.0 });
+        let plain = |s| if let Setting::Plain(v) = s { v } else { 0.0 };
+        let mut mix = follow(routes.iter().filter(|r| r.moves(index, None)), self.mix, amount, plain);
+        let mut audio = audio.iter().filter(|r| r.moves(index, None)).peekable();
+        if audio.peek().is_some() {
+            mix = swing(audio, self.mix, mix, out, depth, false, plain);
+        }
         if !self.on {
             mix = 0.0;
         }
@@ -315,6 +354,7 @@ struct Run {
     defs: Vec<Def>,
     /// Left and right half
     routes: [Vec<Route>; 2],
+    listener: Option<Listener>,
     parts: Vec<Part>,
     latency: usize,
     gate: f32,
@@ -360,6 +400,13 @@ impl Run {
     fn tick(&mut self, stems: &mut [Frame; NUM_STEMS], n: usize, ctx: &Ctx, live: &mut Option<LiveSender>) {
         let amount = self.amount();
         let engaged = amount != 0.0;
+        // Also at neutral, so that it knows the music when the knob is turned
+        if let Some(l) = &mut self.listener {
+            l.listen(stems, n, ctx.bpm);
+            if let (Some(live), Some(point)) = (live.as_mut(), l.point()) {
+                live.follower(point);
+            }
+        }
         self.without_input = if ctx.input { 0 } else { self.without_input.saturating_add(n) };
         self.released = if engaged { 0 } else { self.released.saturating_add(n) };
         if self.asleep && (!engaged || !ctx.input) {
@@ -373,8 +420,9 @@ impl Run {
         let snap = self.asleep;
         self.tail_side = right;
         self.asleep = false;
+        let (audio, out) = self.listener.as_ref().map_or((&[][..], 0.0), |l| (&l.routes[..], l.out()));
         for (i, d) in self.defs.iter_mut().enumerate() {
-            d.update(i, &self.routes[right as usize], if engaged { amount.abs() } else { self.last }, self.beats, ctx.bpm, snap);
+            d.update(i, &self.routes[right as usize], audio, out, if engaged { amount.abs() } else { self.last }, self.beats, ctx.bpm, snap);
         }
         if engaged {
             self.last = amount.abs();
@@ -501,9 +549,19 @@ impl Run {
                     self.armed = knob_amount(self.raw, neutral) == 0.0;
                 }
             }
-            Edit::Route { right, index, route } => {
-                if let Some(r) = self.routes[right as usize].get_mut(index as usize) {
+            Edit::Route { source, index, route } => {
+                let list = match source {
+                    Source::Left => Some(&mut self.routes[0]),
+                    Source::Right => Some(&mut self.routes[1]),
+                    Source::Audio => self.listener.as_mut().map(|l| &mut l.routes),
+                };
+                if let Some(r) = list.and_then(|l| l.get_mut(index as usize)) {
                     *r = route;
+                }
+            }
+            Edit::Follower { low_cut, high_cut, speed } => {
+                if let Some(l) = &mut self.listener {
+                    l.set(low_cut, high_cut, speed);
                 }
             }
         }
@@ -524,13 +582,22 @@ impl Rack {
         let widest = |s: &Slot| s.chain.parts.iter().map(|p| p.stems.len()).max().unwrap_or(0);
         let mut slots: Vec<&Slot> = slots.iter().collect();
         slots.sort_by_key(|s| widest(s));
-        let uses: Vec<[bool; NUM_STEMS]> = slots.iter().flat_map(|s| &s.chain.parts).map(|p| std::array::from_fn(|i| p.has(i))).collect();
+        // A follower that listens to its own choice of stems needs them separate too
+        let uses: Vec<[bool; NUM_STEMS]> = slots
+            .iter()
+            .flat_map(|s| {
+                let heard = &s.chain.follower.stems;
+                let follower = (!heard.is_empty()).then(|| std::array::from_fn(|i| heard.iter().any(|h| *h as usize == i)));
+                follower.into_iter().chain(s.chain.parts.iter().map(|p| std::array::from_fn(|i| p.has(i))))
+            })
+            .collect();
 
         let mut at = 0;
         let mut chains = Vec::new();
         for slot in slots {
             let in_chain = |e: String| format!("{}: {e}", slot.chain.name);
             slot.chain.check().map_err(|e| in_chain(e.to_string()))?;
+            at += !slot.chain.follower.stems.is_empty() as usize;
             let mut defs = Vec::new();
             for e in slot.chain.effects() {
                 let kind = kind_of(&e.kind).map_err(in_chain)?;
@@ -589,7 +656,7 @@ impl Rack {
                 latency += part_latency;
                 parts.push(Part { groups, others: std::array::from_fn(|_| Hold::new(part_latency)), touched: stems });
             }
-            let routes = |right| slot.chain.knob.side(right).iter().map(|m| Route::new(&slot.chain, m).map_err(in_chain)).collect::<Result<Vec<_>, _>>();
+            let routes = |right| slot.chain.moves(Source::half(right)).iter().map(|m| Route::new(&slot.chain, m).map_err(in_chain)).collect::<Result<Vec<_>, _>>();
             chains.push(Run {
                 knob: slot.knob,
                 neutral: slot.neutral,
@@ -598,6 +665,7 @@ impl Rack {
                 beats: slot.beats.unwrap_or(slot.chain.beats),
                 tails: slot.chain.tails,
                 routes: [routes(false)?, routes(true)?],
+                listener: Listener::new(&slot.chain, live.is_some()).map_err(in_chain)?,
                 defs,
                 parts,
                 latency,
@@ -660,6 +728,11 @@ impl Rack {
         self.chains.iter().all(|c| c.asleep || c.resting)
     }
 
+    /// What the envelope follower of the first chain does now
+    pub fn follower(&self) -> Option<super::follower::FollowerPoint> {
+        self.chains.first()?.listener.as_ref().map(Listener::now)
+    }
+
     /// Forget all audio
     pub fn reset(&mut self) {
         self.chains.iter_mut().for_each(Run::sleep);
@@ -669,7 +742,8 @@ impl Rack {
     /// one of their buffers.
     pub fn process(&mut self, stems: &mut [StereoBuffer; NUM_STEMS], clock: &Clock) {
         let frames = stems[0].len();
-        if self.chains.iter().all(|c| c.asleep && c.amount() == 0.0 && c.latency == 0) {
+        let rests = self.chains.iter().all(|c| c.asleep && c.amount() == 0.0 && c.latency == 0);
+        if rests && self.chains.iter().all(|c| c.listener.is_none()) {
             return;
         }
         let input = stems.iter().any(|b| b.iter().any(|s| s.left != 0.0 || s.right != 0.0));
@@ -693,7 +767,7 @@ impl Rack {
                 b.as_mut_slice()[start..start + n].copy_from_slice(&p[..n]);
             }
         }
-        if let Some(live) = &mut self.live {
+        if let Some(live) = self.live.as_mut().filter(|_| !rests) {
             live.pass();
         }
     }

@@ -5,7 +5,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length};
 use mesh_core::fx::effects;
 use mesh_core::fx::param::{Kind, Spec, Value};
 use mesh_core::fx::rack::NEUTRAL_ZONE;
-use mesh_core::fx::{show_beats, EffectKind, Neutral, StemName, Tails};
+use mesh_core::fx::{show_beats, EffectKind, Neutral, Source, StemName, Tails};
 use mesh_widgets::sz;
 
 use super::dial::Dial;
@@ -16,7 +16,7 @@ use crate::ui::message::Message;
 pub const WELL: Color = Color::from_rgb(0.07, 0.07, 0.085);
 const PANEL: Color = Color::from_rgb(0.10, 0.10, 0.12);
 const CARD: Color = Color::from_rgb(0.145, 0.145, 0.17);
-const EDGE: Color = Color::from_rgb(0.24, 0.24, 0.28);
+pub const EDGE: Color = Color::from_rgb(0.24, 0.24, 0.28);
 pub const GRID: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
 pub const TRACK: Color = Color::from_rgb(0.26, 0.26, 0.30);
 pub const TEXT: Color = Color::from_rgb(0.92, 0.92, 0.94);
@@ -25,6 +25,9 @@ const WARN: Color = Color::from_rgb(0.95, 0.55, 0.35);
 /// Colours of the two knob halves
 pub const LEFT: Color = Color::from_rgb(0.98, 0.62, 0.25);
 pub const RIGHT: Color = Color::from_rgb(0.30, 0.78, 0.95);
+
+/// Colour of the envelope follower
+pub const AUDIO: Color = Color::from_rgb(0.66, 0.92, 0.36);
 
 const PICTURE: (f32, f32) = (216.0, 116.0);
 const CELL: f32 = 66.0;
@@ -173,7 +176,11 @@ fn chain<'a>(editor: &'a FxEditor, stems: [Color; 4]) -> El<'a> {
         let more = row![small("+ Part for other stems", Some(Msg::AddPart))];
         scrollable(column(parts).push(more).spacing(8)).width(Length::Fill).height(Length::Fill).into()
     };
-    column![title, middle, knob(editor)].spacing(8).width(Length::Fill).height(Length::Fill).into()
+    let mut all = column![title, middle];
+    if editor.layer == Layer::Audio || !c.follower.moves.is_empty() {
+        all = all.push(super::follower::view(editor, stems));
+    }
+    all.push(knob(editor)).spacing(8).width(Length::Fill).height(Length::Fill).into()
 }
 
 /// All effects to choose from
@@ -347,19 +354,20 @@ fn dial_cell<'a>(editor: &'a FxEditor, effect: usize, param: Option<usize>, name
     let value = editor.value(effect, param);
     let unit = value.as_ref().map_or(0.0, |v| editor.unit(effect, param, v));
     let own = editor.own_unit(effect, param);
-    let way = |right: bool| {
-        let (_, m) = editor.mapping(right, effect, param)?;
+    let way = |source: Source| {
+        let (_, m) = editor.mapping(source, effect, param)?;
         Some((m.from.as_ref().map_or(own, |f| editor.unit(effect, param, f)), editor.unit(effect, param, &m.to)))
     };
-    let ways = [if editor.neutral() == Neutral::Middle { way(false) } else { None }, way(true)];
-    let in_layer = editor.layer.right().map(|right| ways[right as usize].is_some());
+    let ways = [if editor.neutral() == Neutral::Middle { way(Source::Left) } else { None }, way(Source::Right), editor.swing(effect, param)];
+    let in_layer = editor.layer.source().map(|source| editor.mapping(source, effect, param).is_some());
     let mut dial = Dial::new(unit, match editor.layer {
         Layer::Base => color,
         Layer::Left => LEFT,
         Layer::Right => RIGHT,
+        Layer::Audio => AUDIO,
     }, move |u| Msg::Set(effect, param, u));
     if in_layer == Some(false) {
-        // Not moved by this half
+        // Not moved by this layer
         dial.color = DIM;
     }
     let spec = param.and_then(|p| Some(&editor.def(effect)?.1.params[p]));
@@ -404,12 +412,13 @@ fn knob(editor: &FxEditor) -> El<'_> {
         layers = layers.push(choice("end of left half", editor.layer == Layer::Left, LEFT, Msg::Layer(Layer::Left)));
     }
     layers = layers.push(choice(if middle { "end of right half" } else { "end of the knob" }, editor.layer == Layer::Right, RIGHT, Msg::Layer(Layer::Right)));
+    layers = layers.push(choice("envelope follower", editor.layer == Layer::Audio, AUDIO, Msg::Layer(Layer::Audio)));
 
     let focus: El = match editor.focus.and_then(|(e, p)| Some((p, editor.def(e)?.1))) {
         Some((param, kind)) => about(editor, param, kind),
         None => text("Choose a value to see what it does and to type it in.").size(sz(11.0)).color(DIM).into(),
     };
-    let left = column![layers, focus].spacing(8).width(Length::Fixed(440.0));
+    let left = column![layers, focus].spacing(8).width(Length::Fixed(530.0));
     container(row![dial, left, mappings(editor)].spacing(16)).padding(10).width(Length::Fill).height(Length::Fixed(190.0)).style(|_| panel(WELL, EDGE)).into()
 }
 
@@ -436,21 +445,25 @@ fn about<'a>(editor: &'a FxEditor, param: Option<usize>, kind: &'static EffectKi
     .into()
 }
 
-/// What the chosen half moves
+/// What the chosen half or the envelope follower moves
 fn mappings(editor: &FxEditor) -> El<'_> {
-    let Some(right) = editor.layer.right() else {
-        return container(text("In neutral the chain is off. Turn the knob to hear it.\nChoose a half, then turn dials to where that half should take them.\nThe ring around each dial shows the way: orange for left, blue for right.").size(sz(11.0)).color(DIM))
+    let Some(source) = editor.layer.source() else {
+        return container(text("In neutral the chain is off. Turn the knob to hear it.\nChoose a half, then turn dials to where that half should take them.\nChoose envelope follower, then turn dials to where the loudest moments should take them.\nRings show the ways: orange for left, blue for right, green for the music.").size(sz(11.0)).color(DIM))
             .center_y(Length::Fill)
             .width(Length::Fill)
             .into();
     };
-    let color = if right { RIGHT } else { LEFT };
-    let list = editor.chain.knob.side(right);
+    let (color, empty) = match source {
+        Source::Left => (LEFT, "This half does nothing yet. Turn a dial of an effect."),
+        Source::Right => (RIGHT, "This half does nothing yet. Turn a dial of an effect."),
+        Source::Audio => (AUDIO, "The music moves nothing yet. Turn a dial of an effect to where the loudest moments should take it.\nIt moves by that way from wherever the knob has it."),
+    };
+    let list = editor.chain.moves(source);
     if list.is_empty() {
-        return container(text("This half does nothing yet. Turn a dial of an effect.").size(sz(11.0)).color(DIM)).center_y(Length::Fill).width(Length::Fill).into();
+        return container(text(empty).size(sz(11.0)).color(DIM)).center_y(Length::Fill).width(Length::Fill).into();
     }
     let wide = |t: &'static str, w: f32| text(t).size(sz(9.0)).color(DIM).width(Length::Fixed(w));
-    let head = row![wide("moves", 120.0), wide("start", 92.0), wide("end", 72.0), wide("curve: early to late", 100.0), wide("part of the way", 150.0)].spacing(8);
+    let head = row![wide("moves", 120.0), wide(if source == Source::Audio { "quiet" } else { "start" }, 92.0), wide(if source == Source::Audio { "loud" } else { "end" }, 82.0), wide("curve: early to late", 100.0), wide("part of the way", 150.0)].spacing(8);
     let rows = list.iter().enumerate().filter_map(|(i, m)| {
         let (effect, param) = editor.mapped(i)?;
         let end = |v: &Value, which: End| {
@@ -468,7 +481,7 @@ fn mappings(editor: &FxEditor) -> El<'_> {
         let line = row![
             button(text(&m.set).size(sz(11.0)).color(TEXT)).padding(0).width(Length::Fixed(120.0)).style(button::text).on_press(Msg::Focus(effect, param)),
             container(start).width(Length::Fixed(92.0)),
-            container(end(&m.to, End::To)).width(Length::Fixed(72.0)),
+            container(end(&m.to, End::To)).width(Length::Fixed(82.0)),
             slider(-1.0..=1.0f32, m.curve, move |c| Msg::MapCurve(i, c)).step(0.05f32).width(Length::Fixed(100.0)),
             slider(0.0..=1.0f32, m.range[0], move |r| Msg::MapRange(i, 0, r)).step(0.05f32).width(Length::Fixed(71.0)),
             slider(0.0..=1.0f32, m.range[1], move |r| Msg::MapRange(i, 1, r)).step(0.05f32).width(Length::Fixed(71.0)),

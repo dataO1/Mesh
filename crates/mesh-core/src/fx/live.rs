@@ -5,11 +5,14 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 
 use super::effects::Effect;
+use super::follower::FollowerPoint;
 use super::picture::METERS;
 use crate::types::StereoSample;
 
 /// Audio for the spectrum: input and output as mono
 const TAP: usize = 16_384;
+/// Points of the envelope follower, about 5 seconds
+const POINTS: usize = 1_024;
 
 struct EffectLive {
     meters: [AtomicU32; METERS],
@@ -27,12 +30,14 @@ struct Shared {
 pub struct LiveSender {
     shared: Arc<Shared>,
     audio: rtrb::Producer<[f32; 2]>,
+    follower: rtrb::Producer<FollowerPoint>,
 }
 
 /// Editor side
 pub struct LiveView {
     shared: Arc<Shared>,
     audio: rtrb::Consumer<[f32; 2]>,
+    follower: rtrb::Consumer<FollowerPoint>,
 }
 
 pub fn channel(effects: usize) -> (LiveSender, LiveView) {
@@ -40,7 +45,8 @@ pub fn channel(effects: usize) -> (LiveSender, LiveView) {
     let effects = (0..effects).map(|_| EffectLive { meters: std::array::from_fn(|_| zero()) }).collect();
     let shared = Arc::new(Shared { effects, passes: zero(), selected: AtomicUsize::new(0) });
     let (producer, consumer) = rtrb::RingBuffer::new(TAP);
-    (LiveSender { shared: shared.clone(), audio: producer }, LiveView { shared, audio: consumer })
+    let (points, drawn) = rtrb::RingBuffer::new(POINTS);
+    (LiveSender { shared: shared.clone(), audio: producer, follower: points }, LiveView { shared, audio: consumer, follower: drawn })
 }
 
 impl LiveSender {
@@ -56,6 +62,10 @@ impl LiveSender {
                 let _ = self.audio.push([mono(i), mono(o)]);
             }
         }
+    }
+
+    pub(super) fn follower(&mut self, point: FollowerPoint) {
+        let _ = self.follower.push(point);
     }
 
     pub(super) fn pass(&mut self) {
@@ -75,6 +85,11 @@ impl LiveView {
 
     pub fn meters(&self, effect: usize) -> [f32; METERS] {
         self.shared.effects.get(effect).map_or([0.0; METERS], |e| std::array::from_fn(|i| f32::from_bits(e.meters[i].load(Relaxed))))
+    }
+
+    /// The envelope follower since the last call, one point per 256 frames
+    pub fn follower(&mut self) -> Vec<FollowerPoint> {
+        std::iter::from_fn(|| self.follower.pop().ok()).collect()
     }
 
     /// Input and output of the selected effect since the last call

@@ -1,0 +1,40 @@
+name: Mid Band
+about: 'A wide bandpass without resonance that opens upwards with every hit. Bass and synths above 120 Hz, the sub stays. Right: higher. Left: deeper.'
+beats: 1
+tails: cut
+parts:
+- stems: [bass, other]
+  split: [120]
+  bands:
+  - []
+  - - use: filter
+      id: band
+      mode: bandpass
+      cutoff: 900
+      resonance: 0
+      slope: '12'
+      width: 10
+    - use: utility
+      id: level
+knob:
+  left:
+  - set: band.width
+    to: 2
+    range: [0, 0.4]
+  - set: band.cutoff
+    to: 350
+  - set: level.gain
+    to: 3
+  right:
+  - set: band.width
+    to: 2
+    range: [0, 0.4]
+  - set: band.cutoff
+    to: 1500
+  - set: level.gain
+    to: 3
+follower:
+  low_cut: 120
+  moves:
+  - set: band.cutoff
+    to: 3000

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use iced::widget::canvas::{self, path::Arc, Canvas, Event, Path, Stroke};
 use iced::{keyboard, mouse, Color, Element, Length, Point, Radians, Rectangle, Renderer, Theme};
 
-use super::view::{DIM, LEFT, RIGHT, TEXT, TRACK};
+use super::view::{AUDIO, DIM, LEFT, RIGHT, TEXT, TRACK};
 
 /// Way in pixels from one end to the other
 const TRAVEL: f32 = 180.0;
@@ -21,8 +21,8 @@ pub struct Dial<'a, M> {
     /// Where the arc of the value begins
     pub origin: f32,
     pub color: Color,
-    /// Ways of the left and right half: from, to
-    pub ways: [Option<(f32, f32)>; 2],
+    /// Ways of the left half, the right half and the envelope follower: from, to
+    pub ways: [Option<(f32, f32)>; 3],
     /// Where the value is now
     pub now: Option<f32>,
     pub focused: bool,
@@ -32,7 +32,7 @@ pub struct Dial<'a, M> {
 
 impl<'a, M: Clone + 'a> Dial<'a, M> {
     pub fn new(value: f32, color: Color, on_change: impl Fn(f32) -> M + 'a) -> Self {
-        Self { value, origin: 0.0, color, ways: [None, None], now: None, focused: false, on_change: Box::new(on_change), on_reset: None }
+        Self { value, origin: 0.0, color, ways: [None; 3], now: None, focused: false, on_change: Box::new(on_change), on_reset: None }
     }
 
     pub fn view(self, size: f32) -> Element<'a, M> {
@@ -106,8 +106,8 @@ impl<M: Clone> canvas::Program<M> for Dial<'_, M> {
         if (self.value - self.origin).abs() > 0.002 {
             frame.stroke(&arc(inner, self.origin, self.value), line(self.color, 3.0));
         }
-        // Ways of the two halves around the dial
-        for (way, color, radius) in [(self.ways[0], LEFT, outer), (self.ways[1], RIGHT, outer)] {
+        // Ways of the two halves around the dial, that of the music inside
+        for (way, color, radius) in [(self.ways[0], LEFT, outer), (self.ways[1], RIGHT, outer), (self.ways[2], AUDIO, inner - 3.8)] {
             if let Some((from, to)) = way {
                 frame.stroke(&arc(radius, from, to), line(Color { a: 0.85, ..color }, 1.8));
                 frame.fill(&Path::circle(at(to, radius), 2.0), color);

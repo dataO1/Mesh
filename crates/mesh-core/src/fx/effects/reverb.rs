@@ -7,6 +7,7 @@
 use super::*;
 use crate::fx::dsp::*;
 use crate::fx::param::{Kind::*, Spec};
+use crate::fx::shift::Shifter;
 
 const MODES: &[&str] = &["room", "hall", "plate", "slap"];
 const PARAMS: &[Spec] = &[
@@ -21,6 +22,8 @@ const PARAMS: &[Spec] = &[
     Spec::number("width", "Width", "", Linear, (0.0, 2.0), 1.0, "Stereo width of the tail"),
     Spec::number("duck", "Duck", "dB", Linear, (0.0, 24.0), 0.0, "Tail gets quieter while the input is loud"),
     Spec::choice("freeze", "Freeze", &["off", "on"], "Holds the tail forever and lets nothing new in"),
+    Spec::number("pitch", "Pitch", "st", Linear, (-24.0, 24.0), 0.0, "How far the climbing part of the tail moves on each round, in semitones"),
+    Spec::number("climb", "Climb", "", Linear, (0.0, 1.0), 0.0, "How much of the tail goes through the reverb again, moved by Pitch. At 12 st it rises in octaves and stays in tune"),
 ];
 
 pub static KIND: EffectKind = EffectKind {
@@ -76,6 +79,13 @@ struct Reverb {
     sway: [Ramp; LINES],
     input: Ramp,
     duck: Ducker,
+    shifter: Shifter,
+    /// How much goes around again
+    again: Ramp,
+    /// Tail of the last frame
+    tail: StereoSample,
+    /// Keeps lows from piling up in the climbing loop
+    loop_cut: Svf,
 }
 
 impl Reverb {
@@ -91,8 +101,19 @@ impl Reverb {
             sway: [Ramp::default(); LINES],
             input: Ramp::new(1.0),
             duck: Ducker::default(),
+            shifter: Shifter::default(),
+            again: Ramp::default(),
+            tail: StereoSample::silence(),
+            loop_cut: Svf::cut(Shape::HighPass, 120.0),
         }
     }
+}
+
+/// More than this and the tail could grow on its own. Large steps up leave at
+/// the top after a few rounds, small steps and steps down pile up.
+fn climb_limit(pitch: f32) -> f32 {
+    let up = (pitch / 12.0).clamp(0.0, 1.0);
+    0.55 + 0.6 * up * up
 }
 
 /// Level of a line after one pass, for 60 dB in `decay` seconds
@@ -118,7 +139,7 @@ fn mix_lines(x: &mut [f32; LINES]) {
 
 impl Effect for Reverb {
     fn process(&mut self, p: &[f32], _: &Ctx, audio: &mut [StereoSample]) {
-        let &[mode, decay, size, predelay, low, high, damping, motion, width, duck, freeze] = p else { return };
+        let &[mode, decay, size, predelay, low, high, damping, motion, width, duck, freeze, pitch, climb] = p else { return };
         let (mode, frozen, n) = (&MODE[(mode as usize).min(3)], freeze > 0.5, audio.len());
         self.cut.set(low, high);
         self.input.aim(if frozen { 0.0 } else { 1.0 }, n);
@@ -150,9 +171,24 @@ impl Effect for Reverb {
         // About the same loudness for short and long decays
         let level = mode.tail * 0.9 / (1.0 + 0.35 * decay.min(8.0)).sqrt();
 
+        let ratio = 2f32.powf(pitch / 12.0);
+        // Long tails gather more energy, and bent down it piles up in the lows
+        let again = if frozen { 0.0 } else { climb * climb_limit(pitch) / (1.0 + 0.04 * decay) };
+        self.again.aim(again, n);
+        let climbing = again > 0.0 || self.again.now() > 1e-6;
+        if !climbing {
+            self.shifter.reset();
+        }
+
         for s in audio.iter_mut() {
             let dry = *s;
-            self.pre.push(self.cut.process(dry * self.input.next()));
+            let back = if climbing {
+                let moved = self.shifter.process(self.tail, ratio) * self.again.next();
+                self.loop_cut.process(map(moved, soft_limit))
+            } else {
+                StereoSample::silence()
+            };
+            self.pre.push(self.cut.process((dry + back) * self.input.next()));
             let x = self.pre.read(wait - 1);
 
             let mut early = [0.0f32; 2];
@@ -189,7 +225,8 @@ impl Effect for Reverb {
             for i in 0..LINES {
                 self.lines[i].push(StereoSample::mono(out[i] + 0.353_553_4 * fed[i % 2]));
             }
-            let wet = wet * level + StereoSample::new(early[0], early[1]) * (0.5 * mode.early);
+            self.tail = wet * level;
+            let wet = self.tail + StereoSample::new(early[0], early[1]) * (0.5 * mode.early);
             *s = widen(wet, width) * self.duck.gain(dry, duck);
         }
     }
@@ -198,6 +235,10 @@ impl Effect for Reverb {
         self.pre.clear();
         self.cut.reset();
         self.diffuse.iter_mut().flatten().for_each(Delay::clear);
+        self.shifter.reset();
+        self.again = Ramp::default();
+        self.tail = StereoSample::silence();
+        self.loop_cut.reset();
         self.lines.iter_mut().for_each(Delay::clear);
         self.damp = [0.0; LINES];
         self.length = [0.0; LINES];
@@ -251,6 +292,42 @@ mod tests {
         rig.run(|_| 0.0, 480_000);
         let late = rms(&rig.run(|_| 0.0, 48_000));
         assert!((early - late).abs() < 3.0, "{early} dB, 10 s later {late} dB");
+    }
+
+    #[test]
+    fn the_tail_climbs_in_octaves() {
+        for (pitch, hz) in [(12.0, [1_000.0, 2_000.0]), (-12.0, [500.0, 250.0])] {
+            let tone = if pitch > 0.0 { 500.0 } else { 1_000.0 };
+            let run = |climb: f32| Rig::new("reverb", &[("pitch", pitch), ("climb", climb), ("decay", 6.0), ("motion", 0.0), ("damping", 0.2), ("low_cut", 60.0)]).run(sine(tone, 0.3), 432_000);
+            let near = |out: &[crate::types::StereoSample], hz: f32| (-15..=15).map(|d| level_at(&out[384_000..], hz + d as f32)).fold(-120.0, f32::max);
+            let (plain, climbing) = (run(0.0), run(1.0));
+            let levels = [near(&climbing, tone), near(&climbing, hz[0]), near(&climbing, hz[1])];
+            // Grain would be heard as a level that jumps from one 10 ms block to the next
+            let jump = |out: &[crate::types::StereoSample]| {
+                let blocks: Vec<f32> = out[384_000..].chunks(480).map(rms).collect();
+                blocks.windows(2).map(|b| (b[1] - b[0]).abs()).sum::<f32>() / blocks.len() as f32
+            };
+            let jump = jump(&climbing);
+            assert!(jump < 0.3, "{pitch} st: {jump} dB");
+            assert!(near(&plain, hz[0]) < levels[0] - 50.0);
+            assert!(levels[1] > levels[0] - 14.0 && levels[2] > levels[1] - 14.0, "{pitch} st: {levels:?}");
+        }
+    }
+
+    /// The loop through the pitch shifter must lose energy at every setting
+    #[test]
+    fn a_climbing_tail_dies_away() {
+        let noise = |i: usize| ((i as u32).wrapping_mul(2_654_435_761) >> 8) as f32 / 16_777_216.0 - 0.5;
+        for pitch in [-12.0, 0.3, 2.0, 7.0, 12.0] {
+            for (mode, decay) in [(0.0, 1.0), (1.0, 8.0), (2.0, 30.0)] {
+                let set = [("pitch", pitch), ("climb", 1.0), ("mode", mode), ("decay", decay), ("damping", 0.0), ("low_cut", 20.0), ("high_cut", 20_000.0)];
+                let mut rig = Rig::new("reverb", &set);
+                let loud = rms(&rig.run(noise, 192_000)[144_000..]);
+                let early = rms(&rig.run(|_| 0.0, 48_000));
+                let later = rms(&rig.run(|_| 0.0, 192_000)[144_000..]);
+                assert!(loud < 6.0 && later < early - 2.0, "{pitch} st, {decay} s: {loud}, then {early} and {later} dB");
+            }
+        }
     }
 
     #[test]

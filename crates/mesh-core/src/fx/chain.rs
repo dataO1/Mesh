@@ -6,7 +6,7 @@ use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
 use super::effects::{self, EffectKind};
-use super::param::{read_beats, show_beats, Setting, Value};
+use super::param::{read_beats, show_beats, Kind, Setting, Value};
 
 /// Most effects in one chain
 pub const MAX_EFFECTS: usize = 32;
@@ -25,6 +25,8 @@ pub struct Chain {
     pub parts: Vec<Part>,
     #[serde(default)]
     pub knob: Knob,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub follower: FollowerDef,
 }
 
 /// What happens to echoes and reverbs when the knob returns to neutral
@@ -237,13 +239,48 @@ pub struct Knob {
     pub right: Vec<Mapping>,
 }
 
-impl Knob {
-    pub fn side(&self, right: bool) -> &Vec<Mapping> {
-        if right { &self.right } else { &self.left }
-    }
+/// What moves parameters
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Halves of the knob
+    Left,
+    Right,
+    /// The envelope follower
+    Audio,
+}
 
-    pub fn side_mut(&mut self, right: bool) -> &mut Vec<Mapping> {
-        if right { &mut self.right } else { &mut self.left }
+impl Source {
+    pub const ALL: [Source; 3] = [Source::Left, Source::Right, Source::Audio];
+
+    pub fn half(right: bool) -> Self {
+        if right { Source::Right } else { Source::Left }
+    }
+}
+
+/// Envelope follower of the chain. The louder the music, the further it
+/// moves its parameters. Threshold, range, attack and release are learned
+/// from the music, see [`super::follower`].
+///
+/// Its mappings have the format of the knob's: `to` is where the loudest
+/// moments take the value of the effect. This way is added to wherever the
+/// knob has the value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FollowerDef {
+    /// Stems it listens to. Empty: all stems of the chain.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stems: Vec<StemName>,
+    /// It hears only what is between these, in Hz
+    pub low_cut: f32,
+    pub high_cut: f32,
+    /// 2 is twice as fast as learned
+    pub speed: f32,
+    pub moves: Vec<Mapping>,
+}
+
+impl Default for FollowerDef {
+    fn default() -> Self {
+        Self { stems: Vec::new(), low_cut: 120.0, high_cut: 20_000.0, speed: 1.0, moves: Vec::new() }
     }
 }
 
@@ -281,6 +318,9 @@ pub fn travel(amount: f32, curve: f32, range: [f32; 2]) -> f32 {
 
 fn is_zero(v: &f32) -> bool {
     *v == 0.0
+}
+fn is_default(f: &FollowerDef) -> bool {
+    *f == FollowerDef::default()
 }
 fn whole() -> [f32; 2] {
     [0.0, 1.0]
@@ -339,7 +379,8 @@ enum Place {
     Part(usize, &'static str),
     /// Number of the effect in the file, key
     Effect(usize, String),
-    Mapping(bool, usize, &'static str),
+    Mapping(Source, usize, &'static str),
+    Follower(&'static str),
 }
 
 /// Kind of an effect by its name in chain files
@@ -356,7 +397,7 @@ pub fn kind_of(key: &str) -> Result<&'static EffectKind, String> {
 
 impl Chain {
     pub fn empty(name: &str) -> Self {
-        Self { name: name.into(), about: String::new(), beats: 1.0, tails: Tails::Ring, parts: vec![Part::default()], knob: Knob::default() }
+        Self { name: name.into(), about: String::new(), beats: 1.0, tails: Tails::Ring, parts: vec![Part::default()], knob: Knob::default(), follower: FollowerDef::default() }
     }
 
     /// Read and check a chain file
@@ -395,6 +436,22 @@ impl Chain {
         self.parts.iter_mut().flat_map(Part::all_mut)
     }
 
+    pub fn moves(&self, source: Source) -> &Vec<Mapping> {
+        match source {
+            Source::Left => &self.knob.left,
+            Source::Right => &self.knob.right,
+            Source::Audio => &self.follower.moves,
+        }
+    }
+
+    pub fn moves_mut(&mut self, source: Source) -> &mut Vec<Mapping> {
+        match source {
+            Source::Left => &mut self.knob.left,
+            Source::Right => &mut self.knob.right,
+            Source::Audio => &mut self.follower.moves,
+        }
+    }
+
     /// Effect and parameter of a mapping. The parameter is None for `mix`.
     pub fn target(&self, set: &str) -> Result<(usize, Option<usize>), String> {
         let (id, key) = set.split_once('.').ok_or_else(|| format!("`{set}` must name an effect and a parameter, like `reverb.decay`"))?;
@@ -414,6 +471,13 @@ impl Chain {
                 Err(format!("`{}` has no parameter `{key}`. It has: {}, mix", def.kind, known.join(", ")))
             }
         }
+    }
+
+    /// Lengths cannot: effects would jump between them
+    pub fn can_follow_audio(&self, effect: usize, param: Option<usize>) -> bool {
+        let Some(param) = param else { return true };
+        let kind = self.effects().nth(effect).and_then(|e| kind_of(&e.kind).ok());
+        kind.and_then(|k| k.params.get(param)).is_some_and(|s| !s.is_stepped() && s.kind != Kind::Time)
     }
 
     fn check_places(&self) -> Result<(), (Place, String)> {
@@ -452,10 +516,16 @@ impl Chain {
         if ids.len() > MAX_EFFECTS {
             return Err((Place::Top("parts"), format!("{} effects are too many, {MAX_EFFECTS} is the limit", ids.len())));
         }
-        for right in [false, true] {
-            for (i, m) in self.knob.side(right).iter().enumerate() {
-                let at = |key| Place::Mapping(right, i, key);
+        if let Some((key, text)) = self.follower.problem() {
+            return Err((Place::Follower(key), text));
+        }
+        for source in Source::ALL {
+            for (i, m) in self.moves(source).iter().enumerate() {
+                let at = |key| Place::Mapping(source, i, key);
                 let (effect, param) = self.target(&m.set).map_err(|e| (at("set"), e))?;
+                if source == Source::Audio && !self.can_follow_audio(effect, param) {
+                    return Err((at("set"), format!("`{}` is a length and cannot follow the music", m.set)));
+                }
                 let check = |v: &Value| match param {
                     None => match v {
                         Value::Number(n) if (0.0..=1.0).contains(n) => Ok(()),
@@ -508,10 +578,15 @@ fn find_line(text: &str, place: &Place) -> Option<usize> {
             (start..end).find(|&i| is(lines[i], key)).or(Some(start))
         }
         Place::Effect(n, key) => nested(after(0, "parts")?, "use", *n, key),
-        Place::Mapping(right, n, key) => {
-            let knob = after(0, "knob")?;
-            nested(after(knob, if *right { "right" } else { "left" })?, "set", *n, key)
+        Place::Mapping(source, n, key) => {
+            let (block, list) = match source {
+                Source::Left => ("knob", "left"),
+                Source::Right => ("knob", "right"),
+                Source::Audio => ("follower", "moves"),
+            };
+            nested(after(after(0, block)?, list)?, "set", *n, key)
         }
+        Place::Follower(key) => after(after(0, "follower")?, key),
     };
     index.map(|i| i + 1)
 }
@@ -543,6 +618,11 @@ knob:
   - set: saturator.mix
     to: 1
     curve: 0.5
+follower:
+  speed: 2
+  moves:
+  - set: sweep.center
+    to: 2000
 ";
 
     #[test]
@@ -569,6 +649,9 @@ knob:
             ("to: 3", "to: 30", 19, "between 0 and 4"),
             ("saturator.mix", "sat.mix", 20, "no effect with the id `sat`"),
             ("curve: 0.5", "curve: 5", 22, "`curve`"),
+            ("speed: 2", "speed: 9", 24, "between 0.25 and 4"),
+            ("sweep.center", "sweep.rate", 26, "is a length"),
+            ("to: 2000", "to: 90000", 27, "between 60"),
             ("name: Test", "nam: Test", 1, "unknown field"),
         ];
         for (old, new, line, text) in cases {

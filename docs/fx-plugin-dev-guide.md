@@ -112,6 +112,8 @@ files, the editor, the knob and `mesh-fx` know it from there.
   `Signed` for values that need fine steps around zero.
 - Something that follows the music is a `Spec::time`. Its default is a multiple
   of the chain's beat length.
+- The envelope follower can move every number, several times per second. Smooth values
+  over a few milliseconds that click when they jump (see `center` in the phaser).
 - `Spec::choice` and `Spec::asset` cannot follow the knob. Split a choice
   into a number if people will want to move it.
 - The help text says what one hears, not how it works.
@@ -159,7 +161,8 @@ runs on. Measured in the release build on a desktop processor, for one instance:
 | multiband | 0.38 | transient | 0.12 |
 | filter_table | 0.34 | compressor | 0.08 |
 | grain | 0.24 | tremolo | 0.07 |
-| phaser | 0.24 | riser | 0.07 |
+| phaser, 6 notches | 0.24 | riser | 0.07 |
+| phaser, 48 notches | 1.1 | reverb with `climb` | 2.5 |
 | shepard | 0.24 | filter | 0.06 |
 | clipper | 0.22 | eq, bitcrush, utility | 0.05 |
 
@@ -222,6 +225,12 @@ each line: `g = 10^(-3 · length / decay)`.
   other so that no pitch wobble remains.
 - Damping is one low-pass per line, with its gain at 0 Hz set to `g`.
 
+`climb` feeds the tail back to the input through a pitch shifter. The shifted sound is
+only heard after another trip through the hall, and in octaves it stays in tune with
+the track. A shifter with fading readers in a delay line is heard as grain on a tail, so
+`Shifter` (`fx/shift.rs`) moves the peaks of a spectrum (Laroche and Dolson 1999). It smears attacks
+over 85 ms, which a tail hides and a drum does not.
+
 `convolution` splits the impulse response [6]: the first part is computed
 directly, without delay, longer parts with FFT blocks that grow along the
 response. The work of the large blocks is spread over time, so no buffer takes
@@ -253,6 +262,27 @@ cutoff.
 
 The gain is computed in dB, with a soft knee, and smoothed there. Attack and release
 then work alike at every level [11].
+
+### Envelope follower
+
+`fx/follower.rs` turns the level of the music into a value from 0 to 1 and sets itself up:
+
+- Level: mean square over 4 ms after a high-pass at 120 Hz, in dB.
+- Attack and release come from the mean time between two onsets, as in [12], within
+  3 to 15 ms and 25 to 350 ms.
+- Range: a histogram of the level in steps of 1 dB, in which the weight of old values halves every 4 s.
+  The 10th and 90th percentile are the learned range. Gaps, more than 36 dB below
+  the loud parts, are not counted. Percentiles ignore single peaks, which a running minimum and maximum
+  would follow for seconds.
+- Output: a logistic curve with 0.1 and 0.9 at the two percentiles. It never reaches its ends, so
+  nothing gets stuck there.
+- The range is at least 3 dB wide, or a steady tone would become noise.
+
+`rack::swing` adds the result to the knob's value on the 0 to 1 scale of the parameter. If the way would leave
+the scale, all of it moves inwards.
+
+A row of second-order all-pass filters is better for this than a long comb delay: a delay that
+jumps with each hit bends the pitch.
 
 ### Sync to the beat
 
@@ -295,3 +325,4 @@ Builds with the features `clap-effects` and `pd-effects` can use `clap:<id>` and
 9. EPFL, [Granular synthesis](https://lcav.gitbook.io/dsp-labs/granular-synthesis/effect_description). Sound on Sound, [Granular Synthesis](https://www.soundonsound.com/techniques/granular-synthesis)
 10. J. O. Smith, [Creating Minimum Phase Filters](https://ccrma.stanford.edu/~jos/filters/Creating_Minimum_Phase_Filters.html)
 11. Giannoulis, Massberg, Reiss, Digital Dynamic Range Compressor Design, JAES 2012
+12. D. Moffat, M. Sandler, [Adaptive ballistics control of dynamic range compression](https://djmoffat.github.io/files/19748.pdf). Giannoulis, Massberg, Reiss, Parameter Automation in a Dynamic Range Compressor, JAES 2013

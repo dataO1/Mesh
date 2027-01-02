@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use super::chain::{Chain, StemName};
 use super::dsp::{db, Noise, RATE};
+use super::follower::FollowerPoint;
 use super::rack::{Clock, Rack};
 use super::settings::Neutral;
 use crate::types::{StereoBuffer, StereoSample, NUM_STEMS};
@@ -98,9 +99,62 @@ impl Material {
     }
 }
 
+/// What the envelope follower did
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FollowerReport {
+    /// Learned at the end
+    pub low_db: f32,
+    pub high_db: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    /// Output in the second half, 0 to 1: the lowest 5 %, the middle, the
+    /// highest 5 %
+    pub output: [f32; 3],
+    /// Share of the time below 0.02 and above 0.98
+    pub at_the_ends: f32,
+    /// How often it rises from below 0.35 to above 0.65
+    pub rises_per_beat: f32,
+}
+
+impl FollowerReport {
+    fn new(points: &[FollowerPoint], beats: f64) -> Option<Self> {
+        let last = points.last()?;
+        let half = &points[points.len() / 2..];
+        let mut out: Vec<f32> = half.iter().map(|p| p.out).collect();
+        let (mut rises, mut up) = (0, false);
+        for o in &out {
+            if !up && *o > 0.65 {
+                (rises, up) = (rises + 1, true);
+            } else if *o < 0.35 {
+                up = false;
+            }
+        }
+        out.sort_by(f32::total_cmp);
+        let at = |share: f32| out[((out.len() - 1) as f32 * share) as usize];
+        let ends = out.iter().filter(|o| !(0.02..=0.98).contains(*o)).count();
+        Some(Self {
+            low_db: last.low,
+            high_db: last.high,
+            attack_ms: last.attack_ms,
+            release_ms: last.release_ms,
+            output: [at(0.05), at(0.5), at(0.95)],
+            at_the_ends: ends as f32 / out.len() as f32,
+            rises_per_beat: (rises as f64 / (0.5 * beats)) as f32,
+        })
+    }
+}
+
+pub struct Rendered {
+    /// Sum of all stems
+    pub audio: Vec<StereoSample>,
+    /// Share of real time used
+    pub load: f32,
+    pub follower: Option<FollowerReport>,
+}
+
 /// Render with a knob that moves. `knob` gives the position (-1 to 1) for
-/// each beat. Returns the sum of all stems and the share of real time used.
-pub fn render(chain: &Chain, library: &Path, material: &Material, tail_beats: f64, knob: impl Fn(f64) -> f32) -> Result<(Vec<StereoSample>, f32), String> {
+/// each beat.
+pub fn render(chain: &Chain, library: &Path, material: &Material, tail_beats: f64, knob: impl Fn(f64) -> f32) -> Result<Rendered, String> {
     let mut rack = Rack::single(chain, Neutral::Middle, library)?;
     rack.arm();
     let total = material.frames() + (tail_beats * material.beat() as f64) as usize;
@@ -109,6 +163,7 @@ pub fn render(chain: &Chain, library: &Path, material: &Material, tail_beats: f6
     let mut clock = Clock { bpm: material.bpm, beat: 0.0 };
     let started = Instant::now();
     let mut busy = 0.0;
+    let mut points = Vec::new();
     while out.len() < total {
         let n = BUFFER.min(total - out.len());
         for (buffer, stem) in stems.iter_mut().zip(&material.stems) {
@@ -124,12 +179,14 @@ pub fn render(chain: &Chain, library: &Path, material: &Material, tail_beats: f6
         rack.turn(0, raw);
         rack.process(&mut stems, &clock);
         busy += (started.elapsed() - before).as_secs_f64();
+        points.extend(rack.follower());
         for i in 0..n {
             out.push(stems.iter().fold(StereoSample::silence(), |a, b| a + b[i]));
         }
         clock.beat += n as f64 * clock.beats_per_frame();
     }
-    Ok((out, (busy / (total as f64 / RATE as f64)) as f32))
+    let load = (busy / (total as f64 / RATE as f64)) as f32;
+    Ok(Rendered { audio: out, load, follower: FollowerReport::new(&points, clock.beat) })
 }
 
 /// Names and upper ends of the bands in the report
@@ -353,7 +410,7 @@ mod tests {
     fn neutral_changes_nothing() {
         let material = Material::example(174.0, 4);
         let chain = super::super::chain::Chain::parse(include_str!("chains/build-up.yaml")).unwrap();
-        let (out, _) = render(&chain, Path::new(""), &material, 0.0, |_| 0.0).unwrap();
+        let out = render(&chain, Path::new(""), &material, 0.0, |_| 0.0).unwrap().audio;
         for (i, o) in out.iter().enumerate() {
             let sum = material.stems.iter().fold(StereoSample::silence(), |a, s| a + s[i]);
             assert!((o.left - sum.left).abs() < 1e-5);

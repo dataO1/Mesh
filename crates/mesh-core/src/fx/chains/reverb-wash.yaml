@@ -39,7 +39,7 @@ knob:
     curve: -0.3
   - set: echo.feedback
     from: 0.3
-    to: 0.85
+    to: 0.5
   - set: thin.cutoff
     to: 260
     range: [0.3, 1]

@@ -43,8 +43,8 @@ to change it for the knob you moved last.
 |-------|------|-------|
 | Reverb Wash | Ping-pong echo | A hall that swallows the mix |
 | Drum Suspend | Drum hits hang in the air and bend down | The same, bending up |
-| Neuro Phaser | Talking formants | Deep synced phaser. Bass and other above 150 Hz, the sub stays clean |
-| Build Up | The build sinks into the dark | Tension rises. Return to neutral for the drop, all tails stop |
+| Mid Band | The same, deeper | A wide bandpass without resonance that opens upwards with every hit. Bass and other above 120 Hz, the sub stays |
+| Build Up | The tail of the track falls and everything gets dark | The tail of the track climbs in octaves and gets brighter. Neutral is the drop |
 
 ### On the USB stick
 
@@ -69,9 +69,30 @@ Click **Effects** in the header. The chain plays on the loaded track while you w
    - **effect values**: the sound in neutral and the start of both halves
    - **end of left half** / **end of right half**: turn a dial to where that half should
      take it. A ring around the dial shows the way, orange for left and blue for right.
+   - **envelope follower**: turn a dial to where the loudest moments should take it, see
+     below. Its ring is green.
 5. Turn the big knob to hear it. The list next to it holds all values that the chosen half moves,
    with start, end, curve and the part of the way in which they move.
 6. **Save**.
+
+### Envelope follower
+
+Lets the music move dials: the louder it is, the further they go. Each chain has one. What it
+adds starts from wherever the knob has the value, and grows over the first third of the
+knob's way.
+
+It sets itself up. From the last seconds of the music it learns
+
+- **threshold and range**: the levels between which the music moves. A quiet and a loud track
+  both use almost the whole way. Peaks bend towards the end and do not stick to it.
+- **attack and release**: short for fast hits, long for slow notes.
+
+It also listens while the knob is at neutral, so it is ready when you turn it. The panel shows the last
+5 seconds: on top the music (grey), its level (white line) and the learned range (green
+band), below how far the dials are moved. Settings: the stems it hears, the frequencies
+(above 120 Hz by default, so that a steady sub does not hide the hits) and the speed.
+
+Times and choices cannot follow the music.
 
 | Dial | |
 |------|-|
@@ -124,6 +145,19 @@ knob:
     curve: 0.3             # -1 acts early, 0 evenly, 1 late
 ```
 
+The envelope follower has its own block, with the same kind of list as the knob:
+
+```yaml
+follower:
+  stems: [bass]            # left out: all stems of the chain
+  low_cut: 120             # Hz, hears only what is above, default 120
+  high_cut: 20000          # and below this, default 20000
+  speed: 1                 # 2 is twice as fast as learned, 0.25 to 4
+  moves:
+  - set: phaser.center
+    to: 3000               # where the loudest moments take the value of the effect
+```
+
 - Without `split`, a part has `effects:` instead of `bands:`. With it, `effects:` work
   before the split.
 - Values are in real units. What is left out has its default.
@@ -162,7 +196,7 @@ Input is a built-in loop of drums, bass, chords and voice. Use `--in TRACK.flac 
 
 | File | Shows |
 |------|-------|
-| `report.json` | Loudness, peak, brightness, width, mono compatibility, movement, hits per beat, level per band, CPU use: dry, at each position, and the change |
+| `report.json` | Loudness, peak, brightness, width, mono compatibility, movement, hits per beat, level per band, CPU use: dry, at each position, and the change. For the envelope follower: learned range, attack, release, and how much of 0 to 1 it uses |
 | `knob+1.png` ... | Spectrogram, dry on top and wet below, with lines on the beats |
 | `sweep-*.png` | The knob on its way from neutral to each end |
 | `release-*.png` | The knob at its end and back to neutral in the middle: what the tails do |
@@ -185,14 +219,14 @@ Every effect also has `mix`. Parameters are listed with `mesh-fx list EFFECT`.
 | Effect | Name | What it does |
 |--------|------|--------------|
 | `echo` | Echo | Delay in time with the beat |
-| `reverb` | Reverb | Room, hall, plate and slap |
+| `reverb` | Reverb | Room, hall, plate and slap. `climb` sends the tail around again, moved by `pitch`: a riser |
 | `convolution` | Convolution | Reverb from an impulse response |
 | `grain` | Grain Shifter | Pitch in grains, suspends and freezes hits |
-| `phaser` | Phaser | Moving notches. Mix 0.5 gives the deepest notches |
+| `phaser` | Phaser | 1 to 48 moving notches. Mix 0.5 gives the deepest notches |
 | `flanger` | Flanger / Chorus | Moving comb filter, or thickening with several voices |
 | `barberpole` | Barber Pole | Endless rise or fall, frequency shifter |
 | `tremolo` | Tremolo / Pan | Level or position moves with the beat |
-| `filter` | Filter | Low-pass, high-pass, band-pass, notch |
+| `filter` | Filter | Low-pass, high-pass, band-pass with adjustable width, notch |
 | `filter_table` | Filter Table | Morphs through a table of filter curves |
 | `eq` | EQ | Cuts, shelves and bells |
 | `saturator` | Saturator | Harmonics and grit, with hardly any aliasing |

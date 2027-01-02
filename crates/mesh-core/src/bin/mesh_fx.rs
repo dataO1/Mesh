@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use mesh_core::fx::analyse::{self, Material, Measures};
+use mesh_core::fx::analyse::{self, FollowerReport, Material, Measures};
 use mesh_core::fx::param::{Kind, Spec};
 use mesh_core::fx::{effects, Chain, EffectKind, Library, StemName};
 use serde::Serialize;
@@ -116,6 +116,7 @@ struct ParamInfo {
     values: String,
     default: String,
     follows_knob: bool,
+    follows_audio: bool,
     help: &'static str,
 }
 
@@ -126,7 +127,7 @@ fn param_info(s: &Spec) -> ParamInfo {
         Kind::Asset { folder, builtin } => format!("{} | file in fx/{folder}", builtin.join(" | ")),
         _ => format!("{} to {} {}", s.min, s.max, s.unit).trim_end().into(),
     };
-    ParamInfo { key: s.key, name: s.name, values, default: s.default_value().to_string(), follows_knob: !s.is_stepped(), help: s.help }
+    ParamInfo { key: s.key, name: s.name, values, default: s.default_value().to_string(), follows_knob: !s.is_stepped(), follows_audio: !s.is_stepped() && s.kind != Kind::Time, help: s.help }
 }
 
 fn list(json: bool) -> Result<(), String> {
@@ -178,7 +179,7 @@ fn load(file: &Path) -> Result<Chain, String> {
 fn check(file: &Path) -> Result<(), String> {
     let chain = load(file)?;
     let (effects, left, right) = (chain.effects().count(), chain.knob.left.len(), chain.knob.right.len());
-    println!("{}: {effects} effects, {left} mappings on the left half, {right} on the right half", chain.name);
+    println!("{}: {effects} effects, {left} mappings on the left half, {right} on the right half, {} by the envelope follower", chain.name, chain.follower.moves.len());
     Ok(())
 }
 
@@ -200,6 +201,9 @@ struct Position {
     files: [String; 2],
     /// Share of one CPU core on this computer
     cpu_percent: f32,
+    /// What the envelope follower did, if the chain has one
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follower: Option<FollowerReport>,
     wet: Measures,
     /// Wet minus dry
     change: Change,
@@ -238,7 +242,7 @@ fn produce(file: &Path, o: &Options, measure: bool) -> Result<(), String> {
     let dry_measures = analyse::measure(&dry, o.bpm);
 
     let position = |name: String, knob: &dyn Fn(f64) -> f32| -> Result<Position, String> {
-        let (wet, load) = analyse::render(&chain, library.root(), &material, 0.0, knob)?;
+        let analyse::Rendered { audio: wet, load, follower } = analyse::render(&chain, library.root(), &material, 0.0, knob)?;
         let files = [format!("{name}.wav"), format!("{name}.png")];
         analyse::write_wave(&out.join(&files[0]), &wet)?;
         if measure {
@@ -253,7 +257,7 @@ fn produce(file: &Path, o: &Options, measure: bool) -> Result<(), String> {
             side_vs_mid_db: m.side_vs_mid_db - d.side_vs_mid_db,
             bands_db: m.bands_db.iter().zip(&d.bands_db).map(|((n, a), (_, b))| (n.clone(), a - b)).collect(),
         };
-        Ok(Position { files, cpu_percent: 100.0 * load, wet: m, change })
+        Ok(Position { files, cpu_percent: 100.0 * load, follower, wet: m, change })
     };
 
     let mut knob = BTreeMap::new();
@@ -271,7 +275,7 @@ fn produce(file: &Path, o: &Options, measure: bool) -> Result<(), String> {
         sweep.insert(name.to_string(), position(format!("sweep-{name}"), &|b| sign * (b / beats) as f32)?);
         // Back to neutral in the middle, then only what still rings counts
         let middle = beats / 2.0;
-        let (wet, _) = analyse::render(&chain, library.root(), &material, 16.0, |b| if b < middle { sign } else { 0.0 })?;
+        let wet = analyse::render(&chain, library.root(), &material, 16.0, |b| if b < middle { sign } else { 0.0 })?.audio;
         let files = [format!("release-{name}.wav"), format!("release-{name}.png")];
         analyse::write_wave(&out.join(&files[0]), &wet)?;
         let mut all = dry.clone();

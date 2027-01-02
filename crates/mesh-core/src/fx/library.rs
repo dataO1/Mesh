@@ -19,7 +19,7 @@ pub const FOLDER: &str = "fx";
 const DEFAULTS: [(&str, &str); 4] = [
     ("reverb-wash", include_str!("chains/reverb-wash.yaml")),
     ("drum-suspend", include_str!("chains/drum-suspend.yaml")),
-    ("neuro-phaser", include_str!("chains/neuro-phaser.yaml")),
+    ("mid-band", include_str!("chains/mid-band.yaml")),
     ("build-up", include_str!("chains/build-up.yaml")),
 ];
 
@@ -101,7 +101,7 @@ impl Library {
         std::fs::remove_file(self.path(file))
     }
 
-    /// File name for a new chain: "Neuro Phaser" becomes neuro-phaser
+    /// File name for a new chain: "Mid Band" becomes mid-band
     pub fn free_name(&self, title: &str) -> String {
         let plain: String = title.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
         let words: Vec<&str> = plain.split('-').filter(|w| !w.is_empty()).collect();

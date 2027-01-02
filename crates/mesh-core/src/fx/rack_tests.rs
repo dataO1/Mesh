@@ -152,11 +152,70 @@ fn changes_while_it_plays() {
 /// Chain of everything, with the knob turned back and forth: finite, bounded
 #[test]
 fn default_chains_survive_a_wild_knob() {
-    for text in [include_str!("chains/reverb-wash.yaml"), include_str!("chains/drum-suspend.yaml"), include_str!("chains/neuro-phaser.yaml"), include_str!("chains/build-up.yaml")] {
+    for text in [include_str!("chains/reverb-wash.yaml"), include_str!("chains/drum-suspend.yaml"), include_str!("chains/mid-band.yaml"), include_str!("chains/build-up.yaml")] {
         let chain = Chain::parse(text).unwrap();
         let material = crate::fx::analyse::Material::example(174.0, 16);
-        let (out, _) = crate::fx::analyse::render(&chain, Path::new(""), &material, 2.0, |beat| (beat * 2.3).sin() as f32 * 1.2).unwrap();
+        let out = crate::fx::analyse::render(&chain, Path::new(""), &material, 2.0, |beat| (beat * 2.3).sin() as f32 * 1.2).unwrap().audio;
         let peak = out.iter().fold(0.0f32, |m, s| if s.peak().is_finite() { m.max(s.peak()) } else { f32::INFINITY });
         assert!(peak < 4.0, "{}: {peak}", chain.name);
     }
+}
+
+#[test]
+fn the_follower_adds_to_the_knob() {
+    let body = "parts:\n- stems: [drums]\n  effects:\n  - use: utility\nknob:\n  right:\n  - set: utility.gain\n    to: -20\nfollower:\n  low_cut: 20\n  moves:\n  - set: utility.gain\n    to: -12\n";
+    let mut r = rack(body, Neutral::Middle);
+    let gain = |r: &mut Rack, loud: bool| {
+        let level = if loud { 0.1 } else { 0.003 };
+        let mut heard = 0.0;
+        for b in 0..40 {
+            let x: Vec<_> = (0..256).map(|i| StereoSample::mono(if (b * 256 + i) / 64 % 2 == 0 { level } else { -level })).collect();
+            let mut stems: [StereoBuffer; NUM_STEMS] = std::array::from_fn(|i| if i == 1 { StereoBuffer::from_vec(x.clone()) } else { StereoBuffer::silence(256) });
+            r.process(&mut stems, &Clock { bpm: BPM, beat: 0.0 });
+            heard = crate::fx::dsp::db(stems[1].iter().map(|s| s.peak()).fold(0.0, f32::max) / level);
+        }
+        heard
+    };
+    // It learns at neutral, where nothing changes
+    r.turn(0, 0.5);
+    for i in 0..20 {
+        assert_eq!(gain(&mut r, i % 2 == 0), 0.0);
+    }
+    r.turn(0, 1.0);
+    let (loud, quiet) = (gain(&mut r, true), gain(&mut r, false));
+    assert!((quiet + 20.0).abs() < 3.0 && loud < quiet - 7.0, "{loud} {quiet}");
+}
+
+#[test]
+fn a_swing_keeps_its_way_at_the_ends() {
+    let c = chain("parts:\n- effects:\n  - use: utility\nfollower:\n  moves:\n  - set: utility.width\n    to: 2\n");
+    let route = Route::new(&c, &c.follower.moves[0]).unwrap();
+    let at = |now: f32, out: f32| swing([&route].into_iter(), 0.5, now, out, 1.0, true, |_| 0.8);
+    assert!((at(0.2, 0.0) - 0.2).abs() < 1e-6 && (at(0.2, 1.0) - 0.5).abs() < 1e-6);
+    assert!((at(1.0, 0.0) - 0.7).abs() < 1e-6 && (at(1.0, 1.0) - 1.0).abs() < 1e-6);
+}
+
+/// Drums move an effect on the bass, also when a chain before it mixes all stems
+#[test]
+fn the_follower_hears_only_its_stems() {
+    let wide = chain("parts:\n- effects:\n  - use: utility\nknob:\n  right:\n  - set: utility.gain\n    to: 0\n");
+    let ducked = chain("parts:\n- stems: [bass]\n  effects:\n  - use: utility\nfollower:\n  stems: [drums]\n  low_cut: 20\n  moves:\n  - set: utility.gain\n    to: -40\n");
+    let slot = |knob, chain| Slot { knob, chain, neutral: Neutral::Zero, beats: None };
+    let mut r = Rack::build(&[slot(0, wide), slot(1, ducked)], &mut Assets::new(Path::new("")), None).unwrap();
+    r.arm();
+    r.turn(0, 1.0);
+    r.turn(1, 1.0);
+    let mut out = |drums: f32| {
+        for b in 0..60 {
+            let tone = |level: f32| StereoBuffer::from_vec((0..256).map(|i| StereoSample::mono(if (b * 256 + i) / 64 % 2 == 0 { level } else { -level })).collect());
+            r.process(&mut [0.0, drums, 0.1, 0.0].map(tone), &Clock { bpm: BPM, beat: 0.0 });
+        }
+        r.chains.iter().find_map(|c| c.listener.as_ref()).unwrap().out()
+    };
+    for _ in 0..8 {
+        out(0.2);
+        out(0.01);
+    }
+    let (loud, quiet) = (out(0.2), out(0.01));
+    assert!(loud > 0.75 && quiet < 0.25, "{loud} {quiet}");
 }

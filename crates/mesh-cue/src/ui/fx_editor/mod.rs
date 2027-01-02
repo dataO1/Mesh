@@ -2,6 +2,7 @@
 //! knobs of the player get their chains.
 
 mod dial;
+mod follower;
 mod picture;
 mod setup;
 mod state;

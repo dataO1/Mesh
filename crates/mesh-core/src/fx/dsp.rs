@@ -589,7 +589,8 @@ impl BeatPhase {
         if self.beats == beats {
             let mut off = (ctx.beat / beats as f64).rem_euclid(1.0) - start;
             off -= off.round();
-            per_frame += off * 0.0005;
+            // Slow sweeps catch up slowly, or a small tempo change is heard as a fast sweep
+            per_frame += (off * 0.0005).clamp(-0.5 * per_frame, 0.5 * per_frame);
         }
         self.beats = beats;
         self.phase = (start + per_frame * frames as f64).rem_euclid(1.0);

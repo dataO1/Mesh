@@ -1,5 +1,6 @@
 //! What the editor knows and does, without drawing
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::time::Instant;
 
@@ -10,9 +11,12 @@ use mesh_core::fx::live::{self, LiveView};
 use mesh_core::fx::loader::{Loader, Place};
 use mesh_core::fx::param::{read_beats, show_beats, step_beats, Kind, Setting, Spec, Time, Value, BEAT_LENGTHS};
 use mesh_core::fx::picture::{Picture, PictureIn, METERS};
-use mesh_core::fx::rack::{follow, knob_amount, Route, MAX_BANDS};
+use mesh_core::fx::follower::FollowerPoint;
+use mesh_core::fx::rack::{follow, knob_amount, swing, swing_depth, Route, MAX_BANDS};
 use mesh_core::fx::spectrum::Spectrum;
-use mesh_core::fx::{Chain, Edit, EffectDef, EffectKind, FxCommand, FxReady, FxResults, Library, Mapping, Mode, Neutral, Part, Settings, Slot, StemName, Tails, KNOBS};
+use mesh_core::fx::{Chain, Edit, EffectDef, EffectKind, FollowerDef, FxCommand, FxReady, FxResults, Library, Mapping, Mode, Neutral, Part, Settings, Slot, Source, StemName, Tails, KNOBS};
+
+use super::follower::HISTORY;
 
 /// The chain plays on the preview deck
 const DECK: usize = crate::audio::PREVIEW_DECK;
@@ -35,14 +39,17 @@ pub enum Layer {
     /// The value at the end of the left or right half
     Left,
     Right,
+    /// Where the envelope follower takes the value in loud moments
+    Audio,
 }
 
 impl Layer {
-    pub fn right(self) -> Option<bool> {
+    pub fn source(self) -> Option<Source> {
         match self {
             Layer::Base => None,
-            Layer::Left => Some(false),
-            Layer::Right => Some(true),
+            Layer::Left => Some(Source::Left),
+            Layer::Right => Some(Source::Right),
+            Layer::Audio => Some(Source::Audio),
         }
     }
 }
@@ -131,6 +138,11 @@ pub enum FxEditorMessage {
     MapCurve(usize, f32),
     MapRange(usize, usize, f32),
     MapRemove(usize),
+    /// Settings of the envelope follower: stem on or off, positions of dials
+    FollowerStem(StemName),
+    FollowerLow(f32),
+    FollowerHigh(f32),
+    FollowerSpeed(f32),
     // Setup page
     Mode(Mode),
     Assign(Mode, usize, Option<String>),
@@ -145,6 +157,9 @@ pub struct Shown {
     /// Values that sound now
     pub values: Vec<f32>,
     pub mix: f32,
+    /// Lowest and highest position that the envelope follower reaches now,
+    /// per parameter and last for dry/wet
+    swings: Vec<Option<(f32, f32)>>,
     pub picture: Option<Picture>,
     pub cache: canvas::Cache,
 }
@@ -170,6 +185,8 @@ pub struct FxEditor {
     pub status: String,
     pub shown: Vec<Shown>,
     pub spectrum: Spectrum,
+    /// What the envelope follower did in the last seconds
+    pub trace: VecDeque<FollowerPoint>,
     pub bpm: f32,
     library: Library,
     loader: Loader,
@@ -206,6 +223,7 @@ impl FxEditor {
             status: String::new(),
             shown: Vec::new(),
             spectrum: Spectrum::new(POINTS),
+            trace: VecDeque::new(),
             bpm: 174.0,
             assets: Assets::new(library.root()),
             library,
@@ -286,6 +304,7 @@ impl FxEditor {
     }
 
     fn start(&mut self, chain: Chain, file: Option<String>) {
+        self.trace.clear();
         self.saved = chain.clone();
         self.chain = chain;
         self.file = file;
@@ -321,7 +340,7 @@ impl FxEditor {
                 self.status = e;
                 Loaded::default()
             });
-            shown.push(Shown { loaded, meters, values: Vec::new(), mix: 0.0, picture: None, cache: canvas::Cache::new() });
+            shown.push(Shown { loaded, meters, values: Vec::new(), mix: 0.0, swings: Vec::new(), picture: None, cache: canvas::Cache::new() });
         }
         self.shown = shown;
         if let Err(e) = self.chain.check() {
@@ -361,28 +380,50 @@ impl FxEditor {
             }
             let audio = live.audio();
             self.spectrum.push(&audio, passed);
+            self.trace.extend(live.follower());
+            let old = self.trace.len().saturating_sub(HISTORY);
+            self.trace.drain(..old);
         }
         self.draw();
     }
 
     fn draw(&mut self) {
         let amount = self.amount();
-        let routes: Vec<Route> = self.chain.knob.side(amount > 0.0).iter().filter_map(|m| Route::new(&self.chain, m).ok()).collect();
+        let list = |source| -> Vec<Route> { self.chain.moves(source).iter().filter_map(|m| Route::new(&self.chain, m).ok()).collect() };
+        let (routes, audio) = (list(Source::half(amount > 0.0)), list(Source::Audio));
+        let out = self.trace.back().map_or(0.0, |p| p.out);
+        // At neutral the rings show the whole way
+        let depth = if amount == 0.0 { 1.0 } else { swing_depth(amount) };
         let (beats, bpm) = (self.chain.beats, self.bpm);
         for (i, (def, shown)) in self.chain.effects().zip(&mut self.shown).enumerate() {
             let Ok(kind) = kind_of(&def.kind) else { continue };
             let Ok(settings) = def.settings(kind) else { continue };
             shown.values.clear();
+            shown.swings.clear();
             for (p, (spec, setting)) in kind.params.iter().zip(settings).enumerate() {
                 let scale = |s| spec.to_unit(real(s, beats, bpm));
                 let own = scale(setting);
-                let unit = if amount == 0.0 { own } else { follow(routes.iter().filter(|r| r.moves(i, Some(p))), own, amount.abs(), scale) };
+                let mut unit = if amount == 0.0 { own } else { follow(routes.iter().filter(|r| r.moves(i, Some(p))), own, amount.abs(), scale) };
+                let music = || audio.iter().filter(|r| r.moves(i, Some(p)));
+                let at = |out| swing(music(), own, unit, out, depth, true, scale);
+                let way = music().next().map(|_| (at(0.0), at(1.0)));
+                shown.swings.push(way);
+                if way.is_some() && amount != 0.0 {
+                    unit = at(out);
+                }
                 shown.values.push(if unit == own { real(setting, beats, bpm) } else { spec.from_unit(unit) });
             }
             shown.mix = def.mix(kind);
             if amount != 0.0 {
                 shown.mix = follow(routes.iter().filter(|r| r.moves(i, None)), shown.mix, amount.abs(), |s| real(s, beats, bpm));
             }
+            let music = || audio.iter().filter(|r| r.moves(i, None));
+            let at = |out| swing(music(), def.mix(kind), shown.mix, out, depth, false, |s| real(s, beats, bpm));
+            let way = music().next().map(|_| (at(0.0), at(1.0)));
+            if way.is_some() && amount != 0.0 {
+                shown.mix = at(out);
+            }
+            shown.swings.push(way);
             let asset = kind.params.iter().find(|s| matches!(s.kind, Kind::Asset { .. })).and_then(|s| def.asset(s.key)).unwrap_or("");
             let picture = (kind.picture)(&PictureIn {
                 p: &shown.values,
@@ -456,6 +497,8 @@ impl FxEditor {
                     self::Layer::Base => {}
                     self::Layer::Left => self.turn(0.0),
                     self::Layer::Right => self.turn(1.0),
+                    self::Layer::Audio if self.amount() == 0.0 => self.turn(1.0),
+                    self::Layer::Audio => {}
                 }
             }
             AddPart => {
@@ -510,10 +553,10 @@ impl FxEditor {
             }
             Reset(effect, param) => {
                 self.set_focus(effect, param);
-                match self.layer.right() {
-                    Some(right) => {
+                match self.layer.source() {
+                    Some(source) => {
                         let set = self.target_name(effect, param);
-                        self.chain.knob.side_mut(right).retain(|m| m.set != set);
+                        self.chain.moves_mut(source).retain(|m| m.set != set);
                         self.rebuild();
                     }
                     None => {
@@ -545,14 +588,30 @@ impl FxEditor {
                 m.range[end] = if end == 0 { at.min(m.range[1] - 0.05).max(0.0) } else { at.max(m.range[0] + 0.05).min(1.0) };
             }),
             MapRemove(index) => {
-                if let Some(right) = self.layer.right() {
-                    let side = self.chain.knob.side_mut(right);
+                if let Some(source) = self.layer.source() {
+                    let side = self.chain.moves_mut(source);
                     if index < side.len() {
                         side.remove(index);
                         self.rebuild();
                     }
                 }
             }
+            FollowerStem(stem) => {
+                let parts = &self.chain.parts;
+                let all: Vec<StemName> = StemName::ALL.into_iter().filter(|s| parts.iter().any(|p| p.has(*s as usize))).collect();
+                let mut stems = if self.chain.follower.stems.is_empty() { all.clone() } else { self.chain.follower.stems.clone() };
+                if !stems.contains(&stem) {
+                    stems.push(stem);
+                    stems.sort_by_key(|s| *s as usize);
+                } else if stems.len() > 1 {
+                    stems.retain(|s| *s != stem);
+                }
+                self.chain.follower.stems = if stems == all { Vec::new() } else { stems };
+                self.rebuild();
+            }
+            FollowerLow(unit) => self.set_follower(|f| f.low_cut = cut_hz(unit).clamp(20.0, (0.5 * f.high_cut).min(5_000.0)).round()),
+            FollowerHigh(unit) => self.set_follower(|f| f.high_cut = cut_hz(unit).clamp((2.0 * f.low_cut).max(100.0), 20_000.0).round()),
+            FollowerSpeed(unit) => self.set_follower(|f| f.speed = (4f32.powf(2.0 * unit - 1.0) * 20.0).round() / 20.0),
             Mode(mode) => self.set_up(|s| s.mode = mode),
             Assign(mode, knob, file) => self.set_up(|s| s.chains_mut(mode)[knob.min(KNOBS - 1)] = file),
             NeutralAll(neutral) => {
@@ -631,6 +690,19 @@ impl FxEditor {
         if let Err(e) = self.library.save_settings(&self.settings) {
             self.status = format!("Settings not saved: {e}");
         }
+    }
+
+    fn set_follower(&mut self, change: impl FnOnce(&mut FollowerDef)) {
+        let f = &mut self.chain.follower;
+        change(f);
+        let edit = Edit::Follower { low_cut: f.low_cut, high_cut: f.high_cut, speed: f.speed };
+        self.edit(edit);
+    }
+
+    /// Way of a dial that the envelope follower moves
+    pub fn swing(&self, effect: usize, param: Option<usize>) -> Option<(f32, f32)> {
+        let swings = &self.shown.get(effect)?.swings;
+        *swings.get(param.unwrap_or(swings.len().checked_sub(1)?))?
     }
 
     fn turn(&mut self, value: f32) {
@@ -785,10 +857,10 @@ impl FxEditor {
 
     /// Mappings of effects that are gone go too
     fn tidy(&mut self) {
-        for right in [false, true] {
-            let keep: Vec<bool> = self.chain.knob.side(right).iter().map(|m| self.chain.target(&m.set).is_ok()).collect();
+        for source in Source::ALL {
+            let keep: Vec<bool> = self.chain.moves(source).iter().map(|m| self.chain.target(&m.set).is_ok()).collect();
             let mut keep = keep.iter();
-            self.chain.knob.side_mut(right).retain(|_| *keep.next().unwrap_or(&true));
+            self.chain.moves_mut(source).retain(|_| *keep.next().unwrap_or(&true));
         }
         self.rebuild();
     }
@@ -827,15 +899,15 @@ impl FxEditor {
         }
     }
 
-    pub fn mapping(&self, right: bool, effect: usize, param: Option<usize>) -> Option<(usize, &Mapping)> {
+    pub fn mapping(&self, source: Source, effect: usize, param: Option<usize>) -> Option<(usize, &Mapping)> {
         let set = self.target_name(effect, param);
         // The last one wins at the end of the knob
-        self.chain.knob.side(right).iter().enumerate().rev().find(|(_, m)| m.set == set)
+        self.chain.moves(source).iter().enumerate().rev().find(|(_, m)| m.set == set)
     }
 
     /// Value that the current layer shows
     pub fn value(&self, effect: usize, param: Option<usize>) -> Option<Value> {
-        let mapped = self.layer.right().and_then(|right| self.mapping(right, effect, param)).map(|(_, m)| m.to.clone());
+        let mapped = self.layer.source().and_then(|source| self.mapping(source, effect, param)).map(|(_, m)| m.to.clone());
         mapped.or_else(|| self.own(effect, param))
     }
 
@@ -892,15 +964,19 @@ impl FxEditor {
 
     /// Write a value into the current layer
     fn put(&mut self, effect: usize, param: Option<usize>, value: Value) {
-        let Some(right) = self.layer.right() else { return self.put_base(effect, param, value) };
+        let Some(source) = self.layer.source() else { return self.put_base(effect, param, value) };
         if self.spec(effect, param).is_some_and(|s| s.is_stepped()) {
             return self.put_base(effect, param, value);
         }
-        match self.mapping(right, effect, param).map(|(i, _)| i) {
+        if source == Source::Audio && !self.chain.can_follow_audio(effect, param) {
+            self.status = "Lengths cannot follow the music".into();
+            return;
+        }
+        match self.mapping(source, effect, param).map(|(i, _)| i) {
             Some(index) => self.map(index, |m| m.to = value),
             None => {
                 let set = self.target_name(effect, param);
-                self.chain.knob.side_mut(right).push(Mapping::new(set, value));
+                self.chain.moves_mut(source).push(Mapping::new(set, value));
                 self.rebuild();
             }
         }
@@ -974,21 +1050,32 @@ impl FxEditor {
 
     /// Effect and parameter of a mapping
     pub fn mapped(&self, index: usize) -> Option<(usize, Option<usize>)> {
-        let m = self.chain.knob.side(self.layer.right()?).get(index)?;
+        let m = self.chain.moves(self.layer.source()?).get(index)?;
         self.chain.target(&m.set).ok()
     }
 
     fn map(&mut self, index: usize, change: impl FnOnce(&mut Mapping)) {
-        let Some(right) = self.layer.right() else { return };
-        let Some(m) = self.chain.knob.side_mut(right).get_mut(index) else { return };
+        let Some(source) = self.layer.source() else { return };
+        let Some(m) = self.chain.moves_mut(source).get_mut(index) else { return };
         change(m);
         let m = m.clone();
         match Route::new(&self.chain, &m) {
-            Ok(route) => self.edit(Edit::Route { right, index: index as u16, route }),
+            Ok(route) => self.edit(Edit::Route { source, index: index as u16, route }),
             Err(e) => self.status = e,
         }
         self.show_typed();
     }
+}
+
+/// Position of a frequency or speed on the dials of the envelope follower
+pub fn cut_unit(hz: f32) -> f32 {
+    (hz / 20.0).ln() / 1_000f32.ln()
+}
+fn cut_hz(unit: f32) -> f32 {
+    20.0 * 1_000f32.powf(unit)
+}
+pub fn speed_unit(speed: f32) -> f32 {
+    0.5 + 0.5 * speed.ln() / 4f32.ln()
 }
 
 /// Real value, times in beats
@@ -1087,6 +1174,37 @@ mod tests {
         assert_eq!(e.file.as_deref(), Some("test"), "{}", e.status);
         assert!(!e.is_changed());
         assert_eq!(e.library.load("test").unwrap(), e.chain);
+    }
+
+    #[test]
+    fn the_music_moves_dials() {
+        let (_dir, mut e, _results) = editor();
+        e.update(Msg::Leave(Leave::New));
+        e.update(Msg::Pick(Some(Lane { part: 0, place: LanePlace::Before })));
+        e.update(Msg::Add("phaser".into()));
+        let param = |key| e.def(0).unwrap().1.param(key);
+        let (center, rate) = (param("center"), param("rate"));
+        e.update(Msg::Layer(Layer::Audio));
+        assert!(e.amount() == 1.0, "to hear it");
+        e.update(Msg::Set(0, center, 0.9));
+        e.update(Msg::Set(0, rate, 0.9));
+        assert_eq!(e.chain.follower.moves.iter().map(|m| m.set.as_str()).collect::<Vec<_>>(), ["phaser.center"]);
+        // The ring begins at the value of the effect, the dot follows the music
+        e.trace.push_back(FollowerPoint { out: 0.5, ..Default::default() });
+        e.draw();
+        let (quiet, loud) = e.swing(0, center).unwrap();
+        assert!((quiet - e.own_unit(0, center)).abs() < 1e-3 && (loud - 0.9).abs() < 1e-2, "{quiet} {loud}");
+        let now = e.def(0).unwrap().1.params[center.unwrap()].to_unit(e.shown[0].values[center.unwrap()]);
+        assert!(now > quiet + 0.1 && now < loud - 0.1);
+        assert_eq!(e.swing(0, rate), None);
+
+        e.update(Msg::FollowerStem(StemName::Drums));
+        e.update(Msg::FollowerSpeed(1.0));
+        e.update(Msg::FollowerLow(1.0));
+        assert_eq!((e.chain.follower.stems.len(), e.chain.follower.speed, e.chain.follower.low_cut), (3, 4.0, 5_000.0));
+        e.chain.check().unwrap();
+        e.update(Msg::Reset(0, center));
+        assert!(e.chain.follower.moves.is_empty());
     }
 
     #[test]

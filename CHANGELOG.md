@@ -10,8 +10,8 @@ All notable changes to Mesh are documented in this file.
 
 - **New effects section** — Each FX knob controls a chain of effects on the stems
   and frequency bands you choose. 20 native effects, all in time with the
-  beat and without latency. Four chains come with Mesh: Reverb Wash, Drum Suspend, Neuro
-  Phaser and Build Up.
+  beat and without latency. Four chains come with Mesh: Reverb Wash, Drum Suspend, Mid
+  Band and Build Up.
 
 - **Global and per-deck mode** — Four chains for everything you hear, on
   master and cue (default), or one chain per deck.
@@ -28,7 +28,16 @@ All notable changes to Mesh are documented in this file.
   length of the FX knob you moved last. An existing `midi.yaml` needs
   `shift_action: global.fx_length` at the encoder, or a new run of MIDI Learn.
 
+- **Risers made from the track** — The reverb can send its tail through the hall again, moved in
+  pitch each time (`pitch`, `climb`). At 12 semitones it rises in octaves and stays in tune. Build Up uses this in place of noise and a synthetic tone.
+
+- **Envelope follower in effect chains** — The music can move any dial. It learns threshold, range,
+  attack and release from the track, and the effect editor shows live what it does.
+
 ### Changed
+
+- **Mid Band replaces Neuro Phaser** — A wide bandpass without resonance that opens with every
+  hit. The Filter effect has a `width` for its bandpass, the Phaser effect up to 48 notches.
 
 - **Effects go to the USB stick** — The export copies chains, filter tables, impulse
   responses and knob settings, and removes what you deleted.

@@ -1,5 +1,5 @@
 name: Build Up
-about: 'Right: tension rises until you let go, and everything stops for the drop. Left: the same build sinks into the dark.'
+about: 'Right: the echo of the track itself climbs until you let go, then everything stops for the drop. Left: it sinks into the dark.'
 beats: 1/2
 tails: cut
 parts:
@@ -20,39 +20,24 @@ parts:
     mode: lowpass
     cutoff: 20000
     resonance: 0.25
-  - use: barberpole
-    id: climb
-    mix: 0
-    shift: 0.4
-    delay: 2.5
-    feedback: 0.75
   - use: echo
     id: echo
     mix: 0
     mode: pingpong
     time: 1x
-    feedback: 0.5
+    feedback: 0.3
     low_cut: 300
     high_cut: 9000
   - use: reverb
-    id: space
+    id: rise
     mix: 0
     mode: hall
-    decay: 3
-    low_cut: 350
-  - use: riser
-    id: noise
-    mix: 0
-    level: -24
-    cutoff: 600
-    resonance: 0.3
-    pulse: 1x
-  - use: shepard
-    id: siren
-    mix: 0
-    level: -27
-    center: 900
-    rate: 8
+    decay: 2
+    size: 1.3
+    predelay: 0
+    low_cut: 250
+    high_cut: 5000
+    damping: 0.15
 knob:
   left:
   - set: sink.cutoff
@@ -63,43 +48,35 @@ knob:
   - set: echo.mix
     to: 0.3
     range: [0.3, 1]
-  - set: space.mix
-    to: 0.6
-  - set: space.decay
-    to: 8
+  - set: rise.mix
+    to: 0.7
+  - set: rise.decay
+    to: 7
+  - set: rise.pitch
+    from: -12
+    to: -12
+  - set: rise.climb
+    to: 0.8
   right:
   - set: lift.cutoff
-    to: 520
+    to: 600
     curve: 0.1
   - set: heat.mix
-    to: 0.7
-  - set: climb.mix
-    to: 0.55
-    range: [0.15, 1]
-  - set: climb.feedback
-    from: 0.5
-    to: 0.9
+    to: 0.6
   - set: echo.mix
-    to: 0.4
+    to: 0.35
     range: [0.25, 1]
   - set: echo.feedback
     from: 0.3
-    to: 0.75
-  - set: space.mix
     to: 0.6
-  - set: space.decay
-    to: 7
-  - set: noise.mix
-    to: 0.5
-    range: [0.2, 0.6]
-  - set: noise.level
-    from: -36
-    to: -14
-  - set: noise.cutoff
-    to: 9000
-  - set: noise.pulse_depth
-    to: 0.7
-    range: [0.6, 1]
-  - set: siren.mix
-    to: 0.5
-    range: [0.5, 1]
+  - set: rise.mix
+    to: 0.75
+  - set: rise.decay
+    to: 8
+  - set: rise.pitch
+    from: 12
+    to: 12
+  - set: rise.climb
+    to: 1
+  - set: rise.high_cut
+    to: 14000

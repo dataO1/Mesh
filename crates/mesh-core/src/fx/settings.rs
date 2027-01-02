@@ -54,7 +54,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let chains = ["reverb-wash", "drum-suspend", "neuro-phaser", "build-up"].map(|c| Some(c.to_string()));
+        let chains = ["reverb-wash", "drum-suspend", "mid-band", "build-up"].map(|c| Some(c.to_string()));
         Self { mode: Mode::default(), neutral: Neutral::Middle, knobs: [None; KNOBS], global: chains.clone(), decks: chains }
     }
 }
