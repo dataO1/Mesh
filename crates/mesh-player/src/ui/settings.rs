@@ -10,7 +10,7 @@ use super::message::{Message, SettingsMessage};
 use super::midi_learn::MidiLearnMessage;
 use super::network::NetworkState;
 use super::system_update::UpdateState;
-use crate::audio::{get_available_stereo_pairs, StereoPair};
+use mesh_core::audio::{OutputChoice, OutputId, Outputs, StereoPair};
 use crate::config::{AppFont, FontSize, LOOP_LENGTH_OPTIONS, KeyScoringModel, SuggestionDimension, SuggestionKeyFilter, SuggestionTransitionReach, SUGGESTION_SLOT_COUNT, WaveformAbstraction, WaveformLayout};
 use iced::widget::{button, column, container, pick_list, row, scrollable, text, toggler, Id, Space};
 use iced::{Alignment, Color, Element, Length};
@@ -553,6 +553,9 @@ pub struct SettingsState {
     pub draft_cue_device: usize,
     /// Available audio output devices
     pub available_devices: Vec<StereoPair>,
+    /// The configuration knows an output only by its place in the list, saving
+    /// adds the name
+    pub unnamed_outputs: bool,
     /// Draft prerelease channel toggle (include RC/beta in OTA checks)
     pub draft_prerelease_channel: bool,
     /// Whether set recording is currently active
@@ -575,11 +578,7 @@ pub struct SettingsState {
 
 impl SettingsState {
     /// Create settings state from current config
-    pub fn from_config(config: &crate::config::PlayerConfig) -> Self {
-        // Query available audio devices
-        let available_devices = get_available_stereo_pairs();
-        let num_devices = available_devices.len();
-
+    pub fn from_config(config: &crate::config::PlayerConfig, outputs: Outputs) -> Self {
         Self {
             is_open: false,
             draft_loop_length_index: config.display.default_loop_length_index,
@@ -607,9 +606,10 @@ impl SettingsState {
             draft_waveform_abstraction: config.display.waveform_abstraction,
             draft_font: config.display.font,
             draft_font_size: config.display.font_size,
-            draft_master_device: config.audio.outputs.master_device.unwrap_or(0).min(num_devices.saturating_sub(1)),
-            draft_cue_device: config.audio.outputs.cue_device.unwrap_or(if num_devices > 1 { 1 } else { 0 }).min(num_devices.saturating_sub(1)),
-            available_devices,
+            draft_master_device: outputs.master,
+            draft_cue_device: outputs.cue,
+            available_devices: outputs.pairs,
+            unnamed_outputs: config.audio.outputs.has_unnamed(),
             draft_prerelease_channel: config.updates.prerelease_channel,
             recording_active: false,
             recording_confirm: false,
@@ -648,8 +648,8 @@ impl SettingsState {
             waveform_abstraction: self.draft_waveform_abstraction,
             font: self.draft_font,
             font_size: self.draft_font_size,
-            master_device: self.draft_master_device,
-            cue_device: self.draft_cue_device,
+            master_output: self.master_output(),
+            cue_output: self.cue_output(),
             prerelease_channel: self.draft_prerelease_channel,
         });
     }
@@ -680,8 +680,8 @@ impl SettingsState {
             || self.draft_waveform_abstraction != snap.waveform_abstraction
             || self.draft_font != snap.font
             || self.draft_font_size != snap.font_size
-            || self.draft_master_device != snap.master_device
-            || self.draft_cue_device != snap.cue_device
+            || self.outputs_changed() != (false, false)
+            || self.unnamed_outputs
             || self.draft_prerelease_channel != snap.prerelease_channel
         } else {
             false
@@ -690,7 +690,45 @@ impl SettingsState {
 
     /// Refresh the available audio devices list
     pub fn refresh_audio_devices(&mut self) {
-        self.available_devices = get_available_stereo_pairs();
+        self.show_outputs(Outputs::find(&OutputChoice {
+            master: self.master_output().map(OutputId::Name),
+            cue: self.cue_output().map(OutputId::Name),
+        }));
+    }
+
+    /// Show these outputs. Only a selection made by hand counts as a change.
+    pub fn show_outputs(&mut self, outputs: Outputs) {
+        let (master, cue) = self.outputs_changed();
+        let selected = |name: Option<String>| outputs.pairs.iter().position(|p| Some(&p.left) == name.as_ref());
+        self.draft_master_device = selected(self.master_output()).filter(|_| master).unwrap_or(outputs.master);
+        self.draft_cue_device = selected(self.cue_output()).filter(|_| cue).unwrap_or(outputs.cue);
+        self.available_devices = outputs.pairs;
+        let (master_now, cue_now) = (self.master_output(), self.cue_output());
+        if let Some(snap) = &mut self.initial_snapshot {
+            if !master {
+                snap.master_output = master_now;
+            }
+            if !cue {
+                snap.cue_output = cue_now;
+            }
+        }
+    }
+
+    /// Name of the selected master output
+    pub fn master_output(&self) -> Option<String> {
+        self.available_devices.get(self.draft_master_device).map(|p| p.left.clone())
+    }
+
+    /// Name of the selected cue output
+    pub fn cue_output(&self) -> Option<String> {
+        self.available_devices.get(self.draft_cue_device).map(|p| p.left.clone())
+    }
+
+    /// If the user selected another master output, and another cue output
+    pub fn outputs_changed(&self) -> (bool, bool) {
+        self.initial_snapshot.as_ref().map_or((false, false), |snap| {
+            (self.master_output() != snap.master_output, self.cue_output() != snap.cue_output)
+        })
     }
 }
 
@@ -720,8 +758,8 @@ struct SettingsSnapshot {
     waveform_abstraction: WaveformAbstraction,
     font: AppFont,
     font_size: FontSize,
-    master_device: usize,
-    cue_device: usize,
+    master_output: Option<String>,
+    cue_output: Option<String>,
     prerelease_channel: bool,
 }
 

@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::outputs::OutputChoice;
+
 /// Maximum buffer size to pre-allocate (covers typical configurations)
 /// Common values: 64, 128, 256, 512, 1024, 2048, 4096 frames
 pub const MAX_BUFFER_SIZE: usize = 8192;
@@ -118,7 +120,7 @@ impl DeviceId {
 }
 
 /// Configuration for the audio backend
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct AudioConfig {
     /// JACK client name (e.g., "mesh-player" or "mesh-cue")
     /// JACK may suffix this if the name is already taken.
@@ -127,24 +129,8 @@ pub struct AudioConfig {
     /// Output mode (master-only or master+cue)
     pub output_mode: OutputMode,
 
-    /// Master output device (None = use system default)
-    /// Used by CPAL backend
-    pub master_device: Option<DeviceId>,
-
-    /// Cue/headphone output device (only used if output_mode is MasterAndCue)
-    /// None = use system default (different from master if available)
-    /// Used by CPAL backend
-    pub cue_device: Option<DeviceId>,
-
-    /// Master stereo pair index for JACK backend
-    /// 0 = first available pair, 1 = second, etc.
-    #[serde(default)]
-    pub master_pair_index: Option<usize>,
-
-    /// Cue stereo pair index for JACK backend
-    /// None = auto-detect (uses second pair if available)
-    #[serde(default)]
-    pub cue_pair_index: Option<usize>,
+    /// Outputs of master and cue (the cue only if output_mode is MasterAndCue)
+    pub outputs: OutputChoice,
 
     /// Preferred buffer size
     pub buffer_size: BufferSize,
@@ -159,10 +145,7 @@ impl Default for AudioConfig {
         Self {
             client_name: "mesh".to_string(),
             output_mode: OutputMode::default(),
-            master_device: None,
-            cue_device: None,
-            master_pair_index: None,
-            cue_pair_index: None,
+            outputs: OutputChoice::default(),
             buffer_size: BufferSize::default(),
             sample_rate: None,
         }
@@ -197,18 +180,6 @@ impl AudioConfig {
             buffer_size: BufferSize::LowLatency,
             ..Default::default()
         }
-    }
-
-    /// Set the master device
-    pub fn with_master_device(mut self, device: DeviceId) -> Self {
-        self.master_device = Some(device);
-        self
-    }
-
-    /// Set the cue device (only effective in MasterAndCue mode)
-    pub fn with_cue_device(mut self, device: DeviceId) -> Self {
-        self.cue_device = Some(device);
-        self
     }
 
     /// Set the preferred buffer size

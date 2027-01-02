@@ -157,12 +157,14 @@ pub struct MeshApp {
     pub(crate) suggestion_query: u64,
     /// Decks starting and stopping, as events from the engine (None in offline mode)
     pub(crate) play_states: Option<Arc<std::sync::Mutex<mesh_core::engine::PlayStateReceiver>>>,
+    /// Tells when an output came or went
+    pub(crate) output_changes: Option<Arc<std::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<mesh_core::audio::Outputs>>>>,
     /// Which decks count as active suggestion seeds (join/leave rules incl. 16-bar silence)
     pub(crate) seed_tracker: super::seed_tracker::ActiveSeedTracker,
     /// Random offset seed for suggestions. Redrawn when the active track set changes.
     pub(crate) suggestion_roll: u64,
-    /// Actual JACK client name (for port reconnection)
-    pub(crate) audio_client_name: String,
+    /// Moves master and cue to other outputs
+    pub(crate) routing: mesh_core::audio::OutputRouting,
     /// Monitor width for BPM-aware peak resolution (default 1920, set from GotMonitorSize)
     pub(crate) monitor_width: u32,
     /// Real output pipeline latency in samples (from CPAL/JACK timestamps)
@@ -214,7 +216,7 @@ impl MeshApp {
         clip_indicator: Option<Arc<AtomicBool>>,
         level_atomics: Option<Arc<LevelAtomics>>,
         sample_rate: u32,
-        audio_client_name: String,
+        routing: mesh_core::audio::OutputRouting,
         mapping_mode: bool,
         auto_learn: bool,
         output_latency_samples: Option<Arc<AtomicU64>>,
@@ -227,7 +229,9 @@ impl MeshApp {
         let themes = mesh_widgets::theme::load_themes(&config.collection_path.join("theme.yaml"));
         let active = mesh_widgets::theme::find_theme(&themes, &config.display.theme);
         let iced_theme = active.iced_theme();
-        let mut settings = SettingsState::from_config(&config);
+        let outputs = mesh_core::audio::Outputs::find(&config.audio.outputs.choice());
+        let outputs_notice = outputs.notice();
+        let mut settings = SettingsState::from_config(&config, outputs);
         settings.available_theme_names = themes.iter().map(|t| t.name.clone()).collect();
 
         let audio_connected = command_sender.is_some();
@@ -299,7 +303,7 @@ impl MeshApp {
 
         // Apply auto-cue setting — only active when master and cue outputs differ
         let effective_auto_cue = config.audio.auto_cue
-            && config.audio.outputs.master_device != config.audio.outputs.cue_device;
+            && settings.draft_master_device != settings.draft_cue_device;
         domain.set_auto_cue(effective_auto_cue);
 
         // mesh-player always needs USB hotplug detection (performance mode)
@@ -379,7 +383,11 @@ impl MeshApp {
                 cb.set_suggestion_slots(config.display.suggestion_slots);
                 cb
             },
-            status: if audio_connected { "Audio connected (lock-free)".to_string() } else { "No audio".to_string() },
+            status: match outputs_notice {
+                Some(notice) if audio_connected => notice,
+                _ if audio_connected => "Audio connected (lock-free)".to_string(),
+                _ => "No audio".to_string(),
+            },
             slice_editor: {
                 // Apply presets to slice editor (reusing already-loaded config)
                 let mut state = SliceEditorState::default();
@@ -406,9 +414,10 @@ impl MeshApp {
             slot_debounce_gen: 0,
             suggestion_query: 0,
             play_states: None,
+            output_changes: None,
             seed_tracker: Default::default(),
             suggestion_roll: super::handlers::browser::new_suggestion_roll(),
-            audio_client_name,
+            routing,
             monitor_width: 1920,
             output_latency_samples,
             internal_latency_samples,
@@ -607,6 +616,17 @@ impl MeshApp {
             Message::DeckPlayState(change) => {
                 self.deck_views[change.deck].sync_play_state(change.state);
                 super::handlers::browser::schedule_suggestion_refresh(self)
+            }
+
+            Message::OutputsChanged(outputs) => {
+                self.domain.set_auto_cue(self.config.audio.auto_cue && outputs.separate());
+                self.status = outputs.notice().unwrap_or_else(|| {
+                    format!("Master on {}, cue on {}", outputs.pairs[outputs.master], outputs.pairs[outputs.cue])
+                });
+                if self.settings.is_open {
+                    self.settings.show_outputs(outputs);
+                }
+                Task::none()
             }
 
             Message::ScheduleSuggestionRefresh => {
@@ -1559,6 +1579,12 @@ impl MeshApp {
             None => Subscription::none(),
         };
 
+        // Outputs that come or go
+        let outputs_sub = match &self.output_changes {
+            Some(receiver) => event_subscription(receiver.clone()).map(Message::OutputsChanged),
+            None => Subscription::none(),
+        };
+
         // USB manager subscription (event-driven device detection)
         let usb_sub = mpsc_subscription(self.domain.usb_message_receiver())
             .map(Message::Usb);
@@ -1606,6 +1632,7 @@ impl MeshApp {
             // Background linked stem load results (from engine's loader)
             linked_stem_sub,
             play_state_sub,
+            outputs_sub,
             // USB device events (connect, disconnect, mount complete)
             usb_sub,
             // OTA update journal polling (2s interval, only during install)

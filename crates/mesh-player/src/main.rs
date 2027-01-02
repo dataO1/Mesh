@@ -28,7 +28,7 @@ mod ui;
 
 use iced::{Size, Task};
 
-use audio::{start_audio_system, start_audio_system_with_devices};
+use audio::start_audio_system;
 use mesh_core::db::DatabaseService;
 use ui::{MeshApp, app::Message, midi_learn::MidiLearnMessage};
 
@@ -178,37 +178,15 @@ fn main() -> iced::Result {
         .expect("Failed to create database service - this is required for mesh-player");
     log::info!("Database service initialized at {:?}", config.collection_path);
 
-    // Resolve saved audio device indices from config to DeviceIds.
-    // The config stores a device list index (usize); we enumerate devices at startup
-    // and look up the saved index so the configured device is used from the first frame.
-    let startup_audio_devices = mesh_core::audio::get_available_output_devices();
-    let master_device_id = config.audio.outputs.master_device
-        .and_then(|idx| startup_audio_devices.get(idx))
-        .map(|d| d.id.clone());
-    let cue_device_id = config.audio.outputs.cue_device
-        .and_then(|idx| startup_audio_devices.get(idx))
-        .map(|d| d.id.clone());
-    if master_device_id.is_some() || cue_device_id.is_some() {
-        log::info!(
-            "Using configured audio devices: master={:?}, cue={:?}",
-            master_device_id.as_ref().map(|d| &d.name),
-            cue_device_id.as_ref().map(|d| &d.name),
-        );
-    }
-
     // Try to start audio system
     // Returns AudioHandle, CommandSender (lock-free queue), DeckAtomics, SlicerAtomics,
     // LinkedStemAtomics, LinkedStemResultReceiver, and sample rate
-    let audio_start_result = if master_device_id.is_some() || cue_device_id.is_some() {
-        start_audio_system_with_devices(db_service.clone(), master_device_id, cue_device_id)
-    } else {
-        start_audio_system(CLIENT_NAME, db_service.clone())
-    };
-    let (audio_handle, command_sender, deck_atomics, slicer_atomics, linked_stem_atomics, linked_stem_receiver, play_states, clip_indicator, level_atomics, audio_sample_rate, audio_client_name, output_latency_samples, internal_latency_samples, direct_command_producer) =
+    let audio_start_result = start_audio_system(CLIENT_NAME, db_service.clone(), config.audio.outputs.choice());
+    let (audio_handle, command_sender, deck_atomics, slicer_atomics, linked_stem_atomics, linked_stem_receiver, play_states, clip_indicator, level_atomics, audio_sample_rate, routing, output_changes, output_latency_samples, internal_latency_samples, direct_command_producer) =
         match audio_start_result {
-            Ok((handle, sender, deck_atomics, slicer_atomics, linked_stem_atomics, linked_stem_receiver, play_states, clip_indicator, level_atomics, sample_rate, client_name, output_lat, internal_lat, direct_producer)) => {
-                println!("Audio system started successfully ({} Hz, client: {})", sample_rate, client_name);
-                (Some(handle), Some(sender), Some(deck_atomics), Some(slicer_atomics), Some(linked_stem_atomics), Some(linked_stem_receiver), play_states, Some(clip_indicator), Some(level_atomics), sample_rate, client_name, Some(output_lat), Some(internal_lat), Some(direct_producer))
+            Ok((handle, sender, deck_atomics, slicer_atomics, linked_stem_atomics, linked_stem_receiver, play_states, clip_indicator, level_atomics, sample_rate, routing, output_changes, output_lat, internal_lat, direct_producer)) => {
+                println!("Audio system started successfully ({} Hz)", sample_rate);
+                (Some(handle), Some(sender), Some(deck_atomics), Some(slicer_atomics), Some(linked_stem_atomics), Some(linked_stem_receiver), play_states, Some(clip_indicator), Some(level_atomics), sample_rate, routing, output_changes, Some(output_lat), Some(internal_lat), Some(direct_producer))
             }
             Err(e) => {
                 eprintln!("Warning: Could not start audio system: {}", e);
@@ -216,7 +194,7 @@ fn main() -> iced::Result {
                 eprintln!();
                 eprintln!("Check that audio devices are available and not in use by other applications.");
                 // No audio, but everything still counts in engine samples
-                (None, None, None, None, None, None, None, None, None, mesh_core::types::SAMPLE_RATE, "mesh-player".to_string(), None, None, None)
+                (None, None, None, None, None, None, None, None, None, mesh_core::types::SAMPLE_RATE, Default::default(), None, None, None, None)
             }
         };
 
@@ -232,6 +210,7 @@ fn main() -> iced::Result {
     let linked_stem_atomics_cell = std::cell::RefCell::new(linked_stem_atomics);
     let linked_stem_receiver_cell = std::cell::RefCell::new(linked_stem_receiver);
     let play_states_cell = std::cell::RefCell::new(play_states);
+    let output_changes_cell = std::cell::RefCell::new(output_changes);
     let clip_indicator_cell = std::cell::RefCell::new(clip_indicator);
     let level_atomics_cell = std::cell::RefCell::new(level_atomics);
     let output_latency_cell = std::cell::RefCell::new(output_latency_samples);
@@ -264,6 +243,7 @@ fn main() -> iced::Result {
             let linked_stem_atomics = linked_stem_atomics_cell.borrow_mut().take();
             let linked_stem_receiver = linked_stem_receiver_cell.borrow_mut().take();
             let play_states = play_states_cell.borrow_mut().take();
+            let output_changes = output_changes_cell.borrow_mut().take();
             let clip_indicator = clip_indicator_cell.borrow_mut().take();
             let level_atomics = level_atomics_cell.borrow_mut().take();
             let output_latency = output_latency_cell.borrow_mut().take();
@@ -286,9 +266,10 @@ fn main() -> iced::Result {
             let show_mapping_ui = start_midi_learn;
             let start_learn = start_midi_learn || auto_learn;
 
-            let mut app = MeshApp::new(db_service, sender, deck_atomics, slicer_atomics, linked_stem_atomics, linked_stem_receiver, clip_indicator, level_atomics, audio_sample_rate, audio_client_name.clone(), show_mapping_ui, start_learn, output_latency, internal_latency, buffer_pool.clone());
+            let mut app = MeshApp::new(db_service, sender, deck_atomics, slicer_atomics, linked_stem_atomics, linked_stem_receiver, clip_indicator, level_atomics, audio_sample_rate, routing.clone(), show_mapping_ui, start_learn, output_latency, internal_latency, buffer_pool.clone());
 
             app.play_states = play_states.map(|states| std::sync::Arc::new(std::sync::Mutex::new(states)));
+            app.output_changes = output_changes.map(|changes| std::sync::Arc::new(std::sync::Mutex::new(changes)));
 
             // Wire direct dispatch to controller for bypassing iced tick on timing-critical commands.
             // Retained on the app so a later controller rebuild (MIDI learn save) can re-apply it.

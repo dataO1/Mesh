@@ -42,6 +42,7 @@ mod config;
 mod device;
 mod engine_output;
 mod error;
+mod outputs;
 
 // Platform-specific backends
 // CPAL is always compiled — serves as fallback when JACK is unavailable
@@ -57,9 +58,10 @@ pub use config::{
 
 // Re-export from the unified backend module
 pub use backend::{
-    connect_ports, get_available_stereo_pairs, reconnect_ports, start_audio_system, AudioHandle,
-    AudioSystemResult, CommandSender, StereoPair,
+    get_available_stereo_pairs, reconnect_ports, start_audio_system, AudioHandle,
+    AudioSystemResult, CommandSender, OutputRouting, StereoPair,
 };
+pub use outputs::{OutputChoice, OutputId, Outputs};
 
 // Re-export device types for UI
 pub use device::{get_available_output_devices, get_default_device, get_output_devices, AudioDevice, OutputDevice};

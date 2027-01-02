@@ -19,6 +19,7 @@ use crate::types::NUM_DECKS;
 
 use super::config::AudioConfig;
 use super::error::AudioResult;
+use super::outputs::{OutputChoice, Outputs};
 
 /// Stereo output pair for audio routing
 ///
@@ -79,6 +80,29 @@ pub struct AudioSystemResult {
     /// Direct command producer for timing-critical MIDI commands
     /// (bypasses iced tick loop, goes straight to audio thread)
     pub direct_command_producer: rtrb::Producer<crate::engine::EngineCommand>,
+    /// Moves master and cue to other outputs
+    pub routing: OutputRouting,
+    /// Tells when an output came or went and master or cue moved because of it
+    pub output_changes: Option<tokio::sync::mpsc::UnboundedReceiver<Outputs>>,
+}
+
+/// Moves master and cue to other outputs while the audio runs
+#[derive(Clone, Default)]
+pub struct OutputRouting {
+    #[cfg(all(target_os = "linux", feature = "jack-backend"))]
+    pub(super) router: Option<Arc<super::jack_backend::Router>>,
+}
+
+impl OutputRouting {
+    /// Returns false if the choice only counts from the next start (without JACK)
+    pub fn choose(&self, _choice: &OutputChoice) -> bool {
+        #[cfg(all(target_os = "linux", feature = "jack-backend"))]
+        if let Some(router) = &self.router {
+            router.choose(_choice);
+            return true;
+        }
+        false
+    }
 }
 
 /// Handle to the active audio system
@@ -225,27 +249,6 @@ pub fn get_available_stereo_pairs() -> Vec<StereoPair> {
     #[cfg(not(all(target_os = "linux", feature = "jack-backend")))]
     {
         super::cpal_backend::get_available_stereo_pairs()
-    }
-}
-
-/// Connect audio outputs to specified stereo pairs
-///
-/// On JACK: Connects client ports to system playback ports
-/// On CPAL: No-op (device selection happens at stream creation)
-pub fn connect_ports(
-    _client_name: &str,
-    _master_pair: Option<usize>,
-    _cue_pair: Option<usize>,
-) -> AudioResult<()> {
-    #[cfg(all(target_os = "linux", feature = "jack-backend"))]
-    {
-        super::jack_backend::connect_ports(_client_name, _master_pair, _cue_pair)
-    }
-
-    #[cfg(not(all(target_os = "linux", feature = "jack-backend")))]
-    {
-        // CPAL handles device selection at stream creation time
-        Ok(())
     }
 }
 

@@ -3,6 +3,7 @@
 //! Configuration is stored as YAML in the mesh collection folder.
 //! Default location: ~/Music/mesh-collection/player-config.yaml
 
+use mesh_core::audio::{OutputChoice, OutputId};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -187,20 +188,40 @@ impl Default for AudioConfig {
 /// Audio output device configuration
 ///
 /// Configures which audio devices are used for master (speakers)
-/// and cue (headphones) output. Uses device indices from the available
-/// devices list.
+/// and cue (headphones) output, by the names `StereoPair::left` gives them.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AudioOutputConfig {
-    /// Master output device index (0 = first device, 1 = second, etc.)
-    /// None = use system default device
+    /// Master output, None = default
+    pub master_output: Option<String>,
+    /// Cue/headphone output, None = default
+    pub cue_output: Option<String>,
+    /// Place of the master output in the list, from versions before 0.9.14.
+    /// Only counts without a name. Kept so that those versions can still read it.
     pub master_device: Option<usize>,
-    /// Cue/headphone output device index
-    /// None = use system default (same device as master, different channels if possible)
+    /// The same for the cue output
     pub cue_device: Option<usize>,
     /// Preferred buffer size in frames (64, 128, 256, 512, 1024, etc.)
     /// None = use system default (~512 frames)
     pub buffer_size: Option<u32>,
+}
+
+impl AudioOutputConfig {
+    pub fn choice(&self) -> OutputChoice {
+        let id = |name: &Option<String>, position: Option<usize>| {
+            name.clone().map(OutputId::Name).or(position.map(OutputId::Position))
+        };
+        OutputChoice {
+            master: id(&self.master_output, self.master_device),
+            cue: id(&self.cue_output, self.cue_device),
+        }
+    }
+
+    /// If an output is only known by its place in the list
+    pub fn has_unnamed(&self) -> bool {
+        self.master_output.is_none() && self.master_device.is_some()
+            || self.cue_output.is_none() && self.cue_device.is_some()
+    }
 }
 
 // LoudnessConfig is re-exported from mesh_core::config
@@ -407,6 +428,18 @@ mod tests {
         assert!(!parsed.audio.phase_sync);
         assert_eq!(parsed.display.default_loop_length_index, 5);
         assert_eq!(parsed.display.default_zoom_bars, 4);
+    }
+
+    #[test]
+    fn outputs_are_known_by_name_or_by_old_position() {
+        let old: AudioOutputConfig = serde_yaml::from_str("master_device: 1\ncue_device: 0\nbuffer_size: null\n").unwrap();
+        assert!(old.has_unnamed());
+        assert_eq!(old.choice().master, Some(OutputId::Position(1)));
+
+        let new: AudioOutputConfig =
+            serde_yaml::from_str("master_output: 'Fosi:playback_FL'\nmaster_device: 1\n").unwrap();
+        assert!(!new.has_unnamed());
+        assert_eq!(new.choice(), OutputChoice { master: Some(OutputId::Name("Fosi:playback_FL".into())), cue: None });
     }
 
     #[test]

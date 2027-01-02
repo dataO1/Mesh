@@ -13,10 +13,8 @@ let
   # fails on NixOS without explicit library paths. We can't rely on the
   # systemd Environment= directive because PipeWire's PAM session setup
   # overrides LD_LIBRARY_PATH with just pipewire-jack/lib.
-  # Helper: wait for a PipeWire node to appear, then link ports.
-  # PipeWire JACK clients with node.always-process=true stick on Dummy-Driver
-  # unless explicit links are created to a real ALSA sink. We start mesh-player
-  # in the background, wait for its ports, and then pw-link them to ES8388.
+  # Waits for the sound card, then starts mesh-player, which connects its ports
+  # to the outputs chosen in its settings.
   meshPlayerWrapper = pkgs.writeShellScript "mesh-player-wrapper" ''
     export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [
       pkgs.wayland
@@ -27,10 +25,11 @@ let
     export RUST_LOG="''${RUST_LOG:-info}"
 
     WLR_RANDR="${pkgs.wlr-randr}/bin/wlr-randr"
-    PW_LINK="${pkgs.pipewire}/bin/pw-link"
     PW_CLI="${pkgs.pipewire}/bin/pw-cli"
     SYSTEMD_CAT="${pkgs.systemd}/bin/systemd-cat"
-    ES8388="alsa_output.platform-es8388-sound.stereo-fallback"
+    # The headphone jack is the main output until another one is chosen in the
+    # settings. The name is from audio.nix.
+    export MESH_MAIN_OUTPUT="Headphone (ES8388)"
 
     # Switch to highest refresh rate for the active mode's resolution
     # (EDID preferred mode is often 60Hz; the panel supports 120Hz)
@@ -58,16 +57,6 @@ let
     # `systemctl restart cage-tty1` and the stop only completes via SIGKILL
     # after the unit's stop timeout (a long black screen on every OTA update).
     trap 'kill $PLAYER_PID 2>/dev/null' TERM INT
-
-    # Wait for mesh-player's JACK ports to appear (up to 10s)
-    for i in $(seq 1 50); do
-      $PW_LINK -o 2>/dev/null | grep -q "mesh-player:master_left" && break
-      sleep 0.2
-    done
-
-    # Link master output to ES8388 headphone jack
-    $PW_LINK "mesh-player:master_left"  "$ES8388:playback_FL" 2>/dev/null
-    $PW_LINK "mesh-player:master_right" "$ES8388:playback_FR" 2>/dev/null
 
     # Wait for mesh-player to exit (cage restarts on crash). A trapped signal
     # interrupts the first wait; the second wait reaps the player after the

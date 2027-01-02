@@ -87,7 +87,8 @@
   # WirePlumber ALSA tuning rules.
   # NixOS's services.pipewire.wireplumber.extraConfig doesn't generate files
   # on this system, so we write the config directly via environment.etc.
-  # Routing is handled by pw-link in the kiosk wrapper (see kiosk.nix).
+  # mesh-player connects itself to the outputs chosen in its settings, and to
+  # the ES8388 by its name here if none is chosen (see kiosk.nix).
   environment.etc."wireplumber/wireplumber.conf.d/99-mesh-audio.conf".text = ''
     monitor.alsa.rules = [
       {

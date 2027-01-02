@@ -41,6 +41,14 @@ All notable changes to Mesh are documented in this file.
 - **Old effect presets** — Stem and deck presets and the old multiband editor are gone. Their
   files are not converted.
 
+### Fixed
+
+- **Master and cue swapped after a start** — The outputs chosen in the settings
+  were ignored at the start, only the settings page showed them. They are now
+  saved by name and used from the start. If one is missing, the player says so,
+  uses another one, and moves back as soon as it is there. The Orange Pi no
+  longer also plays the master on the headphone jack.
+
 ---
 
 ## [0.9.13]

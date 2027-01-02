@@ -54,6 +54,7 @@ use super::config::{AudioConfig, BufferSize, OutputMode, DEFAULT_BUFFER_SIZE, MA
 use super::device::{device_name, find_device_by_id, get_cpal_default_device};
 use super::engine_output::EngineOutput;
 use super::error::{AudioError, AudioResult};
+use super::outputs::OutputId;
 use crate::db::DatabaseService;
 use crate::engine::{command_channel, AudioEngine, EngineCommand};
 use crate::types::{StereoSample, SAMPLE_RATE};
@@ -141,16 +142,29 @@ pub fn start_audio_system(
     }
 }
 
+/// The device the user chose, or the system's default one
+fn chosen_device(id: &Option<OutputId>) -> AudioResult<cpal::Device> {
+    if let Some(id) = id {
+        let mut devices = super::device::get_available_output_devices().into_iter();
+        let device = match id {
+            OutputId::Name(name) => devices.find(|d| d.id.display_label() == *name),
+            OutputId::Position(at) => devices.nth(*at),
+        };
+        match device.map(|d| find_device_by_id(&d.id)) {
+            Some(Ok(device)) => return Ok(device),
+            _ => log::warn!("Audio device {id:?} not found, using the default one"),
+        }
+    }
+    get_cpal_default_device()
+}
+
 /// Start audio system in master-only mode (single stereo output)
 fn start_master_only(
     config: &AudioConfig,
     db_service: Arc<DatabaseService>,
 ) -> AudioResult<AudioSystemResult> {
     // Get the master device
-    let device = match &config.master_device {
-        Some(id) => find_device_by_id(id)?,
-        None => get_cpal_default_device()?,
-    };
+    let device = chosen_device(&config.outputs.master)?;
 
     let device_name = device_name(&device).unwrap_or_else(|| "Unknown".to_string());
     log::info!("Using audio device: {}", device_name);
@@ -233,6 +247,8 @@ fn start_master_only(
         output_latency_samples,
         internal_latency_samples,
         direct_command_producer: direct_tx,
+        routing: Default::default(),
+        output_changes: None,
     })
 }
 
@@ -247,16 +263,10 @@ fn start_master_and_cue(
     db_service: Arc<DatabaseService>,
 ) -> AudioResult<AudioSystemResult> {
     // Get the master device
-    let master_device = match &config.master_device {
-        Some(id) => find_device_by_id(id)?,
-        None => get_cpal_default_device()?,
-    };
+    let master_device = chosen_device(&config.outputs.master)?;
 
     // Get the cue device (can be same as master or different)
-    let cue_device = match &config.cue_device {
-        Some(id) => find_device_by_id(id)?,
-        None => get_cpal_default_device()?,
-    };
+    let cue_device = chosen_device(&config.outputs.cue)?;
 
     let master_name = device_name(&master_device).unwrap_or_else(|| "Unknown".to_string());
     let cue_name = device_name(&cue_device).unwrap_or_else(|| "Unknown".to_string());
@@ -387,6 +397,8 @@ fn start_master_and_cue(
         output_latency_samples,
         internal_latency_samples,
         direct_command_producer: direct_tx,
+        routing: Default::default(),
+        output_changes: None,
     })
 }
 

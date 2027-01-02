@@ -26,15 +26,19 @@
 //! └──────────────────┘                     └─────────────────────┘
 //! ```
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use jack::{AudioOut, Client, ClientOptions, Control, Port, ProcessScope};
+use jack::{AudioOut, Client, ClientOptions, Control, Port, PortFlags, ProcessScope};
+use tokio::sync::mpsc::UnboundedSender;
 
-use super::backend::{AudioHandle, AudioSystemResult, CommandSender, StereoPair};
-use super::config::AudioConfig;
+use super::backend::{AudioHandle, AudioSystemResult, CommandSender, OutputRouting, StereoPair};
+use super::config::{AudioConfig, OutputMode};
 use super::engine_output::EngineOutput;
 use super::error::{AudioError, AudioResult};
+use super::outputs::{OutputChoice, OutputId, Outputs};
 use crate::db::DatabaseService;
 use crate::engine::{command_channel, AudioEngine, EngineCommand};
 use crate::types::SAMPLE_RATE;
@@ -132,12 +136,22 @@ impl jack::ProcessHandler for JackProcessor {
 }
 
 /// JACK notification handler
-struct JackNotifications;
+struct JackNotifications {
+    /// Tells when an output comes or goes
+    ports_changed: Sender<()>,
+}
 
 impl jack::NotificationHandler for JackNotifications {
     fn sample_rate(&mut self, _client: &Client, srate: jack::Frames) -> Control {
         log::info!("JACK sample rate changed to: {}", srate);
         Control::Continue
+    }
+
+    fn port_registration(&mut self, client: &Client, port_id: jack::PortId, _is_registered: bool) {
+        // A port that is gone may have no flags any more
+        if client.port_by_id(port_id).is_none_or(|port| port.flags().contains(PortFlags::IS_INPUT)) {
+            let _ = self.ports_changed.send(());
+        }
     }
 
     fn xrun(&mut self, _client: &Client) -> Control {
@@ -218,27 +232,25 @@ pub fn start_audio_system(
     };
 
     // Activate the client
+    let (ports_changed, ports_changed_rx) = std::sync::mpsc::channel();
     let async_client = client
-        .activate_async(JackNotifications, processor)
+        .activate_async(JackNotifications { ports_changed }, processor)
         .map_err(|e| AudioError::ConfigError(format!("Failed to activate JACK client: {}", e)))?;
 
     log::info!("JACK client activated");
 
-    // Auto-connect to system ports based on config
-    let pairs = get_available_stereo_pairs();
-    if !pairs.is_empty() {
-        let master_idx = config.master_pair_index.unwrap_or(0);
-        let cue_idx = config.cue_pair_index.unwrap_or_else(|| {
-            if pairs.len() >= 2 {
-                1
-            } else {
-                0
-            }
-        });
-
-        if let Err(e) = connect_ports(&actual_client_name, Some(master_idx), Some(cue_idx)) {
-            log::warn!("Auto-connect failed: {}", e);
-        }
+    let router = Arc::new(Router::new(actual_client_name.clone(), config.outputs.clone()));
+    router.connect();
+    let mut routing = OutputRouting::default();
+    let mut output_changes = None;
+    if config.output_mode == OutputMode::MasterAndCue {
+        routing.router = Some(router.clone());
+        let (changes, changes_rx) = tokio::sync::mpsc::unbounded_channel();
+        output_changes = Some(changes_rx);
+        std::thread::Builder::new()
+            .name("audio-outputs".into())
+            .spawn(move || follow_outputs(router, ports_changed_rx, changes))
+            .map_err(|e| AudioError::ConfigError(e.to_string()))?;
     }
 
     let latency_ms = (buffer_size as f32 / sample_rate as f32) * 1000.0;
@@ -266,6 +278,8 @@ pub fn start_audio_system(
         output_latency_samples,
         internal_latency_samples,
         direct_command_producer: direct_tx,
+        routing,
+        output_changes,
     })
 }
 
@@ -353,65 +367,95 @@ pub fn get_available_stereo_pairs() -> Vec<StereoPair> {
     pairs
 }
 
-/// Connect JACK ports to specified stereo pairs
-///
-/// Connects mesh-player's master and cue outputs to the specified port pairs.
-pub fn connect_ports(
-    client_name: &str,
-    master_pair: Option<usize>,
-    cue_pair: Option<usize>,
-) -> AudioResult<()> {
-    let pairs = get_available_stereo_pairs();
-    if pairs.is_empty() {
-        log::warn!("No JACK playback ports found for connection");
-        return Ok(());
+/// Connects master and cue to the outputs the user chose
+pub(super) struct Router {
+    client_name: String,
+    state: Mutex<Routes>,
+}
+
+#[derive(Default)]
+struct Routes {
+    choice: OutputChoice,
+    /// Connections made here, from our port to that of the output
+    links: Vec<(String, String)>,
+}
+
+impl Router {
+    fn new(client_name: String, choice: OutputChoice) -> Self {
+        Self { client_name, state: Mutex::new(Routes { choice, links: Vec::new() }) }
     }
 
-    // Create a temporary client for connecting
-    let (client, _) = Client::new(
-        &format!("{}_connect", client_name),
-        ClientOptions::NO_START_SERVER,
-    )
-    .map_err(|e| AudioError::ConfigError(format!("Failed to create JACK client: {}", e)))?;
-
-    let master_idx = master_pair.unwrap_or(0);
-    let cue_idx = cue_pair.unwrap_or_else(|| if pairs.len() >= 2 { 1 } else { 0 });
-
-    // Connect master outputs
-    if let Some(master) = pairs.get(master_idx) {
-        let master_left_port = format!("{}:{}", client_name, MASTER_LEFT);
-        let master_right_port = format!("{}:{}", client_name, MASTER_RIGHT);
-
-        if let Err(e) = client.connect_ports_by_name(&master_left_port, &master.left) {
-            log::warn!("Could not connect master left: {}", e);
-        }
-        if let Err(e) = client.connect_ports_by_name(&master_right_port, &master.right) {
-            log::warn!("Could not connect master right: {}", e);
-        }
-
-        log::info!(
-            "Connected master to {} and {}",
-            master.left,
-            master.right
-        );
+    /// Move to other outputs
+    pub(super) fn choose(&self, choice: &OutputChoice) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).choice = choice.clone();
+        self.connect();
     }
 
-    // Connect cue outputs
-    if let Some(cue) = pairs.get(cue_idx) {
-        let cue_left_port = format!("{}:{}", client_name, CUE_LEFT);
-        let cue_right_port = format!("{}:{}", client_name, CUE_RIGHT);
+    /// Connect to the outputs that are there now. Returns them if master or cue
+    /// moved.
+    fn connect(&self) -> Option<Outputs> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let outputs = Outputs::resolve(get_available_stereo_pairs(), &state.choice);
+        let (Some(master), Some(cue)) = (outputs.pairs.get(outputs.master), outputs.pairs.get(outputs.cue)) else {
+            log::warn!("No JACK playback ports found for connection");
+            return None;
+        };
 
-        if let Err(e) = client.connect_ports_by_name(&cue_left_port, &cue.left) {
-            log::warn!("Could not connect cue left: {}", e);
-        }
-        if let Err(e) = client.connect_ports_by_name(&cue_right_port, &cue.right) {
-            log::warn!("Could not connect cue right: {}", e);
+        // Without a name, an output that comes or goes would move the others
+        let choice = &mut state.choice;
+        for (id, pair) in [(&mut choice.master, master), (&mut choice.cue, cue)] {
+            if !matches!(id, Some(OutputId::Name(_))) {
+                *id = Some(OutputId::Name(pair.left.clone()));
+            }
         }
 
+        let client = match Client::new(&format!("{}_connect", self.client_name), ClientOptions::NO_START_SERVER) {
+            Ok((client, _)) => client,
+            Err(e) => {
+                log::error!("Failed to create JACK client: {e}");
+                return None;
+            }
+        };
+        let ours = |port: &str| format!("{}:{port}", self.client_name);
+        let links = vec![
+            (ours(MASTER_LEFT), master.left.clone()),
+            (ours(MASTER_RIGHT), master.right.clone()),
+            (ours(CUE_LEFT), cue.left.clone()),
+            (ours(CUE_RIGHT), cue.right.clone()),
+        ];
+        for (from, to) in state.links.iter().filter(|link| !links.contains(link)) {
+            let _ = client.disconnect_ports_by_name(from, to); // Fails if the output is gone
+        }
+        for (from, to) in &links {
+            match client.connect_ports_by_name(from, to) {
+                Ok(()) | Err(jack::Error::PortAlreadyConnected(..)) => {}
+                Err(e) => log::warn!("Could not connect {from} to {to}: {e}"),
+            }
+        }
+
+        if state.links == links {
+            return None;
+        }
+        log::info!("Connected master to {} and {}", master.left, master.right);
         log::info!("Connected cue to {} and {}", cue.left, cue.right);
+        if let Some(notice) = outputs.notice() {
+            log::warn!("{notice}");
+        }
+        state.links = links;
+        Some(outputs)
     }
+}
 
-    Ok(())
+/// Connects again whenever an output comes or goes, until the audio stops
+fn follow_outputs(router: Arc<Router>, ports_changed: Receiver<()>, changes: UnboundedSender<Outputs>) {
+    // An output has several ports
+    const SETTLED: Duration = Duration::from_millis(200);
+    while ports_changed.recv().is_ok() {
+        while ports_changed.recv_timeout(SETTLED).is_ok() {}
+        if let Some(outputs) = router.connect() {
+            let _ = changes.send(outputs);
+        }
+    }
 }
 
 /// Reconnect audio outputs to different stereo pairs (hot-swap)

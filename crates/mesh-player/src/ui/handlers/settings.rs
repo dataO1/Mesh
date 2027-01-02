@@ -21,7 +21,7 @@ pub fn handle(app: &mut MeshApp, msg: SettingsMessage) -> Task<Message> {
             let network = app.settings.network.take();
             let update = app.settings.update.take();
             let recording_active = app.settings.recording_active;
-            app.settings = SettingsState::from_config(&app.config);
+            app.settings = SettingsState::from_config(&app.config, mesh_core::audio::Outputs::find(&app.config.audio.outputs.choice()));
             app.settings.available_theme_names = app.themes.iter().map(|t| t.name.clone()).collect();
             // Preserve stateful sections across reopen (avoid re-detecting nmcli/NixOS)
             app.settings.network = network;
@@ -334,25 +334,26 @@ pub fn handle(app: &mut MeshApp, msg: SettingsMessage) -> Task<Message> {
             new_config.audio.loudness.target_lufs = crate::ui::settings::TARGET_LUFS_OPTIONS[app.settings.draft_target_lufs_index];
             // Save update channel preference
             new_config.updates.prerelease_channel = app.settings.draft_prerelease_channel;
-            // Check if audio output devices changed
-            let master_changed = app.config.audio.outputs.master_device != Some(app.settings.draft_master_device);
-            let cue_changed = app.config.audio.outputs.cue_device != Some(app.settings.draft_cue_device);
-            let audio_changed = master_changed || cue_changed;
-
-            // Save audio output device configuration
-            new_config.audio.outputs.master_device = Some(app.settings.draft_master_device);
-            new_config.audio.outputs.cue_device = Some(app.settings.draft_cue_device);
+            // Save the outputs the user selected. One that is only a stand-in
+            // for a missing output is not saved.
+            let (master_changed, cue_changed) = app.settings.outputs_changed();
+            let outputs = &mut new_config.audio.outputs;
+            if master_changed || cue_changed || outputs.has_unnamed() {
+                if master_changed || outputs.master_output.is_none() {
+                    outputs.master_output = app.settings.master_output();
+                    outputs.master_device = Some(app.settings.draft_master_device);
+                }
+                if cue_changed || outputs.cue_output.is_none() {
+                    outputs.cue_output = app.settings.cue_output();
+                    outputs.cue_device = Some(app.settings.draft_cue_device);
+                }
+            }
 
             app.config = Arc::new(new_config.clone());
 
             // Hot-swap audio outputs if device selection changed
-            if audio_changed {
-                let success = mesh_core::audio::reconnect_ports(
-                    &app.audio_client_name,
-                    Some(app.settings.draft_master_device),
-                    Some(app.settings.draft_cue_device),
-                );
-                if !success {
+            if master_changed || cue_changed {
+                if !app.routing.choose(&app.config.audio.outputs.choice()) {
                     // CPAL backend requires restart - show message to user
                     app.status = "Audio device changed. Restart app to apply.".to_string();
                 }

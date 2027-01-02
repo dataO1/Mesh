@@ -151,6 +151,8 @@ pub enum Message {
 
     /// The engine started or stopped a deck, by any control or at the track's end
     DeckPlayState(mesh_core::engine::PlayStateChange),
+    /// An output came or went, and master or cue moved because of it
+    OutputsChanged(mesh_core::audio::Outputs),
 
     /// A relevant seed condition changed (play/pause, volume threshold, track load).
     /// Starts a debounced timer — only one pending at a time.
